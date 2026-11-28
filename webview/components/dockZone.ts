@@ -9,7 +9,7 @@ import type { DockDrag } from "./dockDrag";
  *  "Rules" right next to them reads as a bug, not a hierarchy. */
 export const DOCK_PANEL_TITLES: Record<DockPanelId, string> = {
   browser: "Model Browser", info: "Info", format: "Format",
-  perf: "Performance", timeline: "Timeline", rules: "Rule Panel",
+  perf: "Performance", timeline: "Timeline", rules: "Rule Panel", assistant: "Assistant",
 };
 
 const ZONE_LABEL: Record<DockZoneId, string> = { left: "Left", right: "Right", bottom: "Bottom" };
@@ -66,12 +66,19 @@ export class DockZone {
       this.ctl.drag?.attachHandle(tab, p, this.id);
       this.tabsEl.appendChild(tab);
     }
+    const memberEls = new Set<HTMLElement>();
     for (const p of z.panels) {
       const ref = this.ctl.panels[p];
       if (!ref) continue;   // stale member (e.g. a persisted "rules") — not rendered
       const pe = ref.el;
       pe.hidden = p !== z.active;
       this.bodyEl.appendChild(pe);   // re-appends: moves a re-docked panel into this zone
+      memberEls.add(pe);
+    }
+    // Detach panels dropped from membership — leaving them inside the (hidden)
+    // zone keeps them connected, which fooled host-side visibility checks.
+    for (const child of Array.from(this.bodyEl.children)) {
+      if (!memberEls.has(child as HTMLElement)) child.remove();
     }
     const empty = z.panels.length === 0;
     this.el.hidden = empty;
@@ -96,7 +103,7 @@ export class DockController {
     };
   }
 
-  reconcile() { for (const z of DOCK_ZONES) this.zones[z].reconcile(); }
+  reconcile() { for (const z of DOCK_ZONES) this.zones[z].reconcile(); window.dispatchEvent(new Event("om-assistant-sync")); }
 
   /** Wire each panel's own caption (`.dock-header` / rules `.lower-tabs`) as a drag
    *  handle + context-menu source. Call once after `drag` is set — the elements are

@@ -675,7 +675,7 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   grid-column: 1;
   grid-row: 2;
   overflow: hidden;  /* .ml-grid-scroll inside is the single scroll container;
-                        pinned-header transforms depend on its scrollTop/Left */
+                        pinned headers are position:sticky within it */
   background: var(--ml-cell-bg);
   min-width: 0;
   min-height: 0;

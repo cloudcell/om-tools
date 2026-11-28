@@ -122,7 +122,7 @@ export interface AppState {
   depTrackingFlipSeq: number;
   mtEnabled: boolean;
   isRemote: boolean;
-  dockVisible: { browser: boolean; info: boolean; format: boolean; perf: boolean; timeline: boolean; rules: boolean };
+  dockVisible: { browser: boolean; info: boolean; format: boolean; perf: boolean; timeline: boolean; rules: boolean; assistant: boolean };
   /** Shared lower panel's active tab ("rules" | "calcflow" | "circrefs") — session-restored. */
   rulesTab: string;
   /** Aggregate panes (Quantrix editor groups): each group owns a tab list, an active
@@ -184,7 +184,7 @@ export class Store {
     mtEnabled: false,
     isRemote: false,
     // perf/timeline are outside the MVP (their View menu items are disabled), so start hidden.
-    dockVisible: { browser: true, info: false, format: false, perf: false, timeline: false, rules: true },
+    dockVisible: { browser: true, info: false, format: false, perf: false, timeline: false, rules: true, assistant: false },
     rulesTab: "rules",
     viewGroups: [{ id: "g0", tabs: [], activeTab: null, rulesOpen: true, rulesCollapsed: false }],
     viewStates: {},
@@ -270,6 +270,10 @@ export class Store {
       this.capture = prev;
     }
   }
+
+  /** Register a cleanup callback into the active capture bag — for listeners that
+   *  are not store subscriptions (e.g. window events wired inside a body build). */
+  onDispose(fn: () => void): void { this.capture?.add(fn); }
 
   set(partial: Partial<AppState>) { Object.assign(this.state, partial); this.notify(); }
 
@@ -766,7 +770,7 @@ export class Store {
   private async doSelectionStats(gen: number) {
     const v = this.state.activeView;
     if (!v || !v.cells || v.selectedRow < 0 || v.selectedCol < 0) {
-      if (gen === this.statsGen) { this.state.selectionStats = {}; this.notify(); }
+      if (gen === this.statsGen) { this.state.selectionStats = {}; this.notify("stats"); }
       return;
     }
     try {
@@ -795,7 +799,7 @@ export class Store {
       const stats = await this.api.selectionStats(params);
       if (gen !== this.statsGen) return;
       this.state.selectionStats = stats;
-      this.notify();
+      this.notify("stats");
     } catch {
       // fallback: compute locally — counta counts every non-empty value, count only numerics
       // (cmd_selection_stats semantics; cell.value == engine.get_cell_by_addr)
@@ -815,7 +819,7 @@ export class Store {
       }
       if (gen !== this.statsGen) return;
       this.state.selectionStats = { total_count: total, count, counta, sum, avg: count ? sum / count : 0, min, max, sampled: false };
-      this.notify();
+      this.notify("stats");
     }
   }
 
@@ -1040,7 +1044,7 @@ export class Store {
    *  refreshes or a recalc: cell/model data cannot change, and set_selection
    *  fires on every grid click (an echo → repaint → echo → repaint blink). */
   static readonly UI_ONLY_COMMANDS = new Set([
-    "set_selection", "set_active_view", "set_view_col_width",
+    "set_selection", "move_selection", "set_active_view", "set_view_col_width",
     "set_view_row_header_width", "cancel_operation",
     "clear_profiler_snapshot", "set_property",
     "set_multithread_recompute", "set_page_item_id", "save_workspace",
@@ -1332,7 +1336,7 @@ export class Store {
     // Dock zones mirror DockLayout; dockVisible derives from zone membership.
     const dock = session.dock;
     if (dock) {
-      const valid = new Set<DockPanelId>(["browser", "info", "format", "perf", "timeline", "rules"]);
+      const valid = new Set<DockPanelId>(["browser", "info", "format", "perf", "timeline", "rules", "assistant"]);
       const zones: DockZoneId[] = ["left", "right", "bottom"];
       const d = this.state.layout.dock;
       for (const z of zones) {
@@ -1344,7 +1348,7 @@ export class Store {
       for (const [k, z] of Object.entries(dock.lastZone ?? {})) {
         if (valid.has(k as DockPanelId) && zones.includes(z as DockZoneId)) d.lastZone[k as DockPanelId] = z as DockZoneId;
       }
-      for (const p of ["browser", "info", "format", "perf", "timeline"] as const)
+      for (const p of ["browser", "info", "format", "perf", "timeline", "assistant"] as const)
         this.state.dockVisible[p] = zones.some((z) => d[z].panels.includes(p));
       const szs = dock.sizes ?? {};
       if (typeof szs.leftDockWidth === "number" && szs.leftDockWidth > 0) this.state.layout.leftDockWidth = szs.leftDockWidth;

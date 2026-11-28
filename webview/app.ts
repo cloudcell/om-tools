@@ -74,12 +74,17 @@ export async function mount(root: HTMLElement, opts: MountOptions): Promise<OmGu
   }).catch(() => {});
 
   // Engine bus events → refresh model/rules on structural changes.
-  api.subscribe("event.dimension.*", () => { store.invalidateDimCache(); store.refreshModel(); });
-  api.subscribe("event.cube.*", () => store.refreshModel());
-  api.subscribe("event.view.*", () => store.refreshModel());
+  // UI-state commands (set_selection on every click, set_active_view) emit
+  // <domain>.changed echoes with nothing changed — the refresh they trigger
+  // repaints the grid flat and drops the dim-outline cache behind group bands.
+  // Same guard as command.*.succeeded below.
+  const uiEcho = (ev: any) => ev?.data?.command_id && Store.UI_ONLY_COMMANDS.has(ev.data.command_id);
+  api.subscribe("event.dimension.*", (ev) => { if (uiEcho(ev)) return; store.invalidateDimCache(); store.refreshModel(); });
+  api.subscribe("event.cube.*", (ev) => { if (uiEcho(ev)) return; store.refreshModel(); });
+  api.subscribe("event.view.*", (ev) => { if (uiEcho(ev)) return; store.refreshModel(); });
   api.subscribe("event.workspace.*", (ev) => {
     // Saving serializes the model out — nothing changed, refreshing only repaints.
-    if (ev?.topic === "event.workspace.saved") return;
+    if (ev?.topic === "event.workspace.saved" || uiEcho(ev)) return;
     store.invalidateDimCache(); store.refreshModel();
   });
   api.subscribe("command.*.succeeded", (ev) => {
