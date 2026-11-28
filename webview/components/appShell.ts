@@ -42,8 +42,14 @@ const LEFT_MIN = 160;
 const BOTTOM_MIN = 60;
 const GRID_MIN_HEIGHT = 120;
 
-const DOCK_PANEL_IDS: DockPanelId[] = ["browser", "info", "format", "perf", "timeline", "rules"];
+const DOCK_PANEL_IDS: DockPanelId[] = ["browser", "info", "format", "perf", "timeline", "rules", "assistant"];
 const DOCK_ZONE_IDS: DockZoneId[] = ["left", "right", "bottom"];
+
+declare global {
+  /** Host-provided Assistant dock panel (om-tools-web's chat-panel.js sets it
+   *  before mount); absent in the VS Code webview. */
+  interface Window { omAssistantPanel?: HTMLElement }
+}
 
 /** Bundled example catalog (shared/catalog.json — same file the web host fetches and the
  *  extension's fileParams allowlist is built from). */
@@ -166,6 +172,7 @@ export class AppShell {
       docked ? this.buildDockedBody() : this.buildLegacyBody());
     this.bodyDispose = dispose;
     this.bodyEl!.replaceChildren(...result);
+    window.dispatchEvent(new Event("om-assistant-sync"));
   }
 
   /** Not connected: say what to do about it, in the host's words (VS Code: a button in the side panel). Hidden while connected. */
@@ -186,7 +193,7 @@ export class AppShell {
     const layout = this.store.state.layout;
     const saveLayout = () => this.store.saveLayout();
 
-    const docks: Record<Exclude<DockName, "rules">, HTMLElement> = {
+    const docks: Record<Exclude<DockName, "rules" | "assistant">, HTMLElement> & { assistant?: HTMLElement } = {
       browser: new ModelBrowser(this.store).render(),
       info: new InfoToolbox(this.store).render(),
       format: new FormatToolbox(this.store).render(),
@@ -203,6 +210,7 @@ export class AppShell {
 
     const right = el("div", { class: "right-docks" });
     right.append(docks.perf, docks.timeline);
+    if (window.omAssistantPanel) { docks.assistant = window.omAssistantPanel; right.append(docks.assistant); }
 
     // ---- Resizable, collapsible left column and bottom panel (T-045) ----
     // Sizes change without notify(): the grid would rebuild on every mouse move. Only the bottom
@@ -262,17 +270,25 @@ export class AppShell {
     const applyDockVisibility = () => {
       const vis = this.store.state.dockVisible;
       const adv = this.store.state.options.advancedPanels;
-      for (const name of Object.keys(docks) as (keyof typeof docks)[]) docks[name].hidden = !vis[name] || ((name === "perf" || name === "timeline") && !adv);
+      for (const name of Object.keys(docks) as (keyof typeof docks)[]) {
+        if (name === "assistant") continue;
+        docks[name].hidden = !vis[name] || ((name === "perf" || name === "timeline") && !adv);
+      }
       rulePanelEl.hidden = bottomSplit.el.hidden = !vis.rules;
       left.hidden = !(vis.browser || vis.info || vis.format);
       leftSplit.el.hidden = left.hidden;
-      right.hidden = !(vis.perf || vis.timeline);
+      if (docks.assistant) docks.assistant.hidden = !vis.assistant || !this.store.state.options.assistant;
+      right.hidden = !(vis.perf || vis.timeline || (docks.assistant && !docks.assistant.hidden));
+      window.dispatchEvent(new Event("om-assistant-sync"));
       const turnedOn = (["browser", "info", "format"] as const).some((n) => vis[n] && !prevVis[n]);
       Object.assign(prevVis, vis);
       if (turnedOn && layout.leftCollapsed) leftSplit.setCollapsed(false);
     };
     this.store.subscribe(applyDockVisibility);
     applyDockVisibility();
+    const assistantVisibility = (e: Event) => { this.store.state.dockVisible.assistant = !!(e as CustomEvent).detail; applyDockVisibility(); };
+    window.addEventListener("om-assistant-visibility", assistantVisibility);
+    this.store.onDispose(() => window.removeEventListener("om-assistant-visibility", assistantVisibility));
 
     return [left, leftSplit.el, center, right];
   }
@@ -290,6 +306,7 @@ export class AppShell {
     const members = new Set<DockPanelId>([...dock.left.panels, ...dock.right.panels, ...dock.bottom.panels]);
     const dv = this.store.state.dockVisible;
     for (const n of Object.keys(dv) as DockName[]) { if (n !== "rules") dv[n] = members.has(n); }
+    if (window.omAssistantPanel) dv.assistant = members.has("assistant") && this.store.state.options.assistant;
 
     this.perf = new PerformanceWatch(this.store);
     const toolRef = (el: HTMLElement, title: string): DockPanelRef =>
@@ -301,6 +318,7 @@ export class AppShell {
       perf: toolRef(this.perf.render(), DOCK_PANEL_TITLES.perf),
       timeline: toolRef(new Timeline(this.store).render(), DOCK_PANEL_TITLES.timeline),
     };
+    if (window.omAssistantPanel) panels.assistant = toolRef(window.omAssistantPanel, "Assistant");
     const ctl = new DockController(this.store, panels);
     const zones = ctl.zones;
 
@@ -397,6 +415,7 @@ export class AppShell {
       // Experimental panels have no enabled View-menu path while the option is off —
       // masking the flag makes membership drop them (they re-dock from lastZone on re-show).
       if (!this.store.state.options.advancedPanels) { dv.perf = false; dv.timeline = false; }
+      if (window.omAssistantPanel && !this.store.state.options.assistant) dv.assistant = false;
       const before = DOCK_ZONE_IDS.map((z) => dock[z].panels.length);
       if (!this.store.syncDockMembership()) return;
       ctl.reconcile();
@@ -410,6 +429,15 @@ export class AppShell {
       });
     };
     this.store.subscribe(applyDockVisibility);
+    const assistantVisibility = (e: Event) => {
+      if (!panels.assistant) return;
+      dv.assistant = !!(e as CustomEvent).detail && this.store.state.options.assistant;
+      applyDockVisibility();
+      if (dv.assistant) { const z = this.store.dockPanelZone("assistant"); if (z) ctl.activate(z, "assistant"); }
+      window.dispatchEvent(new Event("om-assistant-sync"));
+    };
+    window.addEventListener("om-assistant-visibility", assistantVisibility);
+    this.store.onDispose(() => window.removeEventListener("om-assistant-visibility", assistantVisibility));
 
     // The bottom zone lives inside the center column under the aggregate panes —
     // tool panels docked at the bottom do not underlap the side zones (Qt-style).

@@ -9,7 +9,7 @@ import type { DockDrag } from "./dockDrag";
  *  "Rules" right next to them reads as a bug, not a hierarchy. */
 export const DOCK_PANEL_TITLES: Record<DockPanelId, string> = {
   browser: "Model Browser", info: "Info", format: "Format",
-  perf: "Performance", timeline: "Timeline", rules: "Rule Panel",
+  perf: "Performance", timeline: "Timeline", rules: "Rule Panel", assistant: "Assistant",
 };
 
 const ZONE_LABEL: Record<DockZoneId, string> = { left: "Left", right: "Right", bottom: "Bottom" };
@@ -96,7 +96,7 @@ export class DockController {
     };
   }
 
-  reconcile() { for (const z of DOCK_ZONES) this.zones[z].reconcile(); }
+  reconcile() { for (const z of DOCK_ZONES) this.zones[z].reconcile(); window.dispatchEvent(new Event("om-assistant-sync")); }
 
   /** Wire each panel's own caption (`.dock-header` / rules `.lower-tabs`) as a drag
    *  handle + context-menu source. Call once after `drag` is set — the elements are

@@ -122,7 +122,7 @@ export interface AppState {
   depTrackingFlipSeq: number;
   mtEnabled: boolean;
   isRemote: boolean;
-  dockVisible: { browser: boolean; info: boolean; format: boolean; perf: boolean; timeline: boolean; rules: boolean };
+  dockVisible: { browser: boolean; info: boolean; format: boolean; perf: boolean; timeline: boolean; rules: boolean; assistant: boolean };
   /** Shared lower panel's active tab ("rules" | "calcflow" | "circrefs") — session-restored. */
   rulesTab: string;
   /** Aggregate panes (Quantrix editor groups): each group owns a tab list, an active
@@ -184,7 +184,7 @@ export class Store {
     mtEnabled: false,
     isRemote: false,
     // perf/timeline are outside the MVP (their View menu items are disabled), so start hidden.
-    dockVisible: { browser: true, info: false, format: false, perf: false, timeline: false, rules: true },
+    dockVisible: { browser: true, info: false, format: false, perf: false, timeline: false, rules: true, assistant: false },
     rulesTab: "rules",
     viewGroups: [{ id: "g0", tabs: [], activeTab: null, rulesOpen: true, rulesCollapsed: false }],
     viewStates: {},
@@ -270,6 +270,10 @@ export class Store {
       this.capture = prev;
     }
   }
+
+  /** Register a cleanup callback into the active capture bag — for listeners that
+   *  are not store subscriptions (e.g. window events wired inside a body build). */
+  onDispose(fn: () => void): void { this.capture?.add(fn); }
 
   set(partial: Partial<AppState>) { Object.assign(this.state, partial); this.notify(); }
 
@@ -1332,7 +1336,7 @@ export class Store {
     // Dock zones mirror DockLayout; dockVisible derives from zone membership.
     const dock = session.dock;
     if (dock) {
-      const valid = new Set<DockPanelId>(["browser", "info", "format", "perf", "timeline", "rules"]);
+      const valid = new Set<DockPanelId>(["browser", "info", "format", "perf", "timeline", "rules", "assistant"]);
       const zones: DockZoneId[] = ["left", "right", "bottom"];
       const d = this.state.layout.dock;
       for (const z of zones) {
@@ -1344,7 +1348,7 @@ export class Store {
       for (const [k, z] of Object.entries(dock.lastZone ?? {})) {
         if (valid.has(k as DockPanelId) && zones.includes(z as DockZoneId)) d.lastZone[k as DockPanelId] = z as DockZoneId;
       }
-      for (const p of ["browser", "info", "format", "perf", "timeline"] as const)
+      for (const p of ["browser", "info", "format", "perf", "timeline", "assistant"] as const)
         this.state.dockVisible[p] = zones.some((z) => d[z].panels.includes(p));
       const szs = dock.sizes ?? {};
       if (typeof szs.leftDockWidth === "number" && szs.leftDockWidth > 0) this.state.layout.leftDockWidth = szs.leftDockWidth;

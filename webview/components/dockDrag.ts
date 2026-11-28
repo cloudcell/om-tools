@@ -26,7 +26,7 @@ export class DockDrag {
    *  works wherever the panel currently lives. */
   attachHandle(handle: HTMLElement, panel: DockPanelId, zone?: DockZoneId) {
     handle.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || (e.target as HTMLElement).closest("button,input,select,textarea")) return;
       const from = zone ?? this.ctl.store.dockPanelZone(panel);
       if (!from) return;
       // A collapsed zone's strip is the splitter's resize handle, not a drag source.

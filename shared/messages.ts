@@ -123,7 +123,7 @@ export interface PickFileParams {
 
 /** Dockable tool-window ids. `"rules"` is the bottom Rule Panel; the others match the
  *  `dockVisible` keys in AppState. */
-export type DockPanelId = "browser" | "info" | "format" | "perf" | "timeline" | "rules";
+export type DockPanelId = "browser" | "info" | "format" | "perf" | "timeline" | "rules" | "assistant";
 
 /** Edge dock zones (Quantrix-style): panels tab-stack inside a zone, one visible at a time. */
 export type DockZoneId = "left" | "right" | "bottom";
@@ -153,7 +153,7 @@ export const DEFAULT_DOCK: DockLayout = {
   // The bottom zone starts empty: rules is a subpane of each view group (aggregate
   // panes), not a dock member. lastZone keeps a slot so persisted layouts stay valid.
   bottom: { panels: [], active: null },
-  lastZone: { browser: "left", info: "left", format: "left", perf: "right", timeline: "right", rules: "bottom" },
+  lastZone: { browser: "left", info: "left", format: "left", perf: "right", timeline: "right", assistant: "right", rules: "bottom" },
 };
 
 /** Panel sizes the webview remembers (T-045) plus the dock-zone layout (T-dock). Kept by the host
