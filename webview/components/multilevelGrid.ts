@@ -688,6 +688,9 @@ export class MultilevelGrid {
     const colHeaderLayer = el("div", { class: "ml-col-headers", style: {
       position: "sticky", top: "1px", gridArea: "1 / 2 / -1 / 3",  // 1px = canvas borderTop
       justifySelf: "start", alignSelf: "start",
+      // box-shadow extends the paint 1px past the box into the scrollport-edge
+      // seam the 1px offset leaves uncovered — scrolled content would peek through.
+      boxShadow: "0 -1px 0 0 " + COLORS.headerBg,
       width: dataW + "px", height: colHeaderH + "px", zIndex: "5",
       background: COLORS.headerBg, overflow: "hidden",
     } }) as HTMLElement;
@@ -698,6 +701,7 @@ export class MultilevelGrid {
     const rowHeaderLayer = el("div", { class: "ml-row-headers", style: {
       position: "sticky", left: "1px", gridArea: "2 / 1 / 3 / -1", // 1px = canvas borderLeft
       justifySelf: "start", alignSelf: "start",
+      boxShadow: "-1px 0 0 0 " + COLORS.headerBg,
       width: rowHeaderW + "px", height: dataH + "px", zIndex: "4",
       background: COLORS.headerBg, overflow: "hidden",
     } }) as HTMLElement;
@@ -708,6 +712,7 @@ export class MultilevelGrid {
     const corner = el("div", { class: "ml-corner", style: {
       position: "sticky", left: "1px", top: "1px", gridArea: "1 / 1 / -1 / -1", // 1px = canvas borders
       justifySelf: "start", alignSelf: "start", zIndex: "10",
+      boxShadow: "-1px -1px 0 0 " + COLORS.headerBg,
       width: rowHeaderW + "px", height: colHeaderH + "px",
       background: COLORS.headerBg, borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
       display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", fontSize: "11px", color: COLORS.headerFg,
