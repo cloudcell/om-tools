@@ -661,15 +661,24 @@ export class MultilevelGrid {
     // Inner canvas (full content size — establishes scrollable area).
     // Elements draw only right+bottom borders; canvas supplies top+left so
     // adjacent elements share a single 1px line instead of doubling up.
-    const canvas = el("div", { class: "ml-grid-canvas", style: { position: "relative", width: contentW + "px", height: contentH + "px", borderTop: `1px solid ${COLORS.gridline}`, borderLeft: `1px solid ${COLORS.gridline}` } }) as HTMLElement;
+    // A 2x2 CSS grid lays out [headers | data]; the three header layers are
+    // position:sticky inside spanning grid areas — compositor-native pinning,
+    // so scroll needs no JS and the pinned strips can't lag the scrollport.
+    const canvas = el("div", { class: "ml-grid-canvas", style: {
+      position: "relative", width: contentW + "px", height: contentH + "px",
+      display: "grid", gridTemplateColumns: rowHeaderW + "px " + dataW + "px",
+      gridTemplateRows: colHeaderH + "px " + dataH + "px",
+      borderTop: `1px solid ${COLORS.gridline}`, borderLeft: `1px solid ${COLORS.gridline}`,
+    } }) as HTMLElement;
 
-    // All layers are position:absolute relative to canvas.
-    // Headers get CSS transforms on scroll to counteract scroll offset,
-    // keeping them pinned to the viewport edge while data scrolls freely.
+    // Sticky offsets clamp to the element's containing block = its grid area,
+    // so pinned layers span enough of the canvas to slide on their pinned
+    // axis while riding the content on the free axis. Element boxes (explicit
+    // width/height) cover only the header strips — no event shadowing.
 
     // 1. Data cells (scrolls freely in both directions)
     const dataLayer = el("div", { class: "ml-data", style: {
-      position: "absolute", left: rowHeaderW + "px", top: colHeaderH + "px",
+      position: "relative", gridArea: "2 / 2",
       width: dataW + "px", height: dataH + "px", zIndex: "1",
     } }) as HTMLElement;
     this.renderDataCells(dataLayer);
@@ -677,7 +686,8 @@ export class MultilevelGrid {
 
     // 2. Column headers (pinned to top, scrolls horizontally with data)
     const colHeaderLayer = el("div", { class: "ml-col-headers", style: {
-      position: "absolute", left: rowHeaderW + "px", top: "0px",
+      position: "sticky", top: "0px", gridArea: "1 / 2 / -1 / 3",
+      justifySelf: "start", alignSelf: "start",
       width: dataW + "px", height: colHeaderH + "px", zIndex: "5",
       background: COLORS.headerBg, overflow: "hidden",
     } }) as HTMLElement;
@@ -686,7 +696,8 @@ export class MultilevelGrid {
 
     // 3. Row headers (pinned to left, scrolls vertically with data)
     const rowHeaderLayer = el("div", { class: "ml-row-headers", style: {
-      position: "absolute", left: "0px", top: colHeaderH + "px",
+      position: "sticky", left: "0px", gridArea: "2 / 1 / 3 / -1",
+      justifySelf: "start", alignSelf: "start",
       width: rowHeaderW + "px", height: dataH + "px", zIndex: "4",
       background: COLORS.headerBg, overflow: "hidden",
     } }) as HTMLElement;
@@ -695,7 +706,8 @@ export class MultilevelGrid {
 
     // 4. Corner (pinned to top-left, doesn't scroll)
     const corner = el("div", { class: "ml-corner", style: {
-      position: "absolute", left: "0px", top: "0px", zIndex: "10",
+      position: "sticky", left: "0px", top: "0px", gridArea: "1 / 1 / -1 / -1",
+      justifySelf: "start", alignSelf: "start", zIndex: "10",
       width: rowHeaderW + "px", height: colHeaderH + "px",
       background: COLORS.headerBg, borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
       display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", fontSize: "11px", color: COLORS.headerFg,
@@ -704,21 +716,6 @@ export class MultilevelGrid {
     corner.addEventListener("click", () => this.selectAll());
     corner.addEventListener("mousedown", (e) => { e.preventDefault(); this.selectAll(); });
     canvas.appendChild(corner);
-
-    // Scroll handler: counteract scroll offset for pinned layers
-    const onScroll = () => {
-      const sx = scroll.scrollLeft;
-      const sy = scroll.scrollTop;
-      // Col headers: counteract vertical scroll only (horizontal scrolls with data)
-      colHeaderLayer.style.transform = `translateY(${sy}px)`;
-      // Row headers: counteract horizontal scroll only (vertical scrolls with data)
-      rowHeaderLayer.style.transform = `translateX(${sx}px)`;
-      // Corner: counteract both
-      corner.style.transform = `translate(${sx}px, ${sy}px)`;
-    };
-    scroll.addEventListener("scroll", onScroll);
-    // Call once to set initial positions
-    onScroll();
 
     scroll.appendChild(canvas);
     mount.appendChild(scroll);
@@ -2448,8 +2445,8 @@ export class MultilevelGrid {
   }
 
   // Viewport rect of a header element, accounting for the pinned header layers
-  // (col headers pinned vertically via translateY(scrollTop); row headers
-  // pinned horizontally via translateX(scrollLeft)).
+  // (col headers pinned vertically via position:sticky;top; row headers
+  // pinned horizontally via position:sticky;left — see renderGrid).
   private headerCellRect(axis: "row" | "col", kind: "leaf" | "band", index: number, level: number, start: number, end: number): { x: number; y: number; w: number; h: number } | null {
     const scroll = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement;
     if (!scroll) return null;
