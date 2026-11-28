@@ -216,7 +216,9 @@ export class MultilevelGrid {
   } | null = null;
 
   render(): HTMLElement {
-    this.store.subscribe(() => { if (this.store.notifyReason !== "focus") this.refresh(); });
+    // "focus" is grid-internal scroll focus; "stats" only updates the status
+    // bar's selection aggregates — neither touches cells, headers or bands.
+    this.store.subscribe(() => { if (this.store.notifyReason !== "focus" && this.store.notifyReason !== "stats") this.refresh(); });
     this.refresh();
     // Keydown is handled on the scroll element (inside renderGrid) to avoid
     // double-firing: root contains scroll, so a root-level listener would

@@ -770,7 +770,7 @@ export class Store {
   private async doSelectionStats(gen: number) {
     const v = this.state.activeView;
     if (!v || !v.cells || v.selectedRow < 0 || v.selectedCol < 0) {
-      if (gen === this.statsGen) { this.state.selectionStats = {}; this.notify(); }
+      if (gen === this.statsGen) { this.state.selectionStats = {}; this.notify("stats"); }
       return;
     }
     try {
@@ -799,7 +799,7 @@ export class Store {
       const stats = await this.api.selectionStats(params);
       if (gen !== this.statsGen) return;
       this.state.selectionStats = stats;
-      this.notify();
+      this.notify("stats");
     } catch {
       // fallback: compute locally — counta counts every non-empty value, count only numerics
       // (cmd_selection_stats semantics; cell.value == engine.get_cell_by_addr)
@@ -819,7 +819,7 @@ export class Store {
       }
       if (gen !== this.statsGen) return;
       this.state.selectionStats = { total_count: total, count, counta, sum, avg: count ? sum / count : 0, min, max, sampled: false };
-      this.notify();
+      this.notify("stats");
     }
   }
 
@@ -1044,7 +1044,7 @@ export class Store {
    *  refreshes or a recalc: cell/model data cannot change, and set_selection
    *  fires on every grid click (an echo → repaint → echo → repaint blink). */
   static readonly UI_ONLY_COMMANDS = new Set([
-    "set_selection", "set_active_view", "set_view_col_width",
+    "set_selection", "move_selection", "set_active_view", "set_view_col_width",
     "set_view_row_header_width", "cancel_operation",
     "clear_profiler_snapshot", "set_property",
     "set_multithread_recompute", "set_page_item_id", "save_workspace",

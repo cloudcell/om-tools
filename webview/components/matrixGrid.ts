@@ -13,7 +13,7 @@ export class MatrixGrid {
   private tableEl: HTMLTableElement | null = null;
 
   render(): HTMLElement {
-    this.store.subscribe(() => this.refresh());
+    this.store.subscribe(() => { if (this.store.notifyReason !== "focus" && this.store.notifyReason !== "stats") this.refresh(); });
     this.refresh();
     // keyboard handler on the root
     this.root.addEventListener("keydown", (e) => this.onKeyDown(e));
