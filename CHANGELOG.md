@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.29
+
+- **Engine**: vendored wasm @`355227b` — persistent rebuild-scratch
+  arena + `serializeSnapshot` alloc fix (zig `642725d`, provenance
+  verified); @`b0908d3` undo byte budget + view guards.
+
 ## 0.1.28
 
 - Grid: row/column headers pinned via `position:sticky` — headers track
