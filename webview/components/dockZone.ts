@@ -66,12 +66,19 @@ export class DockZone {
       this.ctl.drag?.attachHandle(tab, p, this.id);
       this.tabsEl.appendChild(tab);
     }
+    const memberEls = new Set<HTMLElement>();
     for (const p of z.panels) {
       const ref = this.ctl.panels[p];
       if (!ref) continue;   // stale member (e.g. a persisted "rules") — not rendered
       const pe = ref.el;
       pe.hidden = p !== z.active;
       this.bodyEl.appendChild(pe);   // re-appends: moves a re-docked panel into this zone
+      memberEls.add(pe);
+    }
+    // Detach panels dropped from membership — leaving them inside the (hidden)
+    // zone keeps them connected, which fooled host-side visibility checks.
+    for (const child of Array.from(this.bodyEl.children)) {
+      if (!memberEls.has(child as HTMLElement)) child.remove();
     }
     const empty = z.panels.length === 0;
     this.el.hidden = empty;
