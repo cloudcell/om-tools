@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.28
+
+- Grid: row/column headers pinned via `position:sticky` — headers track
+  the scrollport-edge seam correctly and stay visible while scrolling.
+- Model Browser: Assistant dock integration ported upstream from the
+  om-tools-web vendor patch; dropped dock-zone members detach in
+  `reconcile()`; model refresh skipped on UI-only command echoes.
+- **Engine**: vendored wasm @`fb7df50` (outline-ordered axis keys) +
+  resync to ts_runtime `0b6bbf0`; provenance verified.
+
 ## 0.1.27
 
 - Model Browser: attach/detach dimension↔cube via the context menu;
