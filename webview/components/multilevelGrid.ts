@@ -686,7 +686,7 @@ export class MultilevelGrid {
 
     // 2. Column headers (pinned to top, scrolls horizontally with data)
     const colHeaderLayer = el("div", { class: "ml-col-headers", style: {
-      position: "sticky", top: "0px", gridArea: "1 / 2 / -1 / 3",
+      position: "sticky", top: "1px", gridArea: "1 / 2 / -1 / 3",  // 1px = canvas borderTop
       justifySelf: "start", alignSelf: "start",
       width: dataW + "px", height: colHeaderH + "px", zIndex: "5",
       background: COLORS.headerBg, overflow: "hidden",
@@ -696,7 +696,7 @@ export class MultilevelGrid {
 
     // 3. Row headers (pinned to left, scrolls vertically with data)
     const rowHeaderLayer = el("div", { class: "ml-row-headers", style: {
-      position: "sticky", left: "0px", gridArea: "2 / 1 / 3 / -1",
+      position: "sticky", left: "1px", gridArea: "2 / 1 / 3 / -1", // 1px = canvas borderLeft
       justifySelf: "start", alignSelf: "start",
       width: rowHeaderW + "px", height: dataH + "px", zIndex: "4",
       background: COLORS.headerBg, overflow: "hidden",
@@ -706,7 +706,7 @@ export class MultilevelGrid {
 
     // 4. Corner (pinned to top-left, doesn't scroll)
     const corner = el("div", { class: "ml-corner", style: {
-      position: "sticky", left: "0px", top: "0px", gridArea: "1 / 1 / -1 / -1",
+      position: "sticky", left: "1px", top: "1px", gridArea: "1 / 1 / -1 / -1", // 1px = canvas borders
       justifySelf: "start", alignSelf: "start", zIndex: "10",
       width: rowHeaderW + "px", height: colHeaderH + "px",
       background: COLORS.headerBg, borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
