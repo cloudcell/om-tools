@@ -6,9 +6,9 @@
   "git_blob_sha1": "9ed5a0ce1a2eaad6ef48cbae9fe1ab1835612a2b",
   "sha256": "2c3898a01d75593419a71383c48f7f0d6180b9cf1246553a353b49e76bf7012c",
   "engine_repository": "cloudcell/om-engine-zig-dev",
-  "engine_commit": null,
-  "engine_commit_verified": false,
-  "source_provenance": "NOT VERIFIED: rebuild the matching Zig source to verify",
+  "engine_commit": "ba41ea33949610a87f1da90f88f1a2a344443e7d",
+  "engine_commit_verified": true,
+  "source_provenance": "Matched local clean Zig repository build and git commit",
   "ts_runtime_version": "ts_runtime 0.1.0 @ cf3daa3 (synced 2026-11-28T23:58:50Z)",
   "binary_license": "legal/ENGINE-BINARY-LICENSE.md",
   "third_party_notices": [
