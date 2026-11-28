@@ -569,9 +569,11 @@ function createEngineSession(om, hooks) {
       return { type: "page_selection", view_id: p.view_id, dim_id: p.dim_id, item_id };
     },
     async view_row_keys(p) {
+      if (typeof p?.view_id !== "string") return { keys: [] };
       return { keys: await rpcResult("view_row_keys", { view_id: p.view_id }) ?? [] };
     },
     async view_col_keys(p) {
+      if (typeof p?.view_id !== "string") return { keys: [] };
       return { keys: await rpcResult("view_col_keys", { view_id: p.view_id }) ?? [] };
     },
     async view_row_header(p) {
@@ -647,6 +649,7 @@ function createEngineSession(om, hooks) {
       ]);
       const r = (rk ?? []).findIndex((k) => JSON.stringify(k) === JSON.stringify(p.row_key));
       const c = (ck ?? []).findIndex((k) => JSON.stringify(k) === JSON.stringify(p.col_key));
+      if (r < 0 || c < 0 || typeof p?.view_id !== "string") return { value: null };
       const v = await rpcResult("cell_value_for_view_rc", { view_id: p.view_id, row: r, col: c }).catch(() => null);
       return v ?? { value: null };
     },
