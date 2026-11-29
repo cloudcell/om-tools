@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.33
+
+- **Calculation modes**: status-bar pill + Options selector switch the
+  engine between `automatic`/`manual`; UI degrades cleanly on engines
+  without the calc-mode RPCs.
+- **Engine**: vendored wasm @`7d435b8` — user-facing calculation modes
+  (zig `141b623`, provenance verified).
+- Docs: legacy-compat surfaces marked for future deprecation.
+
 ## 0.1.32
 
 - **Engine**: vendored wasm @`e7dc643` — sweep free-mismatch fix
