@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.34
+
+- **Perf**: selection stats computed locally from loaded grid cells;
+  surgical selection repaint instead of a full grid rebuild; per-command
+  timing registry + click-to-paint span.
+- Boot: saved theme stamped on `<html>` pre-paint — no light→dark flash;
+  status bar shows no git element until host config answers.
+- Diagnostics: errors and warnings counted separately (`E errors, W warnings`).
+- **Engine**: vendored @`16e1cb3` — `cell_range` flag lookup fix;
+  provenance verified.
+
 ## 0.1.33
 
 - **Calculation modes**: status-bar pill + Options selector switch the
