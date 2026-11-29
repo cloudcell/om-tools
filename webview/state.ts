@@ -825,6 +825,16 @@ export class Store {
       if (gen === this.statsGen) { this.state.selectionStats = {}; this.notify("stats"); }
       return;
     }
+    // Local-first: the grid's loaded cells already carry values, so stats
+    // compute without a roundtrip — the RPC path exists for selections
+    // that reach outside loaded cells (row/col/all on partial grids).
+    const local = this.localSelectionStats(v);
+    if (local !== null) {
+      if (gen !== this.statsGen) return;
+      this.state.selectionStats = local;
+      this.notify("stats");
+      return;
+    }
     try {
       // Engine wants key tuples, like Qt's _build_selection_stats_payload
       // (which translates visual rows through _leaf_row_index the same way).
@@ -873,6 +883,25 @@ export class Store {
       this.state.selectionStats = { total_count: total, count, counta, sum, avg: count ? sum / count : 0, min, max, sampled: false };
       this.notify("stats");
     }
+  }
+
+  /** Stats from loaded grid cells; null if any selected cell isn't loaded. */
+  private localSelectionStats(v: ViewState) {
+    let count = 0, counta = 0, sum = 0, min: number | null = null, max: number | null = null, total = 0;
+    for (const [r, c] of this.iterSelectedCells()) {
+      const cell = this.cellAtVisual(v, r, c);
+      if (!cell) return null;
+      total++;
+      if (cell.value === null || cell.value === undefined || cell.value === "") continue;
+      counta++;
+      const num = Number(cell.value);
+      if (!isNaN(num)) {
+        count++; sum += num;
+        if (min === null || num < min) min = num;
+        if (max === null || num > max) max = num;
+      }
+    }
+    return { total_count: total, count, counta, sum, avg: count ? sum / count : 0, min, max, sampled: false };
   }
 
   *iterSelectedCells(gid?: string): Generator<[number, number]> {

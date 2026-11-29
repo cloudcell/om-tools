@@ -716,13 +716,19 @@ function createEngineSession(om, hooks) {
         const vd = await QUERIES.view_detail(p).catch(() => ({}));
         const ws = await getWs();
         const sel = { ...await pageSelMap(p.view_id, vd.page_dim_ids ?? []), ...p.page_selections ?? {} };
-        const allRows = await rpcResult("view_row_keys", { view_id: p.view_id }) ?? [];
-        const allCols = await rpcResult("view_col_keys", { view_id: p.view_id }) ?? [];
+        const needRows = p.mode === "col" || p.mode === "all";
+        const needCols = p.mode === "row" || p.mode === "all";
+        const allRows = needRows ? await rpcResult("view_row_keys", { view_id: p.view_id }) ?? [] : [];
+        const allCols = needCols ? await rpcResult("view_col_keys", { view_id: p.view_id }) ?? [] : [];
         const pairs = [];
         if (p.mode === "cell" && Array.isArray(p.cell_keys)) pairs.push(...p.cell_keys);
         else if (p.mode === "row" && Array.isArray(p.row_keys)) for (const rk of p.row_keys) for (const ck of allCols) pairs.push([rk, ck]);
         else if (p.mode === "col" && Array.isArray(p.col_keys)) for (const rk of allRows) for (const ck of p.col_keys) pairs.push([rk, ck]);
         else if (p.mode === "all") for (const rk of allRows) for (const ck of allCols) pairs.push([rk, ck]);
+        const MAX_PAIRS = 1e5;
+        const totalCount = pairs.length;
+        const sampled = totalCount > MAX_PAIRS;
+        if (sampled) pairs.length = MAX_PAIRS;
         const addrKeys = pairs.map(([rk, ck]) => viewAddrKey(ws, vd, rk, ck, null, sel));
         const results = (await zrpc("evaluate_cells", {}, [vd.cube_id, addrKeys]).catch(() => null))?.result ?? [];
         let count = 0, counta = 0, sum = 0, min = null, max = null;
@@ -739,7 +745,7 @@ function createEngineSession(om, hooks) {
             if (max === null || num > max) max = num;
           }
         }
-        return { total_count: pairs.length, count, counta, sum, avg: count ? sum / count : 0, min, max, sampled: false };
+        return { total_count: totalCount, count, counta, sum, avg: count ? sum / count : 0, min, max, sampled };
       } catch {
         return zeroed;
       }
