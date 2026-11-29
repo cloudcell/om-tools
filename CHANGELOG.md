@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.31
+
+- **Engine**: vendored wasm sweep @`3a02c4d` — request-scoped response
+  arena; response-tree leaks fixed (`1264ed1`); exact leak attribution
+  (scopes + ptr→tag map + arena census, `3911fdc`); `set_page_item_id`
+  no longer forces eval rebuild; streamed ws serialization; audit live
+  counters + gzip undo snapshots (`49d4385`); per-method alloc
+  attribution (`d459badf`). Provenance verified, freshness @`b14cbf3`.
+
 ## 0.1.30
 
 - **Engine**: vendored wasm @`cf3daa3c` — per-transaction scratch arena
