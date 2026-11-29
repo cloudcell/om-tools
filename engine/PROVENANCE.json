@@ -3,13 +3,13 @@
   "component": "om-engine-zig",
   "artifact": "engine/om_engine.wasm",
   "size_bytes": 1524177,
-  "git_blob_sha1": "f8bd445b40346098bce7218de192dfc1b4cd0c0f",
-  "sha256": "516bb087c14d61a2ac345643da88e608e6649f38fd1ad922614a5a83541601f5",
+  "git_blob_sha1": "36bb1a511e752b0479c1e11b183e0d556a56333e",
+  "sha256": "45e6027184b17e7fa6ae00cc074c50a1f53f8290df4571897c6f160ee28336df",
   "engine_repository": "cloudcell/om-engine-zig-dev",
   "engine_commit": null,
   "engine_commit_verified": false,
   "source_provenance": "NOT VERIFIED: rebuild the matching Zig source to verify",
-  "ts_runtime_version": "ts_runtime 0.1.0 @ f8280d1 (synced 2026-11-29T07:09:40Z)",
+  "ts_runtime_version": "ts_runtime 0.1.0 @ 19b983f (synced 2026-11-29T08:25:36Z)",
   "binary_license": "legal/ENGINE-BINARY-LICENSE.md",
   "third_party_notices": [
     "legal/CORE-MATH-MIT.txt"
