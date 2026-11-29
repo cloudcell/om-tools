@@ -164,18 +164,33 @@ export class StatusBar {
     bar.appendChild(dirty);
     bar.appendChild(version);
 
-    let lastFlipSeq = this.store.state.depTrackingFlipSeq;
+    let lastFlipSeq = this.store.state.calcModeFlipSeq;
     this.store.subscribe(() => {
       const s = this.store.state;
-      const dep = s.depTrackingEnabled;
-      const pend = s.pendingEditsWhileUntracked;
-      recalcPill.className = "sb-section sb-recalc" + (dep ? "" : " off");
-      recalcTxt.textContent = dep ? " recalc: live" : ` recalc: off${pend > 0 ? ` · ${pend} pending` : ""}`;
-      recalcPill.title = dep
-        ? "Live recalculation: ON — edits update dependent cells.\nChange via Tools → Options."
-        : `Live recalculation: OFF — dependency tracking suspended.\nEdits won't update dependent cells until the next recalculation.\nChange via Tools → Options.`;
-      if (s.depTrackingFlipSeq !== lastFlipSeq) {
-        lastFlipSeq = s.depTrackingFlipSeq;
+      if (!s.calcModeAvailable) {
+        // Legacy, kept for compat — remove when socket engines without
+        // get_calculation_mode are dropped. Falls back to the pre-modes
+        // dep-tracking display (old zig/Python runtime).
+        const dep = s.depTrackingEnabled;
+        const pend0 = s.pendingEditsWhileUntracked;
+        recalcPill.className = "sb-section sb-recalc" + (dep ? "" : " off");
+        recalcTxt.textContent = dep ? " recalc: live" : ` recalc: off${pend0 > 0 ? ` · ${pend0} pending` : ""}`;
+        recalcPill.title = dep
+          ? "Live recalculation: ON — edits update dependent cells.\nChange via Tools → Options."
+          : `Live recalculation: OFF — dependency tracking suspended.\nEdits won't update dependent cells until the next recalculation.\nChange via Tools → Options.`;
+      } else {
+      const manual = s.calculationMode === "manual";
+      const pend = s.calcDirtyCount;
+      recalcPill.className = "sb-section sb-recalc" + (manual ? " off" : "");
+      recalcTxt.textContent = manual
+        ? ` calc: manual${pend > 0 ? ` · ${pend} pending` : ""}`
+        : " calc: auto";
+      recalcPill.title = manual
+        ? `Manual recalculation — cells show last-calculated values.\nRecalculate updates them; ${pend} cells awaiting recalc.\nChange via Tools → Options.`
+        : "Automatic recalculation — edits update dependent cells.\nChange via Tools → Options.";
+      }
+      if (s.calcModeFlipSeq !== lastFlipSeq) {
+        lastFlipSeq = s.calcModeFlipSeq;
         recalcPill.classList.remove("flash");
         void recalcPill.offsetWidth;
         recalcPill.classList.add("flash");

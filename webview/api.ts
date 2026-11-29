@@ -212,6 +212,8 @@ export class OmApi {
   diagnosticsCircularReferences(cubeId: string, addr: string[], maxDepth?: number): Promise<any> { return this.t.request("query", { query_id: "diagnostics_circular_references", params: { cube_id: cubeId, addr, max_depth: maxDepth } }); }
   diagnosticsDependencyMetrics(): Promise<any> { return this.t.request("query", { query_id: "diagnostics_dependency_metrics" }); }
   diagnosticsDependencyTrackingState(): Promise<{ dependency_tracking_enabled: boolean }> { return this.t.request("query", { query_id: "diagnostics_dependency_tracking_state" }); }
+  calculationModeState(): Promise<{ mode: string; dirty_count: number; calculation_status: string; untracked: boolean }> { return this.t.request("query", { query_id: "calculation_mode_state" }); }
+  setCalculationMode(mode: "automatic" | "manual"): Promise<any> { return this.t.request("command", { command_id: "set_calculation_mode", params: { mode } }); }
   diagnosticsMultithreadConfig(): Promise<any> { return this.t.request("query", { query_id: "diagnostics_multithread_config" }); }
   diagnosticsEngineBackend(): Promise<any> { return this.t.request("query", { query_id: "diagnostics_engine_backend" }); }
   diagnosticsRuleEvalProfile(topN = 10): Promise<any> { return this.t.request("query", { query_id: "diagnostics_rule_eval_profile", params: { top_n: topN } }); }

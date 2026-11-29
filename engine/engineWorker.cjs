@@ -450,7 +450,7 @@ function createEngineSession(om, hooks) {
   }
   const afterMutation = async () => {
     wsCache = null;
-    await zrpc("recompute_dirty", {}, null, true).catch(() => {
+    await zrpc("recompute_dirty", { trigger: "auto" }, null, true).catch(() => {
     });
   };
   function itemsOf(dim) {
@@ -665,8 +665,12 @@ function createEngineSession(om, hooks) {
     async diagnostics_dependency_metrics() {
       return (await zrpc("dependency_metrics")).result ?? {};
     },
+    // Legacy compat route — superseded by calculation_mode_state.
     async diagnostics_dependency_tracking_state() {
       return (await zrpc("get_dep_tracking")).result ?? {};
+    },
+    async calculation_mode_state() {
+      return (await zrpc("get_calculation_mode")).result ?? {};
     },
     async diagnostics_dirty_count() {
       return (await zrpc("dirty_count")).result ?? { count: 0 };
@@ -861,6 +865,8 @@ function createEngineSession(om, hooks) {
   const RENAME = {
     run_recalculation: "recalculate_all",
     set_dependency_tracking: "set_dep_tracking",
+    // legacy compat — superseded by set_calculation_mode
+    set_calculation_mode: "set_calculation_mode",
     clear_cache: "clear_caches",
     attach_dimension_to_cube: "attach_dimension",
     detach_dimension_from_cube: "detach_dimension",

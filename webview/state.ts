@@ -120,6 +120,20 @@ export interface AppState {
   /** Bumped when a refetch flips depTrackingEnabled and the change did not
    *  originate from this client's own toggle — the pill flashes on change. */
   depTrackingFlipSeq: number;
+  /** User-facing calc mode (plan: calc-modes-excel-parity). Engine-session
+   *  state — engine is authoritative; always read, never remembered. */
+  calculationMode: "automatic" | "manual";
+  /** False once the engine has failed to answer get_calculation_mode —
+   *  old zig/Python runtimes lack the RPC; the pill then falls back to
+   *  the dep-tracking display. Legacy, kept for compat — remove when
+   *  support for socket engines without get_calculation_mode is dropped. */
+  calcModeAvailable: boolean;
+  /** Engine-reported dirty cells awaiting recompute — the pill's
+   *  "·N pending" under Manual. */
+  calcDirtyCount: number;
+  /** Bumped when a refetch flips calculationMode and the change did not
+   *  originate from this client's own toggle — the pill flashes. */
+  calcModeFlipSeq: number;
   mtEnabled: boolean;
   isRemote: boolean;
   dockVisible: { browser: boolean; info: boolean; format: boolean; perf: boolean; timeline: boolean; rules: boolean; assistant: boolean };
@@ -181,6 +195,10 @@ export class Store {
     depTrackingEnabled: true,
     pendingEditsWhileUntracked: 0,
     depTrackingFlipSeq: 0,
+    calculationMode: "automatic",
+    calcModeAvailable: true,
+    calcDirtyCount: 0,
+    calcModeFlipSeq: 0,
     mtEnabled: false,
     isRemote: false,
     // perf/timeline are outside the MVP (their View menu items are disabled), so start hidden.
@@ -374,16 +392,50 @@ export class Store {
     if (dep !== null) this.applyDepTracking(dep);
   }
 
+  /** Merge a refetched calc-mode state into store. Same external-flip
+   *  flash semantics as depTracking — calcModeFlipSeq bumps when the
+   *  change didn't originate from this client's own toggle. */
+  noteLocalCalcModeToggle() { this.calcModeToggledLocally = true; }
+  private calcModeToggledLocally = false;
+  private applyCalcMode(raw: any) {
+    const mode: "automatic" | "manual" = raw?.mode === "manual" ? "manual" : "automatic";
+    const flipped = mode !== this.state.calculationMode;
+    const externalFlip = flipped && !this.calcModeToggledLocally;
+    this.calcModeToggledLocally = false;
+    this.set({
+      calculationMode: mode,
+      calcModeFlipSeq: this.state.calcModeFlipSeq + (externalFlip ? 1 : 0),
+      calcDirtyCount: typeof raw?.dirty_count === "number" ? raw.dirty_count : this.state.calcDirtyCount,
+    });
+  }
+
+  async refreshCalcMode() {
+    const cm = await this.api.calculationModeState().catch(() => null);
+    if (cm !== null) {
+      if (!this.state.calcModeAvailable) this.set({ calcModeAvailable: true });
+      this.applyCalcMode(cm);
+    } else if (this.state.calcModeAvailable) {
+      this.set({ calcModeAvailable: false });
+    }
+  }
+
   async refreshModel() {
-    const [dims, cubes, views, ws, dep] = await Promise.all([
+    const [dims, cubes, views, ws, dep, cm] = await Promise.all([
       this.api.dimensionList(),
       this.api.cubeList(),
       this.api.viewList(),
       this.api.workspaceSummary(),
       this.api.diagnosticsDependencyTrackingState().catch(() => null),
+      this.api.calculationModeState().catch(() => null),
     ]);
     this.set({ dimensions: dims.dimensions, cubes: cubes.cubes, views: views.views, workspaceSummary: ws });
     if (dep !== null) this.applyDepTracking(dep);
+    if (cm !== null) {
+      if (!this.state.calcModeAvailable) this.set({ calcModeAvailable: true });
+      this.applyCalcMode(cm);
+    } else if (this.state.calcModeAvailable) {
+      this.set({ calcModeAvailable: false });
+    }
     this.syncTabsWithViews();
     // Externally-driven changes (MCP agent, second client) re-run refreshModel via
     // event.* subscriptions but never invalidateDimCache — a dim cached before its

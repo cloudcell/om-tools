@@ -50,12 +50,13 @@ export class PerformanceWatch {
     if (!metricsEl) return;
     clear(metricsEl);
     try {
-      const [depMetrics, mtConfig, ruleProfile, trackingState, engineInfo] = await Promise.all([
+      const [depMetrics, mtConfig, ruleProfile, trackingState, engineInfo, calcMode] = await Promise.all([
         this.store.api.diagnosticsDependencyMetrics().catch(() => null),
         this.store.api.diagnosticsMultithreadConfig().catch(() => null),
         this.store.api.diagnosticsRuleEvalProfile(5).catch(() => null),
         this.store.api.diagnosticsDependencyTrackingState().catch(() => null),
         this.store.api.diagnosticsEngineBackend().catch(() => null),
+        this.store.api.calculationModeState().catch(() => null),
       ]);
 
       // Dependency graph metrics
@@ -98,9 +99,10 @@ export class PerformanceWatch {
         metricsEl.appendChild(sec);
       }
 
-      if (trackingState) {
+      if (trackingState || calcMode) {
         const sec = el("div", { class: "perf-section" }, [el("h4", {}, ["Tracking State"])]);
-        sec.appendChild(el("div", { class: "perf-metric" }, [el("span", { class: "perf-label" }, ["Dependency tracking"]), el("span", { class: "perf-value" }, [trackingState.dependency_tracking_enabled ? "Enabled" : "Disabled"])]));
+        if (calcMode) sec.appendChild(el("div", { class: "perf-metric" }, [el("span", { class: "perf-label" }, ["Calculation mode"]), el("span", { class: "perf-value" }, [`${calcMode.mode}${calcMode.dirty_count ? ` (${calcMode.dirty_count} dirty)` : ""}`])]));
+        if (trackingState) sec.appendChild(el("div", { class: "perf-metric" }, [el("span", { class: "perf-label" }, ["Dependency tracking"]), el("span", { class: "perf-value" }, [trackingState.dependency_tracking_enabled ? "Enabled" : "Disabled"])]));
         metricsEl.appendChild(sec);
       }
 

@@ -231,6 +231,35 @@ apply_rule_batch:
 Cells read inside the tracking-off window may be stale — dirty
 propagation is suspended. Verify only after recalculation.
 
+**Why the untracked window must stay read-free.** Every write in
+`.disabled` flushes the *entire* cell cache, and reads still lazily
+evaluate — so any evaluated read inside the window pays a cold
+recompute of everything it touches, and the next write flushes it
+again. The window is the fastest path **only for a pure blind bulk
+load with zero evaluated reads inside it**. If the build verifies or
+reads evaluated cells between phases, each checkpoint costs a
+near-full recompute — use the Manual recipe below instead.
+
+**Tracked builds (calculation_mode).** When a build needs tracking
+on throughout — or reads evaluated values between phases — use
+`set_calculation_mode manual`: dirty-marking still runs per write
+but the client auto-recompute is skipped, so each write costs a
+graph-mark only, and a mid-build `recompute_dirty` (explicit/user
+trigger) refreshes just the dirty subgraph instead of the cold
+full recompute an untracked checkpoint pays. Recipe:
+
+1. `set_calculation_mode` with `mode: "manual"` — one-time bootstrap
+   publish first if entering from the untracked state.
+2. Batch-create/populate as above (tracking stays on).
+3. Mid-build verification: `recompute_dirty` (user trigger — engine
+   ignores `auto` triggers under Manual), then read evaluated cells.
+4. `set_calculation_mode` back to `"automatic"` when the build is
+   interactive again — the mode flip fires one catch-up recompute.
+
+Cells read between recalcs under Manual are last-published values —
+possibly stale, and never-yet-calculated cells read blank. Verify
+only after `recompute_dirty`.
+
 ## Formatting
 
 Formatting is semantic and rule-driven, not a spreadsheet presentation pass.

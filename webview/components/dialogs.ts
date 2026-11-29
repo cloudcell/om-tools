@@ -467,11 +467,11 @@ export function formDialog(title: string, fields: FormField[], opts: { okLabel?:
 
 /** Tools → Options… — display preferences, persisted in UiState. Each row shows
  *  what the default setup uses; "Restore defaults" resets every control.
- *  Resolves with the options map + the live-recalc flag on OK, or null on
- *  Cancel/Escape/outside click. `depTrackingEnabled` is engine session state,
+ *  Resolves with the options map + the calculation mode on OK, or null on
+ *  Cancel/Escape/outside click. `calculationMode` is engine session state,
  *  not a UiOption — it rides the dialog but returns alongside the map so it
  *  can never leak into saveUiState persistence. */
-export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => void, depTrackingEnabled?: boolean): Promise<{ options: UiOptions; depTrackingEnabled: boolean } | null> {
+export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => void, calculationMode?: string): Promise<{ options: UiOptions; calculationMode: "automatic" | "manual" } | null> {
   return new Promise((resolve) => {
     const ov = ensureOverlay();
     clear(ov);
@@ -487,19 +487,29 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
         [isDefault ? "(default)" : ""]);
 
     // — Calculation (engine session state — not a persisted UiOption) —
-    const recalcCb = document.createElement("input");
-    recalcCb.type = "checkbox"; recalcCb.checked = depTrackingEnabled !== false;
-    const recalcDefault = el("span", { style: { fontSize: "11px", color: "var(--text-label)", marginLeft: "auto" } },
-      ["default: on"]);
+    // Legacy compat: "unavailable" greys out the selector — remove when
+    // engines without get_calculation_mode are dropped.
+    const modeUnavailable = calculationMode === "unavailable";
+    const autoRb = document.createElement("input");
+    autoRb.type = "radio"; autoRb.name = "calc-mode"; autoRb.checked = calculationMode !== "manual" && !modeUnavailable;
+    autoRb.disabled = modeUnavailable;
+    const manualRb = document.createElement("input");
+    manualRb.type = "radio"; manualRb.name = "calc-mode"; manualRb.checked = calculationMode === "manual";
+    manualRb.disabled = modeUnavailable;
     dlg.appendChild(el("div", { style: { fontSize: "11px", fontWeight: "600", color: "var(--text-label)", textTransform: "uppercase", letterSpacing: "0.4px", marginBottom: "8px" } }, ["Calculation"]));
-    dlg.appendChild(el("label", { style: { display: "flex", gap: "6px", alignItems: "center", fontSize: "13px", marginBottom: "4px", cursor: "pointer" } }, [
-      recalcCb,
-      document.createTextNode("Live recalculation"),
-      el("span", { style: { fontSize: "11px", color: "var(--text-label)" } }, ["update dependent cells on every edit"]),
-      recalcDefault,
-    ]));
+    const modeRow = (rb: HTMLInputElement, label: string, hint: string, isDefault: boolean) =>
+      el("label", { style: { display: "flex", gap: "6px", alignItems: "center", fontSize: "13px", marginBottom: "4px", cursor: "pointer" } }, [
+        rb,
+        document.createTextNode(label),
+        el("span", { style: { fontSize: "11px", color: "var(--text-label)" } }, [hint]),
+        el("span", { style: { fontSize: "11px", color: "var(--text-label)", marginLeft: "auto" } }, [isDefault ? "(default)" : ""]),
+      ]);
+    dlg.appendChild(modeRow(autoRb, "Automatic", "update dependent cells on every edit", true));
+    dlg.appendChild(modeRow(manualRb, "Manual", "cells keep last-calculated values until recalculated", false));
     dlg.appendChild(el("div", { style: { fontSize: "11px", color: "var(--text-label)", marginBottom: "16px", marginLeft: "22px" } },
-      ["session state — not saved; turning it back on recalculates everything"]));
+      [modeUnavailable
+        ? "this engine does not support calculation modes"
+        : "session state — not saved; switching to Automatic recalculates pending cells"]));
 
     // — Display —
     dlg.appendChild(el("div", { style: { fontSize: "11px", fontWeight: "600", color: "var(--text-label)", textTransform: "uppercase", letterSpacing: "0.4px", marginBottom: "8px" } }, ["Display"]));
@@ -610,7 +620,8 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
     ov.appendChild(dlg);
 
     resetBtn.addEventListener("click", () => {
-      recalcCb.checked = true;
+      autoRb.checked = true;
+      manualRb.checked = false;
       hvCb.checked = DEFAULT_OPTIONS.markHardvalues;
       signSelect.value = DEFAULT_OPTIONS.aggregateSign;
       aiCb.checked = DEFAULT_OPTIONS.assistant;
@@ -623,11 +634,11 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
       signTag.textContent = signSelect.value === DEFAULT_OPTIONS.aggregateSign ? "(default)" : "";
     });
 
-    const done = (v: { options: UiOptions; depTrackingEnabled: boolean } | null) => { closeOverlay(); resolve(v); };
+    const done = (v: { options: UiOptions; calculationMode: "automatic" | "manual" } | null) => { closeOverlay(); resolve(v); };
     cancelBtn.addEventListener("click", () => done(null));
     okBtn.addEventListener("click", () => done({
       options: { markHardvalues: hvCb.checked, aggregateSign: signSelect.value, assistant: aiCb.checked, docking: dockCb.checked, advancedPanels: advCb.checked, showTips: tipsCb.checked },
-      depTrackingEnabled: recalcCb.checked,
+      calculationMode: manualRb.checked ? "manual" : "automatic",
     }));
     dlg.addEventListener("keydown", (e) => {
       if (e.key === "Escape") { e.preventDefault(); done(null); }

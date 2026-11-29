@@ -54,7 +54,8 @@ const QUERY_TOOL_DESC =
   "Run an om-core query against the connected runtime. " +
   "query_id is an om-core query name (e.g. workspace_summary, dimension_list, cube_list, view_list, " +
   "dimension_detail, cube_detail, view_detail, view_row_keys, view_col_keys, view_row_header, " +
-  "view_col_header, cell_range, selection_stats, workspace_rules, rule_target_resolve); " +
+  "view_col_header, cell_range, selection_stats, workspace_rules, rule_target_resolve, " +
+  "calculation_mode_state); " +
   "params is the query's parameter object (see om-core lib_command/commands/query.py). " +
   "Returns the query's data payload as JSON text.";
 
@@ -78,7 +79,7 @@ const COMMAND_TOOL_DESC =
   "(e.g. create_dimension, create_dimension_item, create_dimension_items_batch, " +
   "create_cube, create_view, set_cell_hardvalue_by_addr, " +
   "set_cell_hardvalues_batch_by_addr, clear_cell_hardvalue, set_rule, set_rule_anchored, " +
-  "apply_rule_batch, delete_rule, set_dependency_tracking, run_recalculation, undo, redo); " +
+  "apply_rule_batch, delete_rule, set_calculation_mode, run_recalculation, undo, redo); " +
   "params is the command's parameter object " +
   "(see om-core lib_command). Required-param gotchas: create_dimension needs dim_type " +
   "(\"set\"|\"seq\"); set_rule needs is_anchored (bool) and targets as [[dim_name, item_name]]; " +
