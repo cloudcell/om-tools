@@ -125,7 +125,8 @@ export interface AppState {
   calculationMode: "automatic" | "manual";
   /** False once the engine has failed to answer get_calculation_mode —
    *  old zig/Python runtimes lack the RPC; the pill then falls back to
-   *  the dep-tracking display. */
+   *  the dep-tracking display. Legacy, kept for compat — remove when
+   *  support for socket engines without get_calculation_mode is dropped. */
   calcModeAvailable: boolean;
   /** Engine-reported dirty cells awaiting recompute — the pill's
    *  "·N pending" under Manual. */

@@ -487,6 +487,8 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
         [isDefault ? "(default)" : ""]);
 
     // — Calculation (engine session state — not a persisted UiOption) —
+    // Legacy compat: "unavailable" greys out the selector — remove when
+    // engines without get_calculation_mode are dropped.
     const modeUnavailable = calculationMode === "unavailable";
     const autoRb = document.createElement("input");
     autoRb.type = "radio"; autoRb.name = "calc-mode"; autoRb.checked = calculationMode !== "manual" && !modeUnavailable;

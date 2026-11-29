@@ -665,6 +665,7 @@ function createEngineSession(om, hooks) {
     async diagnostics_dependency_metrics() {
       return (await zrpc("dependency_metrics")).result ?? {};
     },
+    // Legacy compat route — superseded by calculation_mode_state.
     async diagnostics_dependency_tracking_state() {
       return (await zrpc("get_dep_tracking")).result ?? {};
     },
@@ -864,6 +865,7 @@ function createEngineSession(om, hooks) {
   const RENAME = {
     run_recalculation: "recalculate_all",
     set_dependency_tracking: "set_dep_tracking",
+    // legacy compat — superseded by set_calculation_mode
     set_calculation_mode: "set_calculation_mode",
     clear_cache: "clear_caches",
     attach_dimension_to_cube: "attach_dimension",

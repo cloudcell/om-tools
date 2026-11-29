@@ -168,8 +168,9 @@ export class StatusBar {
     this.store.subscribe(() => {
       const s = this.store.state;
       if (!s.calcModeAvailable) {
-        // Engine can't answer get_calculation_mode (old zig/Python
-        // runtime) — keep the pre-modes dep-tracking display.
+        // Legacy, kept for compat — remove when socket engines without
+        // get_calculation_mode are dropped. Falls back to the pre-modes
+        // dep-tracking display (old zig/Python runtime).
         const dep = s.depTrackingEnabled;
         const pend0 = s.pendingEditsWhileUntracked;
         recalcPill.className = "sb-section sb-recalc" + (dep ? "" : " off");

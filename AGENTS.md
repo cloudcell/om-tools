@@ -77,6 +77,27 @@ over its newline-delimited JSON envelope socket protocol.
 - `set_cell_hardvalue_by_addr` addr is a list of item IDs in dimension order, **including
   the `@` channel first** (e.g. `["at_value", month_item_id, metric_item_id]`).
 - `delete_rule` uses `rule_id` only (no `cube_id`).
+- Calculation modes (engine `set_calculation_mode`/`get_calculation_mode`,
+  surfaced as `calculation_mode_state`): `set_dep_tracking`/`get_dep_tracking`
+  and `diagnostics_dependency_tracking_state` are legacy compat — superseded by
+  the mode RPCs.
+
+## Deprecated / compat surfaces
+
+Marked inline `// Legacy, kept for compat — remove when …`. Current list:
+
+- `calcModeAvailable` + the pre-modes pill branch + the `"unavailable"`
+  Options selector state (webview state.ts, statusBar.ts, dialogs.ts) —
+  exists only for socket engines without `get_calculation_mode` (stock
+  Python runtime, old zig/ts engine servers). Remove when those engines
+  are dropped; always-on for embedded wasm.
+- `set_dep_tracking`/`get_dep_tracking` (zig rpc_registry.zig) and the
+  `set_dependency_tracking`/`diagnostics_dependency_tracking_state`
+  translation routes (ts_runtime engineSession.ts, om-tools-web
+  om-web-backend.js) — superseded by the mode RPCs; still used by
+  PerformanceWatch's internal lever and the compat pill branch above.
+- `pendingEditsWhileUntracked`/`depTrackingFlipSeq`/`applyDepTracking`
+  (webview state.ts) — feed only the compat pill branch.
 
 ## Grid data flow
 `view_row_keys`/`view_col_keys` -> `view_row_header`/`view_col_header` (per section index) ->
