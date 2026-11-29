@@ -192,6 +192,15 @@ export class MultilevelGrid {
   private anchorRow = 0;
   private anchorCol = 0;
 
+  // Elements carrying selection paint, registered during render so a
+  // notify("selection") can repaint in place instead of rebuilding the
+  // grid DOM (the ~500ms click latency on large views).
+  private selPaintCells = new Map<string, { r: number; c: number; node: HTMLElement }>();
+  private selPaintRowHeaders = new Map<number, HTMLElement>();
+  private selPaintColHeaders = new Map<number, HTMLElement>();
+  private selDataLayer: HTMLElement | null = null;
+  private selIndicatorEl: HTMLElement | null = null;
+
   // Editor
   private editor: HTMLInputElement | null = null;
   // Cell the open editor belongs to — selection can move while it is open
@@ -218,7 +227,11 @@ export class MultilevelGrid {
   render(): HTMLElement {
     // "focus" is grid-internal scroll focus; "stats" only updates the status
     // bar's selection aggregates — neither touches cells, headers or bands.
-    this.store.subscribe(() => { if (this.store.notifyReason !== "focus" && this.store.notifyReason !== "stats") this.refresh(); });
+    this.store.subscribe(() => {
+      const reason = this.store.notifyReason;
+      if (reason === "selection") this.updateSelectionPaint();
+      else if (reason !== "focus" && reason !== "stats") this.refresh();
+    });
     this.refresh();
     // Keydown is handled on the scroll element (inside renderGrid) to avoid
     // double-firing: root contains scroll, so a root-level listener would
@@ -647,6 +660,11 @@ export class MultilevelGrid {
   // ---- Rendering ----
   private renderGrid(mount: HTMLElement) {
     const v = this.store.viewOf(this.gid)!;
+    this.selPaintCells.clear();
+    this.selPaintRowHeaders.clear();
+    this.selPaintColHeaders.clear();
+    this.selDataLayer = null;
+    this.selIndicatorEl = null;
     this.rebuildOffsets();
     const rowHeaderW = this.rowHeaderWTotal();
     const colHeaderH = METRICS.colHeaderH * this.colHeaderLevels;
@@ -1007,6 +1025,7 @@ export class MultilevelGrid {
         color: isSelected ? COLORS.selFg : COLORS.headerFg,
         overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis", cursor: "pointer",
       } }, [label]) as HTMLElement;
+      this.selPaintColHeaders.set(c, cell);
 
       // Collapse/expand arrow for collapsed groups
       if (isCollapsedGroup) {
@@ -1204,6 +1223,7 @@ export class MultilevelGrid {
         color: isSelected ? COLORS.selFg : COLORS.headerFg,
         overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis", cursor: "pointer",
       } }, [label]) as HTMLElement;
+      this.selPaintRowHeaders.set(r, cell);
 
       // Collapse/expand arrow for collapsed groups
       if (isCollapsedGroup) {
@@ -1303,6 +1323,7 @@ export class MultilevelGrid {
   // ---- Data cells ----
   private renderDataCells(layer: HTMLElement) {
     const v = this.store.viewOf(this.gid)!;
+    this.selDataLayer = layer;
     if (!this.cells || !this.cells.length) {
       console.warn("[renderDataCells] no cells data", { cells: this.cells, cellRowMap: this.cellRowMap, cellColMap: this.cellColMap });
     }
@@ -1394,6 +1415,7 @@ export class MultilevelGrid {
         });
         cellEl.addEventListener("contextmenu", (e) => { e.preventDefault(); this.showContextMenu(e, "cell"); });
         layer.appendChild(cellEl);
+        this.selPaintCells.set(this.cellKey(r, c), { r, c, node: cellEl });
       }
     }
 
@@ -1407,6 +1429,7 @@ export class MultilevelGrid {
         border: `2px solid ${COLORS.currentCell}`, pointerEvents: "none", zIndex: "1",
       } }, []);
       layer.appendChild(indicator);
+      this.selIndicatorEl = indicator;
     }
   }
 
@@ -1424,6 +1447,70 @@ export class MultilevelGrid {
 
   // ---- Selection ----
   private cellKey(r: number, c: number): string { return `${r},${c}`; }
+  /** Selection-only repaint: flip .selected styling on the elements that
+   *  changed and move the current-cell indicator — no DOM rebuild. Runs on
+   *  notify("selection") instead of refresh(); a click repaints ~2 nodes
+   *  instead of recreating the whole grid (~500ms on large views). */
+  private updateSelectionPaint() {
+    const v = this.store.viewOf(this.gid);
+    if (!v) return;
+    this.selRow = v.selectedRow;
+    this.selCol = v.selectedCol;
+    this.selMode = v.selMode;
+    this.selIndices = v.selIndices;
+    this.anchorRow = v.anchorRow;
+    this.anchorCol = v.anchorCol;
+
+    for (const { r, c, node } of this.selPaintCells.values()) {
+      const want = this.isCellSelected(r, c);
+      if (node.classList.contains("selected") === want) continue;
+      node.classList.toggle("selected", want);
+      if (want) {
+        node.style.background = COLORS.selBg;
+        node.style.color = COLORS.selFg;
+      } else {
+        const cr = this.cellRowMap[r], cc = this.cellColMap[c];
+        const cell = cr >= 0 && cc >= 0 ? this.cells?.[cr * this.colKeys.length + cc] : undefined;
+        const markHard = this.store.state.options.markHardvalues && cell?.explain?.source === "override";
+        node.style.background = cell?.fill ?? (markHard ? COLORS.hardnumberBg : COLORS.cellBg);
+        node.style.color = cell?.font_color ?? (cell?.kind === "error" ? COLORS.error : COLORS.cellFg);
+      }
+    }
+    for (const [r, node] of this.selPaintRowHeaders) {
+      const want = this.isRowSelected(r);
+      if (node.classList.contains("selected") === want) continue;
+      node.classList.toggle("selected", want);
+      node.style.background = want ? COLORS.selBg : COLORS.headerBg;
+      node.style.color = want ? COLORS.selFg : COLORS.headerFg;
+    }
+    for (const [c, node] of this.selPaintColHeaders) {
+      const want = this.isColSelected(c);
+      if (node.classList.contains("selected") === want) continue;
+      node.classList.toggle("selected", want);
+      node.style.background = want ? COLORS.selBg : COLORS.headerBg;
+      node.style.color = want ? COLORS.selFg : COLORS.headerFg;
+    }
+
+    // Current-cell indicator: same geometry as renderDataCells, moved or
+    // created/removed in place.
+    const wantInd = this.selMode === "cell" && this.selRow >= 0 && this.selCol >= 0 && !!this.selDataLayer;
+    if (this.selIndicatorEl && !wantInd) { this.selIndicatorEl.remove(); this.selIndicatorEl = null; }
+    if (wantInd && this.selDataLayer) {
+      if (!this.selIndicatorEl) {
+        this.selIndicatorEl = el("div", { style: {
+          position: "absolute", border: `2px solid ${COLORS.currentCell}`,
+          pointerEvents: "none", zIndex: "1",
+        } }, []) as HTMLElement;
+        this.selDataLayer.appendChild(this.selIndicatorEl);
+      }
+      const x = this.colOffsets[this.selCol] ?? 0;
+      this.selIndicatorEl.style.left = (x - 1) + "px";
+      this.selIndicatorEl.style.top = (this.selRow * METRICS.rowH - 1) + "px";
+      this.selIndicatorEl.style.width = (this.colW(this.selCol) + 1) + "px";
+      this.selIndicatorEl.style.height = (METRICS.rowH + 1) + "px";
+    }
+  }
+
   private isCellSelected(r: number, c: number): boolean {
     if (this.selMode === "all") return true;
     if (this.selMode === "row") return (this.selIndices as Set<number>).has(r);
@@ -1574,11 +1661,9 @@ export class MultilevelGrid {
   }
 
   private setSelectionFull(row: number, col: number, mode: SelMode, indices: Set<any>, anchorRow?: number, anchorCol?: number) {
-    this.selRow = row; this.selCol = col; this.selMode = mode; this.selIndices = indices;
-    this.anchorRow = anchorRow ?? row; this.anchorCol = anchorCol ?? col;
-    this.store.setSelectionFull(row, col, mode, indices, this.anchorRow, this.anchorCol, this.gid);
-    // Re-render just the grid
-    this.rerenderGrid();
+    // Selection paint is surgical via notify("selection") → updateSelectionPaint
+    // — no rerenderGrid rebuild here.
+    this.store.setSelectionFull(row, col, mode, indices, anchorRow ?? row, anchorCol ?? col, this.gid);
   }
 
   private rerenderGrid() {

@@ -940,7 +940,7 @@ export class Store {
     if (!v) return;
     v.selectedRow = row;
     v.selectedCol = col;
-    this.notify();
+    this.notify("selection");
     this.updateSelectionStats();
   }
 
@@ -954,7 +954,7 @@ export class Store {
     v.selIndices = indices;
     v.anchorRow = anchorRow ?? row;
     v.anchorCol = anchorCol ?? col;
-    this.notify();
+    this.notify("selection");
     this.updateSelectionStats();
     try { this.api.setSelection(row, col, mode, v.anchorRow, v.anchorCol, [...indices] as any, v.viewId); } catch {}
     // Click→paint latency: the next frame includes the notify() re-render
