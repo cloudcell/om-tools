@@ -107,6 +107,11 @@ export interface AppState {
   /** Host repo's full commit sha (om-tools-web on web, om-tools in the
    *  extension) — drives the `git` element in the status bar. */
   hostGitSha: string;
+  /** getConfig has resolved (or failed): the status bar's git/version fallbacks
+   *  to the webview bundle's own build stamp only mean something once we know
+   *  the host can't report — on the web that stamp is the WRONG repo
+   *  (om-tools, not om-tools-web), so it must not show pre-config. */
+  hostInfoLoaded: boolean;
   /** TS runtime's build string; "" when the backend can't report one. */
   tsRuntimeVersion: string;
   canUndo: boolean;
@@ -187,6 +192,7 @@ export class Store {
     engineVersion: "",
     extVersion: "",
     hostGitSha: "",
+    hostInfoLoaded: false,
     tsRuntimeVersion: "",
     canUndo: false,
     canRedo: false,

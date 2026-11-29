@@ -71,8 +71,9 @@ export async function mount(root: HTMLElement, opts: MountOptions): Promise<OmGu
     store.state.extVersion = cfg.ext_version || "";
     store.state.hostGitSha = cfg.git_sha || "";
     store.state.tsRuntimeVersion = cfg.ts_runtime_version || "";
+    store.state.hostInfoLoaded = true;
     store.notify();
-  }).catch(() => {});
+  }).catch(() => { store.state.hostInfoLoaded = true; store.notify(); });
 
   // Engine bus events → refresh model/rules on structural changes.
   // UI-state commands (set_selection on every click, set_active_view) emit
