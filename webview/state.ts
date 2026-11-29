@@ -1,4 +1,5 @@
 import { OmApi, DimSummary, DimDetail, CubeSummary, ViewSummary, ViewDetail, CellRangeDTO, RuleDTO, WorkspaceSummary, CellDTO } from "./api";
+import { mark as rpcMark, measure as rpcMeasure } from "./rpcStats";
 import { formatCellValue } from "./formatting";
 import { alertDialog } from "./components/dialogs";
 import { DEFAULT_DOCK, DEFAULT_OPTIONS, type DockPanelId, type DockZoneId, type UiLayout, type UiOptions } from "../shared/messages";
@@ -940,6 +941,7 @@ export class Store {
   setSelectionFull(row: number, col: number, mode: SelMode, indices: Set<any>, anchorRow?: number, anchorCol?: number, gid?: string) {
     const v = this.viewOf(gid);
     if (!v) return;
+    rpcMark("sel");
     v.selectedRow = row;
     v.selectedCol = col;
     v.selMode = mode;
@@ -949,6 +951,9 @@ export class Store {
     this.notify();
     this.updateSelectionStats();
     try { this.api.setSelection(row, col, mode, v.anchorRow, v.anchorCol, [...indices] as any, v.viewId); } catch {}
+    // Click→paint latency: the next frame includes the notify() re-render
+    // above — the number that answers "why does selecting feel slow".
+    requestAnimationFrame(() => rpcMeasure("ui.select.click_to_paint", "sel"));
   }
 
   /** Apply text the user typed into a cell editor, the rule bar or the Set Rule dialog.

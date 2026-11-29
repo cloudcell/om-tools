@@ -7,6 +7,7 @@ import { alertDialog } from "./components/dialogs";
 import { initTips } from "./tips";
 import { initTour } from "./tour";
 import type { Transport } from "./transport";
+import * as rpcStats from "./rpcStats";
 import "./styles.css";
 
 export interface MountOptions {
@@ -132,5 +133,8 @@ export async function mount(root: HTMLElement, opts: MountOptions): Promise<OmGu
   window.addEventListener("om-session-ready", applyPendingSession);
   if (store.state.connected) applyPendingSession();
   (window as any).__om = { api, store, shell };
+  // Per-command timing registry — console: __omPerf.snapshot() /
+  // .recentCalls() / .reset() / .exportJson().
+  (window as any).__omPerf = rpcStats;
   return { api, store, shell };
 }

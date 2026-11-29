@@ -1,4 +1,5 @@
 import { Transport } from "./transport";
+import { timed } from "./rpcStats";
 import type { FsListResult, PickFileParams, UiState } from "../shared/messages";
 
 /** Typed OM Core API client. Wraps the query/command vocabulary exposed by the
@@ -44,7 +45,20 @@ export interface WorkspaceSummary {
 export interface SelectionStats { sum?: number; avg?: number; count?: number; [k: string]: any }
 
 export class OmApi {
-  constructor(private t: Transport) {}
+  constructor(private t: Transport) {
+    // Time every request once at the transport boundary — q.<query_id>,
+    // c.<command_id>, host.<method> — into the rpcStats registry
+    // (Performance Watch panel, window.__omPerf, console slow-call log).
+    const raw = t.request.bind(t);
+    t.request = (method: string, params?: Record<string, any>) =>
+      timed(this.rpcLabel(method, params), raw(method, params));
+  }
+
+  private rpcLabel(method: string, params?: Record<string, any>): string {
+    if (method === "query") return `q.${params?.query_id ?? "?"}`;
+    if (method === "command") return `c.${params?.command_id ?? "?"}`;
+    return `host.${method}`;
+  }
 
   ping() { return this.t.request("ping"); }
   reconnect() { return this.t.request("reconnect"); }

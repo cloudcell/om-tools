@@ -1,5 +1,6 @@
 import { Store } from "../state";
 import { el, clear } from "../dom";
+import { snapshot as rpcSnapshot, recentCalls, reset as rpcReset, exportJson as rpcExportJson } from "../rpcStats";
 
 /** PerformanceWatch — right dock showing engine diagnostics.
  *  Mirrors lib_gui/performance_watch.py. */
@@ -31,8 +32,15 @@ export class PerformanceWatch {
     refreshBtn.addEventListener("click", () => this.updateMetrics(content));
     const resetBtn = el("button", { class: "tb-btn" }, ["Reset Profiler"]);
     resetBtn.addEventListener("click", () => this.store.api.clearProfilerSnapshot().then(() => this.updateMetrics(content)));
+    const copyBtn = el("button", { class: "tb-btn" }, ["Copy Timings"]);
+    copyBtn.title = "Copy the per-command/query timing registry as JSON (rpcStats)";
+    copyBtn.addEventListener("click", () => navigator.clipboard?.writeText(rpcExportJson()).catch(() => {}));
+    const resetTimingsBtn = el("button", { class: "tb-btn" }, ["Reset Timings"]);
+    resetTimingsBtn.addEventListener("click", () => { rpcReset(); this.updateMetrics(content); });
     btnRow.appendChild(refreshBtn);
     btnRow.appendChild(resetBtn);
+    btnRow.appendChild(copyBtn);
+    btnRow.appendChild(resetTimingsBtn);
     content.appendChild(btnRow);
 
     // metrics container
@@ -113,6 +121,26 @@ export class PerformanceWatch {
       }
     } catch (e) {
       metricsEl.appendChild(el("div", { class: "muted" }, [`Metrics unavailable: ${e}`]));
+    }
+
+    // Client-side RPC/UI timings — local data, always renderable (rpcStats).
+    const aggs = rpcSnapshot();
+    const names = Object.keys(aggs);
+    if (names.length) {
+      const sec = el("div", { class: "perf-section" }, [el("h4", {}, ["Command Timings (client)"])]);
+      const addMetric = (label: string, value: any) => sec.appendChild(el("div", { class: "perf-metric" }, [el("span", { class: "perf-label" }, [label]), el("span", { class: "perf-value" }, [String(value)])]));
+      for (const name of names.slice(0, 12)) {
+        const a = aggs[name];
+        addMetric(name, `${a.count}× avg ${(a.totalMs / a.count).toFixed(1)}ms max ${a.maxMs.toFixed(0)}ms`);
+      }
+      metricsEl.appendChild(sec);
+      const recent = recentCalls().slice(-8).reverse();
+      if (recent.length) {
+        const rsec = el("div", { class: "perf-section" }, [el("h4", {}, ["Recent Calls"])]);
+        for (const r of recent)
+          rsec.appendChild(el("div", { class: "perf-metric" }, [el("span", { class: "perf-label" }, [r.name]), el("span", { class: "perf-value" }, [`${r.ms.toFixed(1)}ms`])]));
+        metricsEl.appendChild(rsec);
+      }
     }
   }
 
