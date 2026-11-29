@@ -123,6 +123,10 @@ export interface AppState {
   /** User-facing calc mode (plan: calc-modes-excel-parity). Engine-session
    *  state — engine is authoritative; always read, never remembered. */
   calculationMode: "automatic" | "manual";
+  /** False once the engine has failed to answer get_calculation_mode —
+   *  old zig/Python runtimes lack the RPC; the pill then falls back to
+   *  the dep-tracking display. */
+  calcModeAvailable: boolean;
   /** Engine-reported dirty cells awaiting recompute — the pill's
    *  "·N pending" under Manual. */
   calcDirtyCount: number;
@@ -191,6 +195,7 @@ export class Store {
     pendingEditsWhileUntracked: 0,
     depTrackingFlipSeq: 0,
     calculationMode: "automatic",
+    calcModeAvailable: true,
     calcDirtyCount: 0,
     calcModeFlipSeq: 0,
     mtEnabled: false,
@@ -405,7 +410,12 @@ export class Store {
 
   async refreshCalcMode() {
     const cm = await this.api.calculationModeState().catch(() => null);
-    if (cm !== null) this.applyCalcMode(cm);
+    if (cm !== null) {
+      if (!this.state.calcModeAvailable) this.set({ calcModeAvailable: true });
+      this.applyCalcMode(cm);
+    } else if (this.state.calcModeAvailable) {
+      this.set({ calcModeAvailable: false });
+    }
   }
 
   async refreshModel() {
@@ -419,7 +429,12 @@ export class Store {
     ]);
     this.set({ dimensions: dims.dimensions, cubes: cubes.cubes, views: views.views, workspaceSummary: ws });
     if (dep !== null) this.applyDepTracking(dep);
-    if (cm !== null) this.applyCalcMode(cm);
+    if (cm !== null) {
+      if (!this.state.calcModeAvailable) this.set({ calcModeAvailable: true });
+      this.applyCalcMode(cm);
+    } else if (this.state.calcModeAvailable) {
+      this.set({ calcModeAvailable: false });
+    }
     this.syncTabsWithViews();
     // Externally-driven changes (MCP agent, second client) re-run refreshModel via
     // event.* subscriptions but never invalidateDimCache — a dim cached before its

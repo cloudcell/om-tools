@@ -770,10 +770,11 @@ export class AppShell {
   }
 
   private async openOptions() {
-    const result = await optionsDialog(this.store.state.options, () => resetTips(), this.store.state.calculationMode);
+    const result = await optionsDialog(this.store.state.options, () => resetTips(),
+      this.store.state.calcModeAvailable ? this.store.state.calculationMode : "unavailable");
     if (!result) return;
     this.store.setOptions(result.options);
-    if (result.calculationMode !== this.store.state.calculationMode) {
+    if (this.store.state.calcModeAvailable && result.calculationMode !== this.store.state.calculationMode) {
       // Mark before sending so the flag's own echo-refetch doesn't flash the pill.
       this.store.noteLocalCalcModeToggle();
       try { await this.store.api.setCalculationMode(result.calculationMode); }

@@ -167,6 +167,17 @@ export class StatusBar {
     let lastFlipSeq = this.store.state.calcModeFlipSeq;
     this.store.subscribe(() => {
       const s = this.store.state;
+      if (!s.calcModeAvailable) {
+        // Engine can't answer get_calculation_mode (old zig/Python
+        // runtime) — keep the pre-modes dep-tracking display.
+        const dep = s.depTrackingEnabled;
+        const pend0 = s.pendingEditsWhileUntracked;
+        recalcPill.className = "sb-section sb-recalc" + (dep ? "" : " off");
+        recalcTxt.textContent = dep ? " recalc: live" : ` recalc: off${pend0 > 0 ? ` · ${pend0} pending` : ""}`;
+        recalcPill.title = dep
+          ? "Live recalculation: ON — edits update dependent cells.\nChange via Tools → Options."
+          : `Live recalculation: OFF — dependency tracking suspended.\nEdits won't update dependent cells until the next recalculation.\nChange via Tools → Options.`;
+      } else {
       const manual = s.calculationMode === "manual";
       const pend = s.calcDirtyCount;
       recalcPill.className = "sb-section sb-recalc" + (manual ? " off" : "");
@@ -176,6 +187,7 @@ export class StatusBar {
       recalcPill.title = manual
         ? `Manual recalculation — cells show last-calculated values.\nRecalculate updates them; ${pend} cells awaiting recalc.\nChange via Tools → Options.`
         : "Automatic recalculation — edits update dependent cells.\nChange via Tools → Options.";
+      }
       if (s.calcModeFlipSeq !== lastFlipSeq) {
         lastFlipSeq = s.calcModeFlipSeq;
         recalcPill.classList.remove("flash");

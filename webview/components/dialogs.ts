@@ -487,10 +487,13 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
         [isDefault ? "(default)" : ""]);
 
     // — Calculation (engine session state — not a persisted UiOption) —
+    const modeUnavailable = calculationMode === "unavailable";
     const autoRb = document.createElement("input");
-    autoRb.type = "radio"; autoRb.name = "calc-mode"; autoRb.checked = calculationMode !== "manual";
+    autoRb.type = "radio"; autoRb.name = "calc-mode"; autoRb.checked = calculationMode !== "manual" && !modeUnavailable;
+    autoRb.disabled = modeUnavailable;
     const manualRb = document.createElement("input");
     manualRb.type = "radio"; manualRb.name = "calc-mode"; manualRb.checked = calculationMode === "manual";
+    manualRb.disabled = modeUnavailable;
     dlg.appendChild(el("div", { style: { fontSize: "11px", fontWeight: "600", color: "var(--text-label)", textTransform: "uppercase", letterSpacing: "0.4px", marginBottom: "8px" } }, ["Calculation"]));
     const modeRow = (rb: HTMLInputElement, label: string, hint: string, isDefault: boolean) =>
       el("label", { style: { display: "flex", gap: "6px", alignItems: "center", fontSize: "13px", marginBottom: "4px", cursor: "pointer" } }, [
@@ -502,7 +505,9 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
     dlg.appendChild(modeRow(autoRb, "Automatic", "update dependent cells on every edit", true));
     dlg.appendChild(modeRow(manualRb, "Manual", "cells keep last-calculated values until recalculated", false));
     dlg.appendChild(el("div", { style: { fontSize: "11px", color: "var(--text-label)", marginBottom: "16px", marginLeft: "22px" } },
-      ["session state — not saved; switching to Automatic recalculates pending cells"]));
+      [modeUnavailable
+        ? "this engine does not support calculation modes"
+        : "session state — not saved; switching to Automatic recalculates pending cells"]));
 
     // — Display —
     dlg.appendChild(el("div", { style: { fontSize: "11px", fontWeight: "600", color: "var(--text-label)", textTransform: "uppercase", letterSpacing: "0.4px", marginBottom: "8px" } }, ["Display"]));
