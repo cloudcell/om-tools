@@ -163,9 +163,11 @@ export interface DiagnosticsReport {
 }
 
 const SECRET_RE = /key|token|secret|password/i;
-// "error/warn" line counter: real failures only — routine stat lines carry
-// benign counters ("expected=0 ok=0 failed=0") that must not inflate it.
-const ERR_RE = /error|exception|fatal|warn|fail(?![a-z]*=0)/i;
+// Error/warning line counters: real failures only — routine stat lines carry
+// benign counters ("expected=0 ok=0 failed=0") that must not inflate them.
+const ERR_RE = /error|exception|fatal|fail(?![a-z]*=0)/i;
+const WARN_RE = /warn/i;
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 function settingLine(k: string, v: unknown, scrub: Scrubber): string {
     if (SECRET_RE.test(k)) return `${k}: [redacted]`;
@@ -241,8 +243,11 @@ export function formatDiagnosticsReport(input: DiagnosticsReportInput): Diagnost
     out.push("");
     out.push("[engine diary]");
     const log = (input.log ?? []).map((l) => scrub.scrubText(l));
-    const errLines = log.filter((l) => ERR_RE.test(l));
-    out.push(`${log.length} lines captured; ${errLines.length} error/warn lines`);
+    const errLines = log.filter((l) => ERR_RE.test(l)).length;
+    // Error precedence: a line matching both counts as an error, keeping the
+    // buckets disjoint.
+    const warnLines = log.filter((l) => WARN_RE.test(l) && !ERR_RE.test(l)).length;
+    out.push(`${log.length} lines captured; ${plural(errLines, "error")}, ${plural(warnLines, "warning")}`);
     if (input.externalEngineLog) out.push(`note: ${scrub.scrubText(input.externalEngineLog)}`);
     if (log.length === 0) out.push("(empty)");
     else {
