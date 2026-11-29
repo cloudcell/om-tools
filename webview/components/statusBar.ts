@@ -111,10 +111,14 @@ export class StatusBar {
     const version = el("span", { class: "sb-section sb-version", tabindex: "0", role: "button", title: "" }, [""]);
     // `git` identifies the host app's repo state — om-tools-web's commit on
     // the web (carried in ext_version's -WEB stamp), om-tools' in the
-    // extension (ext/gui share that checkout). Falls back to the webview's
-    // own build-string git7 when the host reports nothing.
+    // extension (ext/gui share that checkout). The webview bundle's own
+    // build-string git7 is a fallback only once the host has answered —
+    // pre-config on the web it names the wrong repo (om-tools) and flips.
     const git7Of = (build: string) => build.split("-").find((p) => /^[0-9a-f]{7}$/.test(p)) ?? "";
-    const srcCommit = () => git7Of(this.store.state.extVersion) || git7Of(guiVersion);
+    const srcCommit = () => git7Of(this.store.state.extVersion)
+      || (this.store.state.hostInfoLoaded ? git7Of(guiVersion) : "");
+    const hostGit = () => this.store.state.hostGitSha
+      || (this.store.state.hostInfoLoaded ? guiGitSha : "");
     const fullForms = () => {
       const s = this.store.state;
       return [
@@ -128,7 +132,7 @@ export class StatusBar {
     const showVersions = () => {
       const eng = this.store.state.engineVersion;
       const c = srcCommit();
-      version.textContent = `gui ${guiVersionShort}${eng ? ` · eng ${shortForm(eng)}` : ""}${c ? ` · git ${c}${(this.store.state.hostGitSha || guiGitSha).endsWith("+dirty") ? "+" : ""}` : ""}`;
+      version.textContent = `gui ${guiVersionShort}${eng ? ` · eng ${shortForm(eng)}` : ""}${c ? ` · git ${c}${hostGit().endsWith("+dirty") ? "+" : ""}` : ""}`;
       version.title = `${fullForms()}\n(click to copy)`;
     };
     const copyVersions = () => {

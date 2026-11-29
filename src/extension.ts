@@ -1148,8 +1148,11 @@ function getHtml(context: vscode.ExtensionContext, webview: vscode.Webview): str
   // encodeURIComponent leaves no quotes or angle brackets, so it is safe inside the attribute.
   const uiState = sanitizeUiState(context.globalState.get<UiState>(UI_STATE_KEY));
   const uiStateMeta = uiState ? `<meta name="${UI_STATE_META}" content="${encodeURIComponent(JSON.stringify(uiState))}" />\n` : "";
+  // Stamp the saved theme on <html>: without it :root defaults to light and
+  // dark-mode users get a light→dark flash before webview.js mounts.
+  const theme = uiState?.theme === "light" ? "light" : "dark";
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="${theme}">
 <head>
 <meta charset="UTF-8" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' ${webview.cspSource}; script-src 'nonce-${nonce}'; connect-src https://docs.google.com; font-src ${webview.cspSource}; img-src ${webview.cspSource} data:;" />

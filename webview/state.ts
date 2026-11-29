@@ -1,4 +1,5 @@
 import { OmApi, DimSummary, DimDetail, CubeSummary, ViewSummary, ViewDetail, CellRangeDTO, RuleDTO, WorkspaceSummary, CellDTO } from "./api";
+import { mark as rpcMark, measure as rpcMeasure } from "./rpcStats";
 import { formatCellValue } from "./formatting";
 import { alertDialog } from "./components/dialogs";
 import { DEFAULT_DOCK, DEFAULT_OPTIONS, type DockPanelId, type DockZoneId, type UiLayout, type UiOptions } from "../shared/messages";
@@ -106,6 +107,11 @@ export interface AppState {
   /** Host repo's full commit sha (om-tools-web on web, om-tools in the
    *  extension) — drives the `git` element in the status bar. */
   hostGitSha: string;
+  /** getConfig has resolved (or failed): the status bar's git/version fallbacks
+   *  to the webview bundle's own build stamp only mean something once we know
+   *  the host can't report — on the web that stamp is the WRONG repo
+   *  (om-tools, not om-tools-web), so it must not show pre-config. */
+  hostInfoLoaded: boolean;
   /** TS runtime's build string; "" when the backend can't report one. */
   tsRuntimeVersion: string;
   canUndo: boolean;
@@ -186,6 +192,7 @@ export class Store {
     engineVersion: "",
     extVersion: "",
     hostGitSha: "",
+    hostInfoLoaded: false,
     tsRuntimeVersion: "",
     canUndo: false,
     canRedo: false,
@@ -825,6 +832,16 @@ export class Store {
       if (gen === this.statsGen) { this.state.selectionStats = {}; this.notify("stats"); }
       return;
     }
+    // Local-first: the grid's loaded cells already carry values, so stats
+    // compute without a roundtrip — the RPC path exists for selections
+    // that reach outside loaded cells (row/col/all on partial grids).
+    const local = this.localSelectionStats(v);
+    if (local !== null) {
+      if (gen !== this.statsGen) return;
+      this.state.selectionStats = local;
+      this.notify("stats");
+      return;
+    }
     try {
       // Engine wants key tuples, like Qt's _build_selection_stats_payload
       // (which translates visual rows through _leaf_row_index the same way).
@@ -875,6 +892,25 @@ export class Store {
     }
   }
 
+  /** Stats from loaded grid cells; null if any selected cell isn't loaded. */
+  private localSelectionStats(v: ViewState) {
+    let count = 0, counta = 0, sum = 0, min: number | null = null, max: number | null = null, total = 0;
+    for (const [r, c] of this.iterSelectedCells()) {
+      const cell = this.cellAtVisual(v, r, c);
+      if (!cell) return null;
+      total++;
+      if (cell.value === null || cell.value === undefined || cell.value === "") continue;
+      counta++;
+      const num = Number(cell.value);
+      if (!isNaN(num)) {
+        count++; sum += num;
+        if (min === null || num < min) min = num;
+        if (max === null || num > max) max = num;
+      }
+    }
+    return { total_count: total, count, counta, sum, avg: count ? sum / count : 0, min, max, sampled: false };
+  }
+
   *iterSelectedCells(gid?: string): Generator<[number, number]> {
     const v = this.viewOf(gid);
     if (!v || !v.cells) return;
@@ -904,22 +940,26 @@ export class Store {
     if (!v) return;
     v.selectedRow = row;
     v.selectedCol = col;
-    this.notify();
+    this.notify("selection");
     this.updateSelectionStats();
   }
 
   setSelectionFull(row: number, col: number, mode: SelMode, indices: Set<any>, anchorRow?: number, anchorCol?: number, gid?: string) {
     const v = this.viewOf(gid);
     if (!v) return;
+    rpcMark("sel");
     v.selectedRow = row;
     v.selectedCol = col;
     v.selMode = mode;
     v.selIndices = indices;
     v.anchorRow = anchorRow ?? row;
     v.anchorCol = anchorCol ?? col;
-    this.notify();
+    this.notify("selection");
     this.updateSelectionStats();
     try { this.api.setSelection(row, col, mode, v.anchorRow, v.anchorCol, [...indices] as any, v.viewId); } catch {}
+    // Click→paint latency: the next frame includes the notify() re-render
+    // above — the number that answers "why does selecting feel slow".
+    requestAnimationFrame(() => rpcMeasure("ui.select.click_to_paint", "sel"));
   }
 
   /** Apply text the user typed into a cell editor, the rule bar or the Set Rule dialog.

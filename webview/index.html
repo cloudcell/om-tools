@@ -3,6 +3,13 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<script>
+// Pre-paint theme: apply the saved theme before the first render so a
+// saved "light" doesn't flash after the hardcoded dark default.
+try { var s = JSON.parse(localStorage.getItem('omCore.uiState') || 'null');
+  if (s && (s.theme === 'light' || s.theme === 'dark')) document.documentElement.dataset.theme = s.theme;
+} catch (e) {}
+</script>
 <title>OM Core</title>
 <link rel="stylesheet" href="webview.css" />
 </head>
