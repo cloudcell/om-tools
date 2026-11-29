@@ -612,12 +612,12 @@ function createEngineSession(om, hooks) {
           addrKeys.push(addrFor(rows[r], cols[c]));
       const ev = await zrpc("evaluate_cells", {}, [vd.cube_id, addrKeys]);
       const results = ev?.result ?? [];
-      const storedFlags = await Promise.all(addrKeys.map(async (ak, i) => {
+      const cubeData = (ws.cubes ?? {})[vd.cube_id]?.data ?? {};
+      const storedFlags = addrKeys.map((ak, i) => {
         const raw = matrix?.[Math.floor(i / cols.length)]?.[i % cols.length];
         if (raw === null || raw === void 0) return null;
-        const cv = await rpcResult("get_cell_value", { cube_id: vd.cube_id, addr_key: ak }).catch(() => null);
-        return cv?.hardcoded === true;
-      }));
+        return cubeData[ak]?.hardcoded === true;
+      });
       const cells = [];
       for (let r = 0; r < rows.length; r++) {
         for (let c = 0; c < cols.length; c++) {
