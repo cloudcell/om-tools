@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.30
+
+- **Engine**: vendored wasm @`cf3daa3c` — per-transaction scratch arena
+  for `snapshotBytes` trees (zig `ba41ea3`, provenance verified).
+
 ## 0.1.29
 
 - **Engine**: vendored wasm @`355227b` — persistent rebuild-scratch
