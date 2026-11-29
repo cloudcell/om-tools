@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.32
+
+- **Engine**: vendored wasm @`e7dc643` — sweep free-mismatch fix
+  (`move_nodes` wedge). Provenance verified, freshness @`da404dd`.
+
 ## 0.1.31
 
 - **Engine**: vendored wasm sweep @`3a02c4d` — request-scoped response
