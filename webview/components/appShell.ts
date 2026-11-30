@@ -369,13 +369,15 @@ export class AppShell {
     const leftSplit = new Splitter({
       axis: "x", grow: 1, min: LEFT_MIN, max: leftMax, defaultSize: DEFAULT_LAYOUT.leftDockWidth,
       collapsedSize: 8, label: "the left panel",
-      get: () => ({ size: Math.min(layout.leftDockWidth, leftMax()), collapsed: layout.leftCollapsed }),
+      // Rendered width while expanded — a stored value that outlived a window resize
+      // (the CSS 50% clamp shrinks the column) would snap the sash on the first move.
+      get: () => ({ size: layout.leftCollapsed ? layout.leftDockWidth : (left.offsetWidth || layout.leftDockWidth), collapsed: layout.leftCollapsed }),
       apply: applyLeft, commit: saveLayout,
     });
     const bottomSplit = new Splitter({
       axis: "y", grow: -1, min: BOTTOM_MIN, max: bottomMax, defaultSize: DEFAULT_LAYOUT.rulePanelHeight,
       collapsedSize: 28, label: "the bottom panel",   // the collapsed panel is its 28px tab strip (--tabbar-height)
-      get: () => ({ size: Math.min(layout.rulePanelHeight, bottomMax()), collapsed: layout.rulePanelCollapsed }),
+      get: () => ({ size: layout.rulePanelCollapsed ? layout.rulePanelHeight : (rulePanelEl.offsetHeight || layout.rulePanelHeight), collapsed: layout.rulePanelCollapsed }),
       apply: applyBottom, commit: saveLayout,
     });
     applyLeft(layout.leftDockWidth, layout.leftCollapsed);
@@ -501,13 +503,15 @@ export class AppShell {
     const leftSplit = new Splitter({
       axis: "x", grow: 1, min: LEFT_MIN, max: sideMax, defaultSize: DEFAULT_LAYOUT.leftDockWidth,
       collapsedSize: 8, label: "the left panel",
-      get: () => ({ size: Math.min(layout.leftDockWidth, sideMax()), collapsed: layout.leftCollapsed }),
+      // Rendered width while expanded — a stored value that outlived a window resize
+      // (the CSS 50% clamp shrinks the zone) would snap the sash on the first move.
+      get: () => ({ size: layout.leftCollapsed ? layout.leftDockWidth : (zones.left.el.offsetWidth || layout.leftDockWidth), collapsed: layout.leftCollapsed }),
       apply: applyLeft, commit: saveLayout,
     });
     const rightSplit = new Splitter({
       axis: "x", grow: -1, min: LEFT_MIN, max: sideMax, defaultSize: DEFAULT_LAYOUT.rightDockWidth,
       collapsedSize: 8, label: "the right panel",
-      get: () => ({ size: Math.min(layout.rightDockWidth, sideMax()), collapsed: layout.rightCollapsed }),
+      get: () => ({ size: layout.rightCollapsed ? layout.rightDockWidth : (zones.right.el.offsetWidth || layout.rightDockWidth), collapsed: layout.rightCollapsed }),
       apply: applyRight, commit: saveLayout,
     });
     const bottomSplit = new Splitter({
