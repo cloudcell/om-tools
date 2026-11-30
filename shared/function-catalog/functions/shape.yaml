@@ -1,0 +1,16 @@
+name: SHAPE
+summary: Item count along the first axis of the range's coordinate space.
+syntax: SHAPE(range)
+arguments:
+  - name: range
+    type: reference
+    required: true
+    description: Range whose shape is returned.
+returns:
+  type: numeric_series
+  description: Per-axis item counts.
+classification:
+  om:
+    operation: describe
+    subject: structural
+    determinism: deterministic

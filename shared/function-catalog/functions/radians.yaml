@@ -1,0 +1,19 @@
+name: RADIANS
+summary: Converts degrees to radians.
+syntax: RADIANS(x)
+arguments:
+  - name: x
+    type: number
+    required: true
+    description: Angle in degrees.
+returns:
+  type: number
+  description: Angle in radians.
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: Math & Trig
+  quantrix: Trigonometric

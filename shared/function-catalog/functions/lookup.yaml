@@ -1,0 +1,35 @@
+name: LOOKUP
+summary: Locates key along search_axis of the range and returns the value at return_offset.
+syntax: LOOKUP(key, range, search_axis, return_offset, [exact])
+arguments:
+  - name: key
+    type: any
+    required: true
+    description: Value to search for.
+  - name: range
+    type: reference
+    required: true
+    description: Range to search.
+  - name: search_axis
+    type: number
+    required: true
+    description: 0 = first column (VLOOKUP-style), 1 = first row.
+  - name: return_offset
+    type: number
+    required: true
+    description: Offset into the matched row/column to return.
+  - name: exact
+    type: boolean
+    required: false
+    description: Require exact match.
+returns:
+  type: any
+  description: Value at the matched offset.
+classification:
+  om:
+    operation: select
+    subject: structural
+    determinism: deterministic
+familiar:
+  excel: Lookup & Reference
+  quantrix: Lookup & Reference

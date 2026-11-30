@@ -1,0 +1,73 @@
+domains:
+  operation:
+    question: What does the function do?
+    tags: [aggregate, compute, select, describe, control]
+  subject:
+    question: What is the function concerned with?
+    tags: [numeric, textual, logical, temporal, financial,
+           structural, chromatic, systemic, value]
+  determinism:
+    question: Does the result depend on evaluation state beyond its inputs?
+    tags: [deterministic, volatile, stateful]
+
+
+arg_types:
+  - number
+  - text
+  - boolean
+  - date
+  - numeric_series
+  - text_series
+  - series
+  - reference
+  - any
+
+vocabularies:
+  excel:
+    - Compatibility
+    - Cube
+    - Database
+    - Date & Time
+    - Engineering
+    - Financial
+    - Information
+    - Logical
+    - Lookup & Reference
+    - Math & Trig
+    - Statistical
+    - Text
+    - Web
+  quantrix:
+    - Date & Time
+    - Financial
+    - Information
+    - Logical
+    - Lookup & Reference
+    - Math
+    - Probability Distribution
+    - Statistical
+    - Structural
+    - Text
+    - Trigonometric
+
+definitions:
+  operation:
+    aggregate: Reduces a collection of values to a summary; any permutation of the input yields the same result (order-invariant fold).
+    compute: Derives a new value from its arguments; residual class — applies only when no other tag fits.
+    select: Returns an input candidate or the referent of a reference, unchanged.
+    describe: Returns metadata about the model's coordinate system — position, size, or name — never the cell's value.
+    control: Mutates evaluation engine state; side-effect beats return-shape.
+  subject:
+    numeric: Scalar quantity computation, including aggregation over numbers.
+    textual: String content, encoding, and text representation of values.
+    logical: Truth values and conditional connectives.
+    temporal: Dates, times, and the calendar.
+    financial: Time-value-of-money and cashflow semantics.
+    structural: The model's coordinate system — dimensions, items, positions, references.
+    chromatic: Cell-paint color.
+    systemic: Evaluation engine state.
+    value: Type-agnostic — the function's subject is the value itself regardless of space.
+  determinism:
+    deterministic: Result varies only when inputs change — stable across recalculation.
+    volatile: Result may differ across recalculations with no input change.
+    stateful: Mutates evaluation engine state; the call changes what subsequent evaluations see.

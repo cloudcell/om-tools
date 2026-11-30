@@ -1,0 +1,23 @@
+name: INDEX
+summary: The value at the given position within the range.
+syntax: INDEX(range, position)
+arguments:
+  - name: range
+    type: reference
+    required: true
+    description: Range to index.
+  - name: position
+    type: number
+    required: true
+    description: 1-based position in the range.
+returns:
+  type: any
+  description: Value at the position.
+classification:
+  om:
+    operation: select
+    subject: structural
+    determinism: deterministic
+familiar:
+  excel: Lookup & Reference
+  quantrix: Lookup & Reference

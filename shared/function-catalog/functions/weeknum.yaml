@@ -1,0 +1,22 @@
+name: WEEKNUM
+summary: Week number of the year for a date.
+syntax: WEEKNUM(date, [type])
+arguments:
+  - name: date
+    type: date
+    required: true
+    description: Date to extract from.
+  - name: type
+    type: number
+    required: false
+    description: Week-start convention.
+returns:
+  type: number
+  description: Week number of the year.
+classification:
+  om:
+    operation: compute
+    subject: temporal
+    determinism: deterministic
+familiar:
+  excel: Date & Time

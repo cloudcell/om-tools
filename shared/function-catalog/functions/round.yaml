@@ -1,0 +1,23 @@
+name: ROUND
+summary: Rounds a number to the given number of digits.
+syntax: ROUND(x, digits)
+arguments:
+  - name: x
+    type: number
+    required: true
+    description: Value to round.
+  - name: digits
+    type: number
+    required: true
+    description: Decimal places.
+returns:
+  type: number
+  description: x rounded to digits places.
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: Math & Trig
+  quantrix: Math

@@ -551,8 +551,8 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
       [`default: ${DEFAULT_OPTIONS.assistant ? "on" : "off"}`]);
     dlg.appendChild(el("label", { style: { display: "flex", gap: "6px", alignItems: "center", fontSize: "13px", marginBottom: "12px", cursor: "pointer" } }, [
       aiCb,
-      document.createTextNode("Show AI Assistant"),
-      el("span", { style: { fontSize: "11px", color: "var(--text-label)" } }, ["chat panel (om-tools-web)"]),
+      document.createTextNode("Show AI Assistant button"),
+      el("span", { style: { fontSize: "11px", color: "var(--text-label)" } }, ["the floating pill; the pane itself toggles via View → Assistant"]),
       aiDefault,
     ]));
 

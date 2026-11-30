@@ -1,0 +1,19 @@
+name: UPPER
+summary: The text with all letters uppercased.
+syntax: UPPER(text)
+arguments:
+  - name: text
+    type: text
+    required: true
+    description: Text to upper-case.
+returns:
+  type: text
+  description: Upper-cased text.
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: Text
+  quantrix: Text

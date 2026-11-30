@@ -1,0 +1,27 @@
+name: DATE
+summary: Date value from the given year, month, and day.
+syntax: DATE(year, month, day)
+arguments:
+  - name: year
+    type: number
+    required: true
+    description: Full year.
+  - name: month
+    type: number
+    required: true
+    description: Month 1–12.
+  - name: day
+    type: number
+    required: true
+    description: Day of month.
+returns:
+  type: date
+  description: Serial date value.
+classification:
+  om:
+    operation: compute
+    subject: temporal
+    determinism: deterministic
+familiar:
+  excel: Date & Time
+  quantrix: Date & Time

@@ -1,0 +1,18 @@
+name: LABEL
+summary: Name of the item under the evaluating cell along the current (or given) dimension.
+syntax: LABEL([dimension])
+arguments:
+  - name: dimension
+    type: reference
+    required: false
+    description: Dimension whose label is returned.
+returns:
+  type: text
+  description: Dimension label.
+classification:
+  om:
+    operation: describe
+    subject: structural
+    determinism: deterministic
+familiar:
+  quantrix: Structural

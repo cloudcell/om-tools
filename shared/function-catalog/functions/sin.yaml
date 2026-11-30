@@ -1,0 +1,19 @@
+name: SIN
+summary: Sine of an angle given in radians.
+syntax: SIN(x)
+arguments:
+  - name: x
+    type: number
+    required: true
+    description: Angle in radians.
+returns:
+  type: number
+  description: Sine of x.
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: Math & Trig
+  quantrix: Trigonometric

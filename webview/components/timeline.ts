@@ -105,8 +105,8 @@ export class Timeline {
     menu.style.left = e.clientX + "px";
     menu.style.top = e.clientY + "px";
     document.body.appendChild(menu);
-    const close = (ev: MouseEvent) => { if (!menu.contains(ev.target as Node)) { menu.remove(); document.removeEventListener("click", close); } };
-    setTimeout(() => document.addEventListener("click", close), 0);
+    const close = (ev: MouseEvent) => { if (!menu.contains(ev.target as Node)) { menu.remove(); document.removeEventListener("click", close, true); } };
+    setTimeout(() => document.addEventListener("click", close, true), 0);
   }
 
   private async dumpState() {

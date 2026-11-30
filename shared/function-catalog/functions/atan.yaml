@@ -1,0 +1,19 @@
+name: ATAN
+summary: Arctangent of a number, in radians.
+syntax: ATAN(x)
+arguments:
+  - name: x
+    type: number
+    required: true
+    description: Tangent value.
+returns:
+  type: number
+  description: Angle in radians whose tangent is x.
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: Math & Trig
+  quantrix: Trigonometric

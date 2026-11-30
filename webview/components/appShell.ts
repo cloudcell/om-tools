@@ -1,5 +1,5 @@
 import { Store, AppState, SET_RULE_PLACEHOLDER, ruleBarText, DEFAULT_LAYOUT } from "../state";
-import { DEFAULT_DOCK, FEEDBACK_URL, LINKS, type DockLayout, type DockPanelId, type DockZoneId, type UiLayout, type UiTheme } from "../../shared/messages";
+import { DEFAULT_DOCK, FEEDBACK_URL, LINKS, unitGid, unitOfPanel, unitOfViews, unitPanel, type DockLayout, type DockPanelId, type DockZoneId, type PaneUnit, type ToolPaneState, type UiLayout, type UiTheme, type WorkspaceAreaNode } from "../../shared/messages";
 import { parseSession, type SessionDescriptor } from "../../shared/session";
 import { makeBundle, BUNDLE_MODEL_MEMBER, BUNDLE_EXT } from "../../shared/omz";
 import { applyTheme, currentTheme } from "../theme";
@@ -68,30 +68,120 @@ function sanitizeLayout(raw: unknown): Partial<Required<UiLayout>> {
   if (typeof r.leftCollapsed === "boolean") out.leftCollapsed = r.leftCollapsed;
   if (typeof r.rightCollapsed === "boolean") out.rightCollapsed = r.rightCollapsed;
   if (typeof r.rulePanelCollapsed === "boolean") out.rulePanelCollapsed = r.rulePanelCollapsed;
-  const dock = sanitizeDock(r.dock);
+  // Live view gids at boot: only the fresh g0 — persisted "group" leaves migrate
+  // to solo views panes; v: members with other gids are dropped as dead.
+  const liveGids = new Set(["g0"]);
+  const liveGidCheck = (g: string) => liveGids.has(g);
+  const dock = sanitizeDock(r.dock, liveGids);
   if (dock) out.dock = dock;
+  const area = dock ? sanitizeArea(r.area, dock, liveGids) : null;
+  if (area) out.area = area;
+  if (dock) {
+    // Registry hygiene: panes referenced nowhere (no zone slot, no tree leaf)
+    // die — their members re-home (panels to lastZone, views units to leaves).
+    const placed = new Set<string>([...dock.left.panes, ...dock.right.panes, ...dock.bottom.panes]);
+    const walk = (n: WorkspaceAreaNode | undefined) => {
+      if (!n) return;
+      if (n.kind === "pane") placed.add(n.tid);
+      else if (n.kind === "split") n.children.forEach(walk);
+    };
+    walk(area ?? undefined);
+    for (const tid of Object.keys(dock.panes)) {
+      if (placed.has(tid)) continue;
+      const members = [...dock.panes[tid].members];
+      delete dock.panes[tid];
+      for (const m of members) {
+        const p = unitPanel(m);
+        const g = unitGid(m);
+        if (g && liveGidCheck(g)) {
+          // Orphaned views member gets a fresh leaf so the anchor is never lost.
+          const fresh = `t_orphan_${tid}_${g}`;
+          dock.panes[fresh] = { id: fresh, members: [m], active: m };
+          if (!out.area) out.area = { kind: "pane", tid: fresh };
+          else out.area = { kind: "split", dir: "x", sizes: [2, 1], children: [out.area, { kind: "pane", tid: fresh }] };
+          continue;
+        }
+        if (!p) continue;
+        const target = dock.lastZone[p] ?? "left";
+        const ztid = dock[target].panes[0];
+        if (ztid && dock.panes[ztid]) {
+          if (!dock.panes[ztid].members.includes(m)) dock.panes[ztid].members.push(m);
+        } else {
+          const fresh = `t_orphan_${p}`;
+          dock.panes[fresh] = { id: fresh, members: [m], active: m };
+          dock[target].panes.push(fresh);
+        }
+      }
+    }
+  }
   return out;
 }
 
-/** Stored `layout.dock` is user-corruptible: validate field-by-field, drop what is broken,
- *  dedupe panels that ended up in two zones. Returns null when nothing usable remains. */
-function sanitizeDock(raw: unknown): DockLayout | null {
+/** Stored `layout.dock` is user-corruptible: validate field-by-field, drop what is
+ *  broken, dedupe panels that ended up in two places. Reads BOTH shapes — the
+ *  registry (`panes` record + per-zone `panes` tid lists) and the legacy
+ *  per-zone `{panels, active}` (each legacy zone migrates to a `t_<zone>` pane).
+ *  Returns null when nothing usable remains. */
+function sanitizeDock(raw: unknown, liveGids: Set<string>): DockLayout | null {
   if (!raw || typeof raw !== "object") return null;
   const d = raw as Record<string, unknown>;
+  const panes: Record<string, ToolPaneState> = {};
   const seen = new Set<DockPanelId>();
-  const zone = (z: unknown): { panels: DockPanelId[]; active: DockPanelId | null } | null => {
-    if (!z || typeof z !== "object") return null;
-    const p = (z as Record<string, unknown>).panels;
-    if (!Array.isArray(p)) return null;
-    // "rules" is filtered out: it is no longer a dock-zone member (aggregate panes own it).
-    const panels = p.filter((x): x is DockPanelId => x !== "rules" && DOCK_PANEL_IDS.includes(x as DockPanelId) && !seen.has(x as DockPanelId));
-    panels.forEach((x) => seen.add(x));
-    const a = (z as Record<string, unknown>).active;
-    const active = panels.includes(a as DockPanelId) ? (a as DockPanelId) : null;
-    return { panels, active };
+  const seenUnits = new Set<string>();
+  const memberFilter = (x: unknown): x is DockPanelId =>
+    x !== "rules" && DOCK_PANEL_IDS.includes(x as DockPanelId) && !seen.has(x as DockPanelId);
+  const makePane = (tid: string, members: PaneUnit[], active: unknown) => {
+    panes[tid] = {
+      id: tid, members,
+      active: members.includes(active as PaneUnit) ? (active as PaneUnit) : members[0],
+    };
+    members.forEach((u) => seenUnits.add(u));
+    members.forEach((u) => { const p = unitPanel(u); if (p) seen.add(p); });
   };
-  const left = zone(d.left), right = zone(d.right), bottom = zone(d.bottom);
-  if (!left || !right || !bottom) return null;
+  // Unit lists: accept `members` (current — `p:`/`v:` units) and legacy
+  // `panels` (bare DockPanelIds → `p:` units). Views units dedupe on their own.
+  const unitFilter = (x: unknown): x is PaneUnit =>
+    typeof x === "string" && (
+      (unitPanel(x) !== null && memberFilter(unitPanel(x))) ||
+      (unitGid(x) !== null && !seenUnits.has(x))
+    );
+  // Zones first: legacy {panels, active} migrates to a zone-named pane; the
+  // registry shape lists tids resolved after the panes record loads.
+  const zones: Record<DockZoneId, string[]> = { left: [], right: [], bottom: [] };
+  for (const zid of DOCK_ZONE_IDS) {
+    const z = d[zid];
+    if (!z || typeof z !== "object") return null;
+    const zp = (z as Record<string, unknown>).panels;
+    if (Array.isArray(zp)) {   // legacy {panels, active}
+      const panels = zp.filter(memberFilter);
+      if (panels.length) {
+        makePane(`t_${zid}`, panels.map(unitOfPanel), unitOfPanel((z as Record<string, unknown>).active as DockPanelId));
+        zones[zid].push(`t_${zid}`);
+      }
+    }
+  }
+  const rec = d.panes;
+  if (rec && typeof rec === "object") {
+    for (const [tid, p] of Object.entries(rec as Record<string, unknown>)) {
+      if (!/^[A-Za-z0-9_-]+$/.test(tid) || panes[tid] || !p || typeof p !== "object") continue;
+      const po = p as Record<string, unknown>;
+      const rawMembers = Array.isArray(po.members) ? po.members
+        : Array.isArray(po.panels) ? (po.panels as unknown[]).map((x) => typeof x === "string" ? unitOfPanel(x as DockPanelId) : x)
+        : [];
+      const members = rawMembers.filter(unitFilter).filter((u) => !unitGid(u) || liveGids.has(unitGid(u)!));
+      if (!members.length) continue;
+      makePane(tid, members, po.active);
+    }
+  }
+  const claimed = new Set<string>();
+  for (const zid of DOCK_ZONE_IDS) {
+    const z = d[zid] as Record<string, unknown>;
+    const tids = z.panes;
+    if (zones[zid].length === 0 && Array.isArray(tids)) {
+      for (const t of tids) if (typeof t === "string" && panes[t] && !claimed.has(t)) { zones[zid].push(t); claimed.add(t); }
+    }
+    zones[zid].forEach((t) => claimed.add(t));
+  }
   const lastZone = { ...DEFAULT_DOCK.lastZone };
   if (d.lastZone && typeof d.lastZone === "object") {
     for (const p of DOCK_PANEL_IDS) {
@@ -99,7 +189,46 @@ function sanitizeDock(raw: unknown): DockLayout | null {
       if (DOCK_ZONE_IDS.includes(z as DockZoneId)) lastZone[p] = z as DockZoneId;
     }
   }
-  return { left, right, bottom, lastZone };
+  return {
+    left: { panes: zones.left }, right: { panes: zones.right }, bottom: { panes: zones.bottom },
+    panes, lastZone,
+  };
+}
+
+/** Validate a persisted workspace tree: keep only `tools` leaves whose tid lives
+ *  in the dock registry and `group` leaves whose gid is live; dead splits
+ *  collapse. Unknown shapes drop to null (default tree). */
+function sanitizeArea(raw: unknown, dock: DockLayout, liveGids: Set<string>): WorkspaceAreaNode | null {
+  const seen = new Set<string>();
+  const claim = (tid: string): WorkspaceAreaNode | null =>
+    dock.panes[tid] && !seen.has(tid) ? (seen.add(tid), { kind: "pane", tid }) : null;
+  const ok = (n: unknown): WorkspaceAreaNode | null => {
+    if (!n || typeof n !== "object") return null;
+    const o = n as Record<string, unknown>;
+    if (o.kind === "group") {
+      // Legacy view leaf → a solo views pane (registry entry created here).
+      if (typeof o.gid !== "string" || !liveGids.has(o.gid)) return null;
+      const tid = `t_v_${o.gid}`;
+      if (!dock.panes[tid]) {
+        dock.panes[tid] = { id: tid, members: [unitOfViews(o.gid)], active: unitOfViews(o.gid) };
+      }
+      return claim(tid);
+    }
+    if (o.kind === "tools" || o.kind === "pane") {
+      return typeof o.tid === "string" ? claim(o.tid) : null;
+    }
+    if (o.kind === "split") {
+      const dir = o.dir === "y" ? "y" : "x";
+      const kids = (Array.isArray(o.children) ? o.children : []).map(ok).filter((c): c is WorkspaceAreaNode => !!c);
+      if (!kids.length) return null;
+      if (kids.length === 1) return kids[0];
+      const raw = Array.isArray(o.sizes) ? o.sizes.filter((x): x is number => typeof x === "number" && x > 0) : [];
+      const sizes = raw.length === kids.length ? raw : kids.map(() => 100 / kids.length);
+      return { kind: "split", dir, sizes, children: kids };
+    }
+    return null;
+  };
+  return ok(raw);
 }
 
 /** Menu items for features outside the MVP preview: greyed out, not hidden. */
@@ -145,6 +274,9 @@ export class AppShell {
     // Saved layout first: panel renders already check whether it is collapsed.
     const layout = this.store.state.layout;
     Object.assign(layout, sanitizeLayout(this.store.api.loadUiState()?.layout));
+    // ensureViewLeaf prunes dead/dup leaves, re-anchors the views member — the
+    // persisted or default tree alike.
+    this.store.state.viewArea = this.store.ensureViewLeaf(layout.area ?? this.store.state.viewArea);
 
     this.buildBody();
     // Tools → Options → "Dockable panels" swaps the body between zone and legacy layout.
@@ -277,7 +409,7 @@ export class AppShell {
       rulePanelEl.hidden = bottomSplit.el.hidden = !vis.rules;
       left.hidden = !(vis.browser || vis.info || vis.format);
       leftSplit.el.hidden = left.hidden;
-      if (docks.assistant) docks.assistant.hidden = !vis.assistant || !this.store.state.options.assistant;
+      if (docks.assistant) docks.assistant.hidden = !vis.assistant;
       right.hidden = !(vis.perf || vis.timeline || (docks.assistant && !docks.assistant.hidden));
       window.dispatchEvent(new Event("om-assistant-sync"));
       const turnedOn = (["browser", "info", "format"] as const).some((n) => vis[n] && !prevVis[n]);
@@ -303,10 +435,15 @@ export class AppShell {
     // Visibility derives from zone membership: the dock layout is persisted, dockVisible
     // mirrors it (transient — View menu checkmarks) so an arrangement survives a reload.
     // "rules" is excepted — it is a subpane of each view group, not a dock-zone member.
-    const members = new Set<DockPanelId>([...dock.left.panels, ...dock.right.panels, ...dock.bottom.panels]);
+    const members = new Set<DockPanelId>();
+    for (const [tid, pane] of Object.entries(dock.panes)) {
+      const placed = dock.left.panes.includes(tid) || dock.right.panes.includes(tid) || dock.bottom.panes.includes(tid)
+        || this.store.treeHasTid(tid);
+      if (placed) pane.members.forEach((m) => { const p = unitPanel(m); if (p) members.add(p); });
+    }
     const dv = this.store.state.dockVisible;
     for (const n of Object.keys(dv) as DockName[]) { if (n !== "rules") dv[n] = members.has(n); }
-    if (window.omAssistantPanel) dv.assistant = members.has("assistant") && this.store.state.options.assistant;
+    if (window.omAssistantPanel) dv.assistant = members.has("assistant");
 
     this.perf = new PerformanceWatch(this.store);
     const toolRef = (el: HTMLElement, title: string): DockPanelRef =>
@@ -321,12 +458,16 @@ export class AppShell {
     if (window.omAssistantPanel) panels.assistant = toolRef(window.omAssistantPanel, "Assistant");
     const ctl = new DockController(this.store, panels);
     const zones = ctl.zones;
+    // The drag controller must exist before ViewArea renders — tool-pane leaf
+    // strips wire `attachHandle` as they build; panel captions are wired once here.
+    ctl.drag = new DockDrag(ctl);
+    ctl.attachHandles();
 
     const center = el("div", { class: "center" });
     center.appendChild(this.buildEngineHint());
-    // The views area: aggregate panes (tab strip + grid + rules subpane) in a split
-    // tree — view tabs drag out to pane edges to spawn sibling panes.
-    this.viewArea = new ViewArea(this.store);
+    // The workspace: a split tree of panes — view panes (tab strip + grid + rules
+    // subpane) and tool panes (the same chrome as an edge zone) side by side.
+    this.viewArea = new ViewArea(this.store, ctl);
     center.appendChild(this.viewArea.render());
 
     // ---- Zone splitters: same mechanics as the legacy columns; the right one is new ----
@@ -389,22 +530,20 @@ export class AppShell {
       if (layout.rulePanelCollapsed && !(e.target as HTMLElement).closest(".lower-tab")) bottomSplit.beginDrag(e, zones.bottom.tabsEl);
     });
     // Zone visibility: empty zones (and their splitters) hide so the grid takes the space;
-    // a zone that gains members while collapsed expands.
+    // a zone that gains members while collapsed expands. Membership changes reach this
+    // through ctl.reconcile() — drops, menus and store notifies alike.
     const syncZoneChrome = () => {
-      leftSplit.el.hidden = dock.left.panels.length === 0;
-      rightSplit.el.hidden = dock.right.panels.length === 0;
-      bottomSplit.el.hidden = dock.bottom.panels.length === 0;
+      leftSplit.el.hidden = dock.left.panes.length === 0;
+      rightSplit.el.hidden = dock.right.panes.length === 0;
+      bottomSplit.el.hidden = dock.bottom.panes.length === 0;
     };
+    ctl.onZoneChrome = syncZoneChrome;
 
     // Mask experimental panels before the first reconcile — a persisted dock that lists
     // them must not flash them for a frame while the option is off.
     if (!this.store.state.options.advancedPanels) { dv.perf = false; dv.timeline = false; }
     this.store.syncDockMembership();
 
-    // The drag controller must exist before reconcile() — multi-zone tabs are wired there;
-    // panel captions (solo-zone handles) are stable elements, wired once here.
-    ctl.drag = new DockDrag(ctl, bodyEl);
-    ctl.attachHandles();
     ctl.reconcile();
     syncZoneChrome();
 
@@ -415,13 +554,17 @@ export class AppShell {
       // Experimental panels have no enabled View-menu path while the option is off —
       // masking the flag makes membership drop them (they re-dock from lastZone on re-show).
       if (!this.store.state.options.advancedPanels) { dv.perf = false; dv.timeline = false; }
-      if (window.omAssistantPanel && !this.store.state.options.assistant) dv.assistant = false;
-      const before = DOCK_ZONE_IDS.map((z) => dock[z].panels.length);
-      if (!this.store.syncDockMembership()) return;
+      const before = DOCK_ZONE_IDS.map((z) => dock[z].panes.length);
+      // Reconcile when membership changed OR a zone's DOM lags state occupancy —
+      // a leaf-sourced move can populate a zone while syncDockMembership reports
+      // no change (e.g. dragging a leaf pane into a hidden zone), and skipping
+      // reconcile would leave the zone hidden with a zero-size drop rect.
+      const chromeDirty = DOCK_ZONE_IDS.some((z) => zones[z].el.hidden !== (dock[z].panes.length === 0));
+      if (!this.store.syncDockMembership() && !chromeDirty) return;
       ctl.reconcile();
       syncZoneChrome();
       DOCK_ZONE_IDS.forEach((z, i) => {
-        if (before[i] === 0 && dock[z].panels.length > 0) {
+        if (before[i] === 0 && dock[z].panes.length > 0) {
           if (z === "left" && layout.leftCollapsed) leftSplit.setCollapsed(false);
           if (z === "right" && layout.rightCollapsed) rightSplit.setCollapsed(false);
           if (z === "bottom" && layout.rulePanelCollapsed) bottomSplit.setCollapsed(false);
@@ -431,9 +574,12 @@ export class AppShell {
     this.store.subscribe(applyDockVisibility);
     const assistantVisibility = (e: Event) => {
       if (!panels.assistant) return;
-      dv.assistant = !!(e as CustomEvent).detail && this.store.state.options.assistant;
+      dv.assistant = !!(e as CustomEvent).detail;
       applyDockVisibility();
-      if (dv.assistant) { const z = this.store.dockPanelZone("assistant"); if (z) ctl.activate(z, "assistant"); }
+      if (dv.assistant) {
+        const loc = this.store.unitLocation(unitOfPanel("assistant"));
+        if (loc) ctl.activate(loc.kind === "zone" ? loc.zone : loc.tid, unitOfPanel("assistant"));
+      }
       window.dispatchEvent(new Event("om-assistant-sync"));
     };
     window.addEventListener("om-assistant-visibility", assistantVisibility);
@@ -746,6 +892,9 @@ export class AppShell {
       { label: "Format Toolbox", checked: s.dockVisible.format, fn: () => this.store.toggleDock("format"), ...NOT_IN_MVP },
       gated({ label: "Performance Watch", checked: s.dockVisible.perf && adv, fn: () => this.store.toggleDock("perf") }),
       gated({ label: "Timeline", checked: s.dockVisible.timeline && adv, fn: () => this.store.toggleDock("timeline") }),
+      // Host-supplied tool pane (om-tools-web only) — absent hosts get no item.
+      // Tools → Options gates the floating Assistant button, NOT this item.
+      ...(window.omAssistantPanel ? [{ label: "Assistant", checked: s.dockVisible.assistant, fn: () => this.store.toggleDock("assistant") } as MenuItem] : []),
       // Docked: toggles the focused pane's rules subpane. Legacy: hides the fixed panel.
       { label: "Rule Panel", checked: s.options.docking ? this.store.groupRulesOpen() : s.dockVisible.rules,
         fn: () => { if (s.options.docking) this.store.toggleGroupRules(); else this.store.toggleDock("rules"); } },

@@ -1,0 +1,19 @@
+name: EXP
+summary: Euler's number raised to the given power.
+syntax: EXP(x)
+arguments:
+  - name: x
+    type: number
+    required: true
+    description: Exponent.
+returns:
+  type: number
+  description: e raised to x.
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: Math & Trig
+  quantrix: Math

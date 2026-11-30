@@ -1,0 +1,16 @@
+name: LENGTH
+summary: Item count along the first axis of the range's coordinate space.
+syntax: LENGTH(range)
+arguments:
+  - name: range
+    type: reference
+    required: true
+    description: Range to measure.
+returns:
+  type: number
+  description: Number of cells in the range.
+classification:
+  om:
+    operation: describe
+    subject: structural
+    determinism: deterministic

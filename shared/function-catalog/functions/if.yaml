@@ -1,0 +1,27 @@
+name: IF
+summary: value_if_true when the condition holds, otherwise value_if_false.
+syntax: IF(condition, value_if_true, value_if_false)
+arguments:
+  - name: condition
+    type: boolean
+    required: true
+    description: Condition to test.
+  - name: value_if_true
+    type: any
+    required: true
+    description: Returned when condition is true.
+  - name: value_if_false
+    type: any
+    required: true
+    description: Returned when condition is false.
+returns:
+  type: any
+  description: One of the two branches, unchanged.
+classification:
+  om:
+    operation: select
+    subject: value
+    determinism: deterministic
+familiar:
+  excel: Logical
+  quantrix: Logical

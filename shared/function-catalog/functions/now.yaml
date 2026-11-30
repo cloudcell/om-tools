@@ -1,0 +1,15 @@
+name: NOW
+summary: Current date and time.
+syntax: NOW()
+arguments: []
+returns:
+  type: date
+  description: Current date and time as a serial.
+classification:
+  om:
+    operation: compute
+    subject: temporal
+    determinism: volatile
+familiar:
+  excel: Date & Time
+  quantrix: Date & Time

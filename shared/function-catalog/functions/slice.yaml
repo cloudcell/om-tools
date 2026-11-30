@@ -1,0 +1,20 @@
+name: SLICE
+summary: Item count along the given axis of the range's coordinate space.
+syntax: SLICE(range, axis)
+arguments:
+  - name: range
+    type: reference
+    required: true
+    description: Range to measure.
+  - name: axis
+    type: number
+    required: true
+    description: Axis index (0-based).
+returns:
+  type: number
+  description: Number of items along the axis.
+classification:
+  om:
+    operation: describe
+    subject: structural
+    determinism: deterministic

@@ -265,6 +265,7 @@ export class MultilevelGrid {
       tabbar.appendChild(t);
     }
     if (grpTabs.length === 0) tabbar.appendChild(el("div", { class: "muted", style: { padding: "6px 10px" } }, ["No view open. Click a view in the Model Browser →"]));
+    this.onPaneHandle?.(tabbar);
     this.root.appendChild(tabbar);
 
     const v = this.store.viewOf(this.gid);
@@ -3451,6 +3452,9 @@ export class MultilevelGrid {
 
   /** Optional hook the host sets to make view tabs drag-out-able (aggregate panes). */
   onViewTab: ((tabEl: HTMLElement, viewId: string) => void) | null = null;
+  /** The tab band's EMPTY area is the pane's drag surface — wired by ViewArea to
+   *  drag the views unit (a solo views pane has no caption of its own). */
+  onPaneHandle: ((tabbarEl: HTMLElement) => void) | null = null;
 
   private closeTab(viewId: string) {
     void this.store.closeViewTab(this.effGid(), viewId);

@@ -1,0 +1,23 @@
+name: RIGHT
+summary: Last num_chars characters of the text (default 1).
+syntax: RIGHT(text, [num_chars])
+arguments:
+  - name: text
+    type: text
+    required: true
+    description: Source text.
+  - name: num_chars
+    type: number
+    required: false
+    description: Characters to take; default 1.
+returns:
+  type: text
+  description: Rightmost num_chars characters.
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: Text
+  quantrix: Text

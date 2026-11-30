@@ -1,0 +1,23 @@
+name: TRUNC
+summary: Truncates a number to the given precision by removing the fractional part.
+syntax: TRUNC(x, [digits])
+arguments:
+  - name: x
+    type: number
+    required: true
+    description: Value to truncate.
+  - name: digits
+    type: number
+    required: false
+    description: Decimal places; default 0.
+returns:
+  type: number
+  description: x truncated to digits places.
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: Math & Trig
+  quantrix: Math

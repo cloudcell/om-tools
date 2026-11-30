@@ -744,17 +744,29 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   color: var(--chip-accent);
   pointer-events: none;
 }
-.dim-chip-ghost .chip-grip, .dim-chip-ghost .chip-seq, .dim-chip-ghost .chip-arrow { color: var(--chip-accent); border-top-color: var(--chip-accent); }
+.dim-chip-ghost .chip-grip, .dim-chip-ghost .chip-seq, .dim-chip-ghost .chip-arrow { color: var(--chip-accent); }
+.dim-chip-ghost .chip-arrow::before { border-top-color: var(--chip-accent); }
 .dim-chip .chip-grip { color: var(--chip-grip); font-size: 12px; }
 .dim-chip .chip-seq { color: var(--chip-grip); }
 .dim-chip-page { padding-right: 22px; }
+/* The dropdown triangle is a click target (opens the item picker), not a drag
+   handle — a real 24px hit zone at the chip's right edge so its cursor can
+   advertise "click" (pointer) instead of the chip's grab. The triangle itself
+   is drawn by ::before so the element keeps a proper box. */
 .dim-chip-page .chip-arrow {
   position: absolute;
-  right: 9px;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: 24px;
+  cursor: pointer;
+}
+.dim-chip-page .chip-arrow::before {
+  content: "";
+  position: absolute;
+  left: 50%;
   top: 50%;
-  transform: translateY(-50%);
-  width: 0;
-  height: 0;
+  transform: translate(-50%, -50%);
   border-left: 4px solid transparent;
   border-right: 4px solid transparent;
   border-top: 5px solid var(--chip-fg);
@@ -801,6 +813,7 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   position: fixed;
   background: var(--popup-bg);
   border: 1px solid var(--border-strong);
+  border-radius: 6px;
   box-shadow: 2px 2px 8px rgba(0,0,0,.18);
   z-index: 2000;
   max-height: 300px;
@@ -809,13 +822,17 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   min-width: 140px;
 }
 .chip-dropdown .cd-item {
+  display: flex;
   padding: 4px 12px;
   cursor: pointer;
   white-space: nowrap;
 }
 .chip-dropdown .cd-item:hover { background: var(--selection); }
-.chip-dropdown .cd-item.checked { font-weight: 700; }
-.chip-dropdown .cd-item.checked::before { content: "\2713  "; color: var(--accent); }
+/* Checkmark lives in a fixed gutter — every label keeps the same left edge,
+   checked or not (menu convention). */
+.chip-dropdown .cd-item::before { content: ""; width: 14px; flex: none; }
+/* Checkmark alone marks the selection — no weight change (menu convention). */
+.chip-dropdown .cd-item.checked::before { content: "\2713"; color: var(--accent); }
 
 /* ---- Cell editor ---- */
 .cell-editor {
@@ -1363,6 +1380,7 @@ table.matrix td.cell.rule-marker::before { content: ""; }
 .body-docked { flex-direction: column; }
 .body-row { flex: 1; display: flex; min-height: 0; }
 .dock-zone {
+  position: relative;
   display: flex;
   flex-direction: column;
   background: var(--panel-bg);
@@ -1403,15 +1421,6 @@ table.matrix td.cell.rule-marker::before { content: ""; }
   pointer-events: none;
 }
 .dock-zone.dock-target { outline: 2px solid var(--accent); outline-offset: -2px; }
-.dock-edge {
-  position: absolute; z-index: 60;
-  background: rgba(42, 118, 210, 0.15);
-  border: 1px dashed var(--accent); border-radius: 4px;
-}
-.dock-edge.hover { background: rgba(42, 118, 210, 0.38); border-style: solid; }
-.dock-edge-left { left: 0; top: 0; bottom: 0; width: 28px; }
-.dock-edge-right { right: 0; top: 0; bottom: 0; width: 28px; }
-.dock-edge-bottom { left: 0; right: 0; bottom: 0; height: 28px; }
 body.dock-dragging, body.dock-dragging * { cursor: grabbing !important; user-select: none !important; }
 .dock-tab { touch-action: none; }
 .dock-tab { cursor: grab; }
@@ -1434,6 +1443,14 @@ body.dock-dragging, body.dock-dragging * { cursor: grabbing !important; user-sel
   overflow: hidden;
 }
 .va-group.focused { border-color: var(--accent); }
+/* A hovered sash must read as one crisp line — an adjacent focused card's
+   accent border running 1px parallel would paint a second line. The divider
+   code tags the touching edge while hovered; suppress only that edge, the
+   rest of the accent frame stays. */
+.va-group.focused.edge-off-l { border-left-color: var(--border); }
+.va-group.focused.edge-off-r { border-right-color: var(--border); }
+.va-group.focused.edge-off-t { border-top-color: var(--border); }
+.va-group.focused.edge-off-b { border-bottom-color: var(--border); }
 .va-group > .center { flex: 1; min-height: 0; border: none; border-radius: 0; }
 .va-rules { flex: none; }
 .va-rules-hide { margin-left: auto; }
@@ -1446,13 +1463,31 @@ body.dock-dragging, body.dock-dragging * { cursor: grabbing !important; user-sel
 .va-divider-y:hover { background: linear-gradient(to bottom, transparent calc(50% - 1px), var(--accent) calc(50% - 1px), var(--accent) calc(50% + 1px), transparent calc(50% + 1px)); }
 /* View-tab drag-out: each pane gets five drop cells — edges split it, center merges. */
 .va-drop { position: absolute; inset: 0; z-index: 80; pointer-events: none; }
-.va-target { position: absolute; pointer-events: auto; background: rgba(42, 118, 210, 0.10); }
-.va-target.hover { background: rgba(42, 118, 210, 0.38); outline: 1px solid var(--accent); outline-offset: -1px; }
-.va-t-left { left: 0; top: 0; bottom: 0; width: 25%; }
-.va-t-right { right: 0; top: 0; bottom: 0; width: 25%; }
-.va-t-top { left: 0; right: 0; top: 0; height: 25%; }
-.va-t-bottom { left: 0; right: 0; bottom: 0; height: 25%; }
+/* Cells separated by a white hairline — rectangles stay legible with no chrome. */
+.va-target { position: absolute; pointer-events: auto; background: rgba(42, 118, 210, 0.10);
+  box-shadow: inset 0 0 0 1px var(--panel-bg); }
+.va-target.hover { background: rgba(42, 118, 210, 0.38); }
+/* A hovered edge cell paints the whole side band — the strip the new pane will
+   actually occupy — not just its own middle quad. */
+.va-t-left.hover, .va-t-right.hover { top: 0; bottom: 0; }
+.va-t-top.hover, .va-t-bottom.hover { left: 0; right: 0; }
+/* Plus-sign compass: the five cells leave the four corner quads empty — dead
+   white space, not a drop target — so each rectangle reads as its own guide. */
+.va-t-left { left: 0; top: 25%; bottom: 25%; width: 25%; }
+.va-t-right { right: 0; top: 25%; bottom: 25%; width: 25%; }
+.va-t-top { left: 25%; right: 25%; top: 0; height: 25%; }
+.va-t-bottom { left: 25%; right: 25%; bottom: 0; height: 25%; }
 .va-t-center { left: 25%; right: 25%; top: 25%; bottom: 25%; }
+/* Panes as workspace leaves: identical chrome to an edge zone — solo member →
+   its own chrome (a panel caption, or the views band); multi → a unit tab strip
+   (in a multi pane each member's own caption is redundant — same rule as
+   .dock-zone.multi). */
+.va-group.pane .dock-tabs { flex: none; }
+.va-group.pane.multi .dock-body > .dock > .dock-header { display: none; }
+/* A views unit's content (band + grid + rules) fills the leaf body. */
+.group-body { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.group-body[hidden] { display: none; }
+.group-body > .center { flex: 1; min-height: 0; border: none; border-radius: 0; }
 
 /* ── Server-side file browser dialog (bridge mode) ─────────────── */
 .browse-item:hover { background: var(--hover-bg); }

@@ -1,0 +1,33 @@
+name: XLS_VLOOKUP
+also_known_as:
+  - VLOOKUP (Excel)
+summary: Vertical lookup — Excel-compatible semantics.
+syntax: XLS_VLOOKUP(key, range, col_offset, [exact])
+arguments:
+  - name: key
+    type: any
+    required: true
+    description: Value to search for in the first column.
+  - name: range
+    type: reference
+    required: true
+    description: Range to search.
+  - name: col_offset
+    type: number
+    required: true
+    description: Column offset into the match.
+  - name: exact
+    type: boolean
+    required: false
+    description: Require exact match.
+returns:
+  type: any
+  description: Value at the matched column offset.
+classification:
+  om:
+    operation: select
+    subject: structural
+    determinism: deterministic
+familiar:
+  excel: Lookup & Reference
+  quantrix: Lookup & Reference

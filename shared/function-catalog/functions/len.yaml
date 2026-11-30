@@ -1,0 +1,19 @@
+name: LEN
+summary: Number of characters in the text.
+syntax: LEN(text)
+arguments:
+  - name: text
+    type: text
+    required: true
+    description: Text to measure.
+returns:
+  type: number
+  description: Character count.
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: Text
+  quantrix: Text

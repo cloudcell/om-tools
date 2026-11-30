@@ -272,7 +272,7 @@ export class ModelBrowser {
     document.body.appendChild(menu);
     menu.style.left = this.menuPos.x + "px";
     menu.style.top = this.menuPos.y + "px";
-    const close = (e: MouseEvent) => { if (!menu.contains(e.target as Node)) { menu.remove(); document.removeEventListener("click", close); } };
-    setTimeout(() => document.addEventListener("click", close), 0);
+    const close = (e: MouseEvent) => { if (!menu.contains(e.target as Node)) { menu.remove(); document.removeEventListener("click", close, true); } };
+    setTimeout(() => document.addEventListener("click", close, true), 0);
   }
 }

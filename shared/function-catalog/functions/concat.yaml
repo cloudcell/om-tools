@@ -1,0 +1,20 @@
+name: CONCAT
+summary: Joins text values into one string.
+syntax: CONCAT(text1, text2, ...)
+arguments:
+  - name: texts
+    type: text
+    required: true
+    description: Text fragments to concatenate.
+    variadic: true
+returns:
+  type: text
+  description: All fragments joined with no separator.
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: Text
+  quantrix: Text

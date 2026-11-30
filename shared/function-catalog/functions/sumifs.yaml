@@ -1,0 +1,31 @@
+name: SUMIFS
+summary: Sum of cells satisfying all range/criterion pairs.
+syntax: SUMIFS(sum_range, range1, criterion1, ...)
+arguments:
+  - name: sum_range
+    type: reference
+    required: true
+    description: Cells to sum.
+  - name: range1
+    type: reference
+    required: true
+    description: First range to test.
+  - name: criterion1
+    type: any
+    required: true
+    description: Condition for range1.
+  - name: pairs
+    type: any
+    required: true
+    description: Additional (range, criterion) pairs.
+    variadic: true
+returns:
+  type: number
+  description: Sum over cells matching all criteria.
+classification:
+  om:
+    operation: aggregate
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: Math & Trig

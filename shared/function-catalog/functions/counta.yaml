@@ -1,0 +1,20 @@
+name: COUNTA
+summary: Count of non-empty values, regardless of type.
+syntax: COUNTA(values…)
+arguments:
+  - name: values
+    type: series
+    required: true
+    description: Values to count; non-empty cells only.
+    variadic: true
+returns:
+  type: number
+  description: Count of non-empty values.
+classification:
+  om:
+    operation: aggregate
+    subject: value
+    determinism: deterministic
+familiar:
+  excel: Statistical
+  quantrix: Statistical

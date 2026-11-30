@@ -1,0 +1,15 @@
+name: PI
+summary: The constant pi (~3.14159265358979).
+syntax: PI()
+arguments: []
+returns:
+  type: number
+  description: π = 3.14159…
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: Math & Trig
+  quantrix: Trigonometric

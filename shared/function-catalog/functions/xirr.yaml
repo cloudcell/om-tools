@@ -1,0 +1,40 @@
+name: XIRR
+summary: Internal rate of return of cash flows on irregular dates.
+details: |
+  The annualized rate r that zeroes the present value of cash flows
+  occurring at arbitrary dates:
+
+  Σ_i cf_i / (1 + r)^((d_i − d_0)/365) = 0
+
+  Generalizes IRR — periods need not be equal. Same caveats: needs a
+  sign-changing series; the solve is iterative and seeded by `guess`.
+syntax: XIRR(values, dates, [guess])
+arguments:
+  - name: values
+    type: numeric_series
+    required: true
+    description: Cash flows, one per date.
+  - name: dates
+    type: series
+    required: true
+    description: Date of each cash flow, in the same order as values.
+  - name: guess
+    type: number
+    required: false
+    description: Starting point for the iterative solve (default 0.1).
+returns:
+  type: number
+  description: Internal rate of return for irregular dates.
+formula: '\sum_{i=1}^{n}\frac{CF_i}{(1+r)^{(d_i-d_1)/365}} = 0'
+examples:
+  - expression: XIRR(Cashflows, Dates)
+see_also:
+  - IRR
+  - NPV
+classification:
+  om:
+    operation: compute
+    subject: financial
+    determinism: deterministic
+familiar:
+  excel: Financial

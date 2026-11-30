@@ -1,0 +1,15 @@
+name: RAND
+summary: Random number in [0, 1). Draws from the engine's PRNG stream — see SEED for reproducible sequences.
+syntax: RAND()
+arguments: []
+returns:
+  type: number
+  description: Pseudo-random value in [0, 1); volatile.
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: volatile
+familiar:
+  excel: Math & Trig
+  quantrix: Math

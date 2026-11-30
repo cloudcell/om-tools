@@ -1,0 +1,15 @@
+name: "FALSE"
+summary: The logical value FALSE.
+syntax: FALSE()
+arguments: []
+returns:
+  type: boolean
+  description: The false value.
+classification:
+  om:
+    operation: compute
+    subject: logical
+    determinism: deterministic
+familiar:
+  excel: Logical
+  quantrix: Logical

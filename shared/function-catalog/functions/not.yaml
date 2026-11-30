@@ -1,0 +1,19 @@
+name: NOT
+summary: Logical negation of the argument.
+syntax: NOT(x)
+arguments:
+  - name: x
+    type: boolean
+    required: true
+    description: Value to negate.
+returns:
+  type: boolean
+  description: Logical negation of x.
+classification:
+  om:
+    operation: compute
+    subject: logical
+    determinism: deterministic
+familiar:
+  excel: Logical
+  quantrix: Logical

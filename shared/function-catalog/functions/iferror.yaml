@@ -1,0 +1,22 @@
+name: IFERROR
+summary: The value, or fallback when evaluating it produces an error.
+syntax: IFERROR(value, fallback)
+arguments:
+  - name: value
+    type: any
+    required: true
+    description: Expression to evaluate.
+  - name: fallback
+    type: any
+    required: true
+    description: Returned when value errors.
+returns:
+  type: any
+  description: value, or fallback on error.
+classification:
+  om:
+    operation: select
+    subject: value
+    determinism: deterministic
+familiar:
+  excel: Logical

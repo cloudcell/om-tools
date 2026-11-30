@@ -1,0 +1,31 @@
+name: SUBSTITUTE
+summary: Replaces occurrences of old_text with new_text (all, or the given instance).
+syntax: SUBSTITUTE(text, old_text, new_text, [instance])
+arguments:
+  - name: text
+    type: text
+    required: true
+    description: Source text.
+  - name: old_text
+    type: text
+    required: true
+    description: Substring to replace.
+  - name: new_text
+    type: text
+    required: true
+    description: Replacement.
+  - name: instance
+    type: number
+    required: false
+    description: Which occurrence to replace; all when omitted.
+returns:
+  type: text
+  description: Text with substitution applied.
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: Text
+  quantrix: Text

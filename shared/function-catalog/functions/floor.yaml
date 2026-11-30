@@ -1,0 +1,23 @@
+name: FLOOR
+summary: Rounds a number down to the nearest multiple of significance.
+syntax: FLOOR(x, significance)
+arguments:
+  - name: x
+    type: number
+    required: true
+    description: Value to round down.
+  - name: significance
+    type: number
+    required: true
+    description: Multiple to round toward.
+returns:
+  type: number
+  description: Largest multiple of significance ≤ x.
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: Math & Trig
+  quantrix: Math

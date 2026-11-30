@@ -1,0 +1,15 @@
+name: "TRUE"
+summary: The logical value TRUE.
+syntax: TRUE()
+arguments: []
+returns:
+  type: boolean
+  description: The true value.
+classification:
+  om:
+    operation: compute
+    subject: logical
+    determinism: deterministic
+familiar:
+  excel: Logical
+  quantrix: Logical

@@ -1,0 +1,19 @@
+name: LOWER
+summary: The text with all letters lowercased.
+syntax: LOWER(text)
+arguments:
+  - name: text
+    type: text
+    required: true
+    description: Text to lower-case.
+returns:
+  type: text
+  description: Lower-cased text.
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: Text
+  quantrix: Text

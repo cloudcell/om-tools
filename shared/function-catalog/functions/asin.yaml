@@ -1,0 +1,19 @@
+name: ASIN
+summary: Arcsine of a number, in radians.
+syntax: ASIN(x)
+arguments:
+  - name: x
+    type: number
+    required: true
+    description: Sine value in [-1, 1].
+returns:
+  type: number
+  description: Angle in radians whose sine is x.
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: Math & Trig
+  quantrix: Trigonometric

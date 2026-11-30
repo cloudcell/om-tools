@@ -1,0 +1,22 @@
+name: TEXT
+summary: Formats a value as text according to the format string.
+syntax: TEXT(value, format)
+arguments:
+  - name: value
+    type: number
+    required: true
+    description: Value to format.
+  - name: format
+    type: text
+    required: true
+    description: Format pattern.
+returns:
+  type: text
+  description: Formatted value as text.
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: Text

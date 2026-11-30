@@ -1,0 +1,27 @@
+name: MID
+summary: num_chars characters of the text starting at position start.
+syntax: MID(text, start, num_chars)
+arguments:
+  - name: text
+    type: text
+    required: true
+    description: Source text.
+  - name: start
+    type: number
+    required: true
+    description: 1-based start position.
+  - name: num_chars
+    type: number
+    required: true
+    description: Characters to take.
+returns:
+  type: text
+  description: Substring of num_chars from start.
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: Text
+  quantrix: Text

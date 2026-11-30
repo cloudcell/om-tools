@@ -1,0 +1,31 @@
+name: REPLACE
+summary: Replaces num_chars characters starting at start with new_text.
+syntax: REPLACE(text, start, num_chars, new_text)
+arguments:
+  - name: text
+    type: text
+    required: true
+    description: Source text.
+  - name: start
+    type: number
+    required: true
+    description: 1-based position to replace at.
+  - name: num_chars
+    type: number
+    required: true
+    description: Characters to replace.
+  - name: new_text
+    type: text
+    required: true
+    description: Replacement text.
+returns:
+  type: text
+  description: Text with the span replaced.
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: Text
+  quantrix: Text

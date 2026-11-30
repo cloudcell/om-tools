@@ -1,0 +1,20 @@
+name: MIN
+summary: Smallest of the given values.
+syntax: MIN(values…)
+arguments:
+  - name: values
+    type: numeric_series
+    required: true
+    description: Values to aggregate; may be a series or repeated arguments.
+    variadic: true
+returns:
+  type: number
+  description: Smallest value.
+classification:
+  om:
+    operation: aggregate
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: Statistical
+  quantrix: Statistical

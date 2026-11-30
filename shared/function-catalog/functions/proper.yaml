@@ -1,0 +1,19 @@
+name: PROPER
+summary: The text in title case — first letter of each word uppercased.
+syntax: PROPER(text)
+arguments:
+  - name: text
+    type: text
+    required: true
+    description: Text to title-case.
+returns:
+  type: text
+  description: Title-cased text.
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: Text
+  quantrix: Text

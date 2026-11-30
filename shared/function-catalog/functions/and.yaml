@@ -1,0 +1,20 @@
+name: AND
+summary: TRUE if all arguments are TRUE, otherwise FALSE.
+syntax: AND(bool1, bool2, ...)
+arguments:
+  - name: bools
+    type: boolean
+    required: true
+    description: Conditions to test; all must be true.
+    variadic: true
+returns:
+  type: boolean
+  description: True when every argument is true.
+classification:
+  om:
+    operation: compute
+    subject: logical
+    determinism: deterministic
+familiar:
+  excel: Logical
+  quantrix: Logical

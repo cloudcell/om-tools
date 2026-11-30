@@ -1,0 +1,19 @@
+name: MONTH
+summary: Month of a date (1 = January … 12 = December).
+syntax: MONTH(date)
+arguments:
+  - name: date
+    type: date
+    required: true
+    description: Date to extract from.
+returns:
+  type: number
+  description: Month (1–12).
+classification:
+  om:
+    operation: compute
+    subject: temporal
+    determinism: deterministic
+familiar:
+  excel: Date & Time
+  quantrix: Date & Time

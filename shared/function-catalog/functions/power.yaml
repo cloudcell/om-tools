@@ -1,0 +1,23 @@
+name: POWER
+summary: Base raised to the given exponent.
+syntax: POWER(base, exponent)
+arguments:
+  - name: base
+    type: number
+    required: true
+    description: Base value.
+  - name: exponent
+    type: number
+    required: true
+    description: Exponent.
+returns:
+  type: number
+  description: base raised to exponent.
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: Math & Trig
+  quantrix: Math
