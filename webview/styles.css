@@ -1279,6 +1279,9 @@ table.matrix td.cell.rule-marker::before { content: ""; }
   align-items: stretch;
   min-height: var(--tabbar-height);
 }
+/* Single-tab rule panel: the strip hides while expanded (the collapsed
+   28px state keeps it as the expand handle). */
+.lower-tabs[hidden] { display: none; }
 .lower-tab, .format-section-item {
   display: flex;
   align-items: center;

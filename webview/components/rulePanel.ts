@@ -53,7 +53,6 @@ export class RulePanel {
     const panel = el("div", { class: "rule-panel" });
     this.panelEl = panel;
     const tabs = el("div", { class: "lower-tabs" });
-    const tabNames = [["rules", "Rules"], ["calcflow", "Calculation Flow"]]; // circrefs hidden for now — tab + renderCircRefs kept below
     // A session may restore a tab this build doesn't render (e.g. circrefs) → Rules.
     const shownTab = tabNames.some(([id]) => id === this.activeTab) ? this.activeTab : tabNames[0][0];
     for (const [id, label] of tabNames) {
@@ -84,6 +83,9 @@ export class RulePanel {
     clear(content);
     // update tab active states — a session may restore a tab this build doesn't render → Rules
     const collapsed = this.isCollapsed();
+    // One tab left (Calculation Flow moved to the p:flow panel): the strip is
+    // dead weight when expanded — it shows only collapsed, as the expand handle.
+    (panel.querySelector(".lower-tabs") as HTMLElement | null)?.toggleAttribute("hidden", tabNames.length === 1 && !collapsed);
     const shownTab = tabNames.some(([id]) => id === this.activeTab) ? this.activeTab : tabNames[0][0];
     panel.querySelectorAll(".lower-tab").forEach((t, i) => {
       if (!tabNames[i]) return;
@@ -94,7 +96,6 @@ export class RulePanel {
     if (collapsed) return;
 
     if (shownTab === "rules") this.renderRules(content);
-    else if (shownTab === "calcflow") this.flowView.render(content);
     else if (shownTab === "circrefs") this.renderCircRefs(content);
   }
 
@@ -360,7 +361,8 @@ export class RulePanel {
   }
 }
 
-// "circrefs" (Circular References) is intentionally absent — the subpane code stays, hidden for now.
-const tabNames = [["rules", "Rules"], ["calcflow", "Calculation Flow"]];
+// "calcflow" moved to the standalone p:flow dock panel; "circrefs" (Circular
+// References) is intentionally absent — the subpane code stays, hidden for now.
+const tabNames = [["rules", "Rules"]];
 /** Tabs outside the MVP preview: shown greyed out, not clickable. */
 const disabledTabs = new Set(["circrefs"]);
