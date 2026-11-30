@@ -458,7 +458,7 @@ export class AppShell {
     const zones = ctl.zones;
     // The drag controller must exist before ViewArea renders — tool-pane leaf
     // strips wire `attachHandle` as they build; panel captions are wired once here.
-    ctl.drag = new DockDrag(ctl, bodyEl);
+    ctl.drag = new DockDrag(ctl);
     ctl.attachHandles();
 
     const center = el("div", { class: "center" });

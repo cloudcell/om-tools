@@ -1403,15 +1403,6 @@ table.matrix td.cell.rule-marker::before { content: ""; }
   pointer-events: none;
 }
 .dock-zone.dock-target { outline: 2px solid var(--accent); outline-offset: -2px; }
-.dock-edge {
-  position: absolute; z-index: 60;
-  background: rgba(42, 118, 210, 0.15);
-  border: 1px dashed var(--accent); border-radius: 4px;
-}
-.dock-edge.hover { background: rgba(42, 118, 210, 0.38); border-style: solid; }
-.dock-edge-left { left: 0; top: 0; bottom: 0; width: 28px; }
-.dock-edge-right { right: 0; top: 0; bottom: 0; width: 28px; }
-.dock-edge-bottom { left: 0; right: 0; bottom: 0; height: 28px; }
 body.dock-dragging, body.dock-dragging * { cursor: grabbing !important; user-select: none !important; }
 .dock-tab { touch-action: none; }
 .dock-tab { cursor: grab; }

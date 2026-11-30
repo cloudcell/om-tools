@@ -12,10 +12,11 @@ const SIDES: AreaSide[] = ["left", "right", "top", "bottom", "center"];
 type DropTarget = { zone: DockZoneId } | { leaf: AreaLeaf; side: AreaSide };
 
 /** Quantrix-style panel drag: pick up a panel's caption (solo panes) or a pane
- *  tab (multi panes) → a ghost follows the cursor → drop targets are the zone
- *  edge strips AND a `.va-drop` compass overlay on every view-area leaf — the
- *  same five-cell guide view tabs use. Centre on a tools leaf merges as a tab;
- *  any other cell splits/stacks the leaf with a fresh tool pane. Escape cancels.
+ *  tab (multi panes) → a ghost follows the cursor → drop targets are the
+ *  `.va-drop` compass overlay on every view-area leaf — the same five-cell
+ *  guide view tabs use — plus the zone bodies themselves (merge as a tab).
+ *  Centre on a leaf merges as a tab; any other cell splits/stacks the leaf
+ *  with a fresh pane. Escape cancels.
  *
  *  Movement is tracked on `window` (capture phase) rather than relying solely on
  *  pointer capture: webviews and preview iframes can drop or refuse capture, and a
@@ -23,8 +24,7 @@ type DropTarget = { zone: DockZoneId } | { leaf: AreaLeaf; side: AreaSide };
  *  the drag actually starts — calling it on pointerdown suppresses the click that
  *  activates the tab. */
 export class DockDrag {
-  /** `host` is the .body element — edge strips are absolutely positioned inside it. */
-  constructor(private ctl: DockController, private host: HTMLElement) {}
+  constructor(private ctl: DockController) {}
 
   /** The source pane is resolved at pointerdown (`unitLocation`) — a caption or
    *  band keeps working no matter where its pane currently lives (zone or leaf).
@@ -41,7 +41,6 @@ export class DockDrag {
       const start = { x: e.clientX, y: e.clientY };
       let dragging = false;
       let ghost: HTMLElement | null = null;
-      let edges: HTMLElement[] = [];
       let overlays: HTMLElement[] = [];
       let target: DropTarget | null = null;
 
@@ -50,13 +49,6 @@ export class DockDrag {
         const p = unitGid(unit) ? null : unit.slice(2) as keyof typeof DOCK_PANEL_TITLES;
         ghost = el("div", { class: "dock-ghost" }, [p ? (DOCK_PANEL_TITLES[p] ?? "Panel") : "Views"]);
         document.body.appendChild(ghost);
-        // Zone edge strips: the empty zones' only drop affordance (they are hidden
-        // and cannot be hit-tested); on occupied zones the strip reinforces the edge.
-        for (const z of ZONES) {
-          const edge = el("div", { class: `dock-edge dock-edge-${z}`, "data-zone": z });
-          this.host.appendChild(edge);
-          edges.push(edge);
-        }
         // The compass on every view-area leaf — the placement guides panes and
         // view tabs share. The source pane's own leaf is skipped ONLY when it is
         // solo: no cell there would produce a real move (a lit cell that does
@@ -86,8 +78,6 @@ export class DockDrag {
         if (cell) {
           return { leaf: { kind: "pane", tid: cell.dataset.tid! }, side: cell.dataset.side as AreaSide };
         }
-        const edge = t.closest(".dock-edge") as HTMLElement | null;
-        if (edge) return { zone: edge.dataset.zone as DockZoneId };
         const zone = t.closest(".dock-zone");
         if (zone && zone instanceof HTMLElement) {
           const z = ZONES.find((z) => zone.classList.contains(`dock-${z}`));
@@ -101,7 +91,6 @@ export class DockDrag {
         const zone = n && "zone" in n ? n.zone : null;
         const leafCell = n && "leaf" in n ? n : null;
         for (const zz of ZONES) this.ctl.zones[zz].el.classList.toggle("dock-target", zz === zone);
-        for (const ed of edges) ed.classList.toggle("hover", ed.dataset.zone === zone);
         for (const ov of overlays) {
           ov.querySelectorAll<HTMLElement>(".va-target").forEach((c) => {
             c.classList.toggle("hover",
@@ -125,9 +114,7 @@ export class DockDrag {
         window.removeEventListener("pointercancel", onCancel, true);
         window.removeEventListener("keydown", onEsc, true);
         ghost?.remove();
-        for (const ed of edges) ed.remove();
         for (const ov of overlays) ov.remove();
-        edges = [];
         overlays = [];
         document.body.classList.remove("dock-dragging");
         const t = target;
