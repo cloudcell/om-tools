@@ -326,7 +326,7 @@ export class AppShell {
     const layout = this.store.state.layout;
     const saveLayout = () => this.store.saveLayout();
 
-    const docks: Record<Exclude<DockName, "rules" | "assistant">, HTMLElement> & { assistant?: HTMLElement } = {
+    const docks: Record<Exclude<DockName, "rules" | "assistant" | "flow">, HTMLElement> & { assistant?: HTMLElement } = {
       browser: new ModelBrowser(this.store).render(),
       info: new InfoToolbox(this.store).render(),
       format: new FormatToolbox(this.store).render(),
