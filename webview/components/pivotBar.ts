@@ -189,19 +189,31 @@ export class PivotBar {
     if (!items.length) return;
     const curId = this.store.viewOf(this.gid)?.pageSelections[dimId];
     const dd = el("div", { class: "chip-dropdown" });
+    const close = (e: MouseEvent) => {
+      if (!dd.contains(e.target as Node)) { teardown(); dd.remove(); }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.stopPropagation(); teardown(); dd.remove(); }
+    };
+    const teardown = () => {
+      document.removeEventListener("click", close, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
     for (const it of items) {
       const item = el("div", { class: "cd-item" + (it.id === curId ? " checked" : "") }, [it.name]);
-      item.addEventListener("click", () => { dd.remove(); this.store.setPageItem(dimId, it.id, this.gid); });
+      item.addEventListener("click", () => { teardown(); dd.remove(); this.store.setPageItem(dimId, it.id, this.gid); });
       dd.appendChild(item);
     }
     const r = chip.getBoundingClientRect();
     dd.style.left = r.left + "px";
     dd.style.top = (r.bottom + 2) + "px";
     document.body.appendChild(dd);
-    const close = (e: MouseEvent) => {
-      if (!dd.contains(e.target as Node)) { dd.remove(); document.removeEventListener("click", close); }
-    };
-    setTimeout(() => document.addEventListener("click", close), 0);
+    // Capture phase: grid cells stopPropagation on click — a bubble-phase
+    // listener would never see the click-away and the menu would stay open.
+    setTimeout(() => {
+      document.addEventListener("click", close, true);
+      document.addEventListener("keydown", onKey, true);
+    }, 0);
   }
 
   /** Qt pivot "+" → `_on_attach_dimension_to_cube(axis)`: attach a dimension (existing or new) to the

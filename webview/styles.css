@@ -744,17 +744,29 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   color: var(--chip-accent);
   pointer-events: none;
 }
-.dim-chip-ghost .chip-grip, .dim-chip-ghost .chip-seq, .dim-chip-ghost .chip-arrow { color: var(--chip-accent); border-top-color: var(--chip-accent); }
+.dim-chip-ghost .chip-grip, .dim-chip-ghost .chip-seq, .dim-chip-ghost .chip-arrow { color: var(--chip-accent); }
+.dim-chip-ghost .chip-arrow::before { border-top-color: var(--chip-accent); }
 .dim-chip .chip-grip { color: var(--chip-grip); font-size: 12px; }
 .dim-chip .chip-seq { color: var(--chip-grip); }
 .dim-chip-page { padding-right: 22px; }
+/* The dropdown triangle is a click target (opens the item picker), not a drag
+   handle — a real 24px hit zone at the chip's right edge so its cursor can
+   advertise "click" (pointer) instead of the chip's grab. The triangle itself
+   is drawn by ::before so the element keeps a proper box. */
 .dim-chip-page .chip-arrow {
   position: absolute;
-  right: 9px;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: 24px;
+  cursor: pointer;
+}
+.dim-chip-page .chip-arrow::before {
+  content: "";
+  position: absolute;
+  left: 50%;
   top: 50%;
-  transform: translateY(-50%);
-  width: 0;
-  height: 0;
+  transform: translate(-50%, -50%);
   border-left: 4px solid transparent;
   border-right: 4px solid transparent;
   border-top: 5px solid var(--chip-fg);
@@ -801,6 +813,7 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   position: fixed;
   background: var(--popup-bg);
   border: 1px solid var(--border-strong);
+  border-radius: 6px;
   box-shadow: 2px 2px 8px rgba(0,0,0,.18);
   z-index: 2000;
   max-height: 300px;
@@ -809,13 +822,17 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   min-width: 140px;
 }
 .chip-dropdown .cd-item {
+  display: flex;
   padding: 4px 12px;
   cursor: pointer;
   white-space: nowrap;
 }
 .chip-dropdown .cd-item:hover { background: var(--selection); }
-.chip-dropdown .cd-item.checked { font-weight: 700; }
-.chip-dropdown .cd-item.checked::before { content: "\2713  "; color: var(--accent); }
+/* Checkmark lives in a fixed gutter — every label keeps the same left edge,
+   checked or not (menu convention). */
+.chip-dropdown .cd-item::before { content: ""; width: 14px; flex: none; }
+/* Checkmark alone marks the selection — no weight change (menu convention). */
+.chip-dropdown .cd-item.checked::before { content: "\2713"; color: var(--accent); }
 
 /* ---- Cell editor ---- */
 .cell-editor {

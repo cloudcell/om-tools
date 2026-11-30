@@ -224,8 +224,8 @@ export class DockController {
     menu.style.left = e.clientX + "px";
     menu.style.top = e.clientY + "px";
     const close = (ev: MouseEvent) => {
-      if (!menu.contains(ev.target as Node)) { menu.remove(); document.removeEventListener("click", close); }
+      if (!menu.contains(ev.target as Node)) { menu.remove(); document.removeEventListener("click", close, true); }
     };
-    setTimeout(() => document.addEventListener("click", close), 0);
+    setTimeout(() => document.addEventListener("click", close, true), 0);
   }
 }
