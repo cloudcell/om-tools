@@ -1,6 +1,22 @@
 name: HSV2RGB
-description: "Hex color string from hue (degrees), saturation and value (percent)."
-syntax: "HSV2RGB(h, s, v)"
+summary: Hex color string from hue (degrees), saturation and value (percent).
+syntax: HSV2RGB(h, s, v)
+arguments:
+  - name: h
+    type: number
+    required: true
+    description: Hue 0–360.
+  - name: s
+    type: number
+    required: true
+    description: Saturation 0–1.
+  - name: v
+    type: number
+    required: true
+    description: Value 0–1.
+returns:
+  type: text
+  description: RGB color string.
 classification:
   om:
     operation: compute

@@ -1,12 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "OM function-catalog entry",
+  "title": "OM function-catalog entry (record v2)",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "name",
-    "description",
+    "summary",
     "syntax",
+    "arguments",
+    "returns",
     "classification"
   ],
   "properties": {
@@ -29,13 +31,97 @@
       },
       "uniqueItems": true
     },
-    "description": {
+    "summary": {
       "type": "string",
       "minLength": 10
+    },
+    "details": {
+      "type": "string",
+      "minLength": 20
     },
     "syntax": {
       "type": "string",
       "minLength": 3
+    },
+    "arguments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "type",
+          "description"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "variadic": {
+            "type": "boolean"
+          },
+          "description": {
+            "type": "string",
+            "minLength": 5
+          }
+        }
+      }
+    },
+    "returns": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "description"
+      ],
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 5
+        }
+      }
+    },
+    "formula": {
+      "type": "string",
+      "minLength": 1
+    },
+    "examples": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "expression"
+        ],
+        "properties": {
+          "expression": {
+            "type": "string",
+            "minLength": 3
+          },
+          "result": {},
+          "result_error": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "see_also": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Z][A-Z0-9_]*$"
+      },
+      "uniqueItems": true
     },
     "classification": {
       "type": "object",

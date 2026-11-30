@@ -1,11 +1,19 @@
 name: DAY
-description: "Day of the month (1–31) of a date."
-syntax: "DAY(date)"
+summary: Day of the month (1–31) of a date.
+syntax: DAY(date)
+arguments:
+  - name: date
+    type: date
+    required: true
+    description: Date to extract from.
+returns:
+  type: number
+  description: Day of month (1–31).
 classification:
   om:
     operation: compute
     subject: temporal
     determinism: deterministic
 familiar:
-  excel: "Date & Time"
-  quantrix: "Date & Time"
+  excel: Date & Time
+  quantrix: Date & Time

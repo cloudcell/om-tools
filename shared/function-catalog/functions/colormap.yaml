@@ -1,6 +1,18 @@
 name: COLORMAP
-description: "Hex color string from a named palette (viridis, plasma, coolwarm, rdylgn, blues, greens, grayscale) at position clamped to [0, 1]."
-syntax: "COLORMAP(palette, position)"
+summary: Hex color string from a named palette (viridis, plasma, coolwarm, rdylgn, blues, greens, grayscale) at position clamped to [0, 1].
+syntax: COLORMAP(palette, position)
+arguments:
+  - name: palette
+    type: text
+    required: true
+    description: Named palette to sample.
+  - name: position
+    type: number
+    required: true
+    description: Position within the palette (0–1 or index).
+returns:
+  type: text
+  description: Color string sampled from the palette.
 classification:
   om:
     operation: compute

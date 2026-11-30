@@ -1,10 +1,27 @@
 name: COUNTIFS
-description: "Count of cells satisfying all range/criterion pairs."
-syntax: "COUNTIFS(range1, criterion1, ...)"
+summary: Count of cells satisfying all range/criterion pairs.
+syntax: COUNTIFS(range1, criterion1, ...)
+arguments:
+  - name: range1
+    type: reference
+    required: true
+    description: First range to test.
+  - name: criterion1
+    type: any
+    required: true
+    description: Condition for range1.
+  - name: pairs
+    type: any
+    required: true
+    description: Additional (range, criterion) pairs.
+    variadic: true
+returns:
+  type: number
+  description: Count of cells matching all criteria.
 classification:
   om:
     operation: aggregate
     subject: numeric
     determinism: deterministic
 familiar:
-  excel: "Statistical"
+  excel: Statistical

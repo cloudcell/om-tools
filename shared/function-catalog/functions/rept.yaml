@@ -1,11 +1,23 @@
 name: REPT
-description: "The text repeated the given number of times."
-syntax: "REPT(text, times)"
+summary: The text repeated the given number of times.
+syntax: REPT(text, times)
+arguments:
+  - name: text
+    type: text
+    required: true
+    description: Text to repeat.
+  - name: times
+    type: number
+    required: true
+    description: Repetition count.
+returns:
+  type: text
+  description: Text repeated times times.
 classification:
   om:
     operation: compute
     subject: textual
     determinism: deterministic
 familiar:
-  excel: "Text"
-  quantrix: "Text"
+  excel: Text
+  quantrix: Text

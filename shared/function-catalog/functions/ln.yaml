@@ -1,10 +1,18 @@
 name: LN
-description: "Natural logarithm of a number."
-syntax: "LN(x)"
+summary: Natural logarithm of a number.
+syntax: LN(x)
+arguments:
+  - name: x
+    type: number
+    required: true
+    description: Positive value.
+returns:
+  type: number
+  description: Natural logarithm of x.
 classification:
   om:
     operation: compute
     subject: numeric
     determinism: deterministic
 familiar:
-  excel: "Math & Trig"
+  excel: Math & Trig

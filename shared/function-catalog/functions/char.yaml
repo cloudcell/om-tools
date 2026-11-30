@@ -1,11 +1,19 @@
 name: CHAR
-description: "Character for the given character-set code."
-syntax: "CHAR(code)"
+summary: Character for the given character-set code.
+syntax: CHAR(code)
+arguments:
+  - name: code
+    type: number
+    required: true
+    description: Character code (1–255).
+returns:
+  type: text
+  description: Single-character string for the code.
 classification:
   om:
     operation: compute
     subject: textual
     determinism: deterministic
 familiar:
-  excel: "Text"
-  quantrix: "Text"
+  excel: Text
+  quantrix: Text

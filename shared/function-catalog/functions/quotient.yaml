@@ -1,10 +1,22 @@
 name: QUOTIENT
-description: "Integer part of a division, without the remainder."
-syntax: "QUOTIENT(numerator, denominator)"
+summary: Integer part of a division, without the remainder.
+syntax: QUOTIENT(numerator, denominator)
+arguments:
+  - name: numerator
+    type: number
+    required: true
+    description: Dividend.
+  - name: denominator
+    type: number
+    required: true
+    description: Divisor.
+returns:
+  type: number
+  description: Integer quotient (truncated).
 classification:
   om:
     operation: compute
     subject: numeric
     determinism: deterministic
 familiar:
-  excel: "Math & Trig"
+  excel: Math & Trig

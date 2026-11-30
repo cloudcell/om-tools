@@ -1,11 +1,23 @@
 name: COUNTIF
-description: "Count of cells in range that satisfy the criterion."
-syntax: "COUNTIF(range, criterion)"
+summary: Count of cells in range that satisfy the criterion.
+syntax: COUNTIF(range, criterion)
+arguments:
+  - name: range
+    type: reference
+    required: true
+    description: Cells to test.
+  - name: criterion
+    type: any
+    required: true
+    description: Condition each cell must satisfy.
+returns:
+  type: number
+  description: Count of cells matching the criterion.
 classification:
   om:
     operation: aggregate
     subject: numeric
     determinism: deterministic
 familiar:
-  excel: "Statistical"
-  quantrix: "Statistical"
+  excel: Statistical
+  quantrix: Statistical

@@ -1,6 +1,14 @@
 name: SEED
-description: "Sets the PRNG seed that RAND/RANDBETWEEN draw from — makes random sequences reproducible. Returns the argument."
-syntax: "SEED(n)"
+summary: Sets the PRNG seed that RAND/RANDBETWEEN draw from — makes random sequences reproducible. Returns the argument.
+syntax: SEED(n)
+arguments:
+  - name: n
+    type: number
+    required: true
+    description: Seed value for the RAND/RANDBETWEEN stream.
+returns:
+  type: number
+  description: The seed value n.
 classification:
   om:
     operation: control

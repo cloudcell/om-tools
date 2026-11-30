@@ -1,11 +1,23 @@
 name: LOG
-description: "Logarithm of a number in the given base (default 10)."
-syntax: "LOG(x, [base])"
+summary: Logarithm of a number in the given base (default 10).
+syntax: LOG(x, [base])
+arguments:
+  - name: x
+    type: number
+    required: true
+    description: Positive value.
+  - name: base
+    type: number
+    required: false
+    description: Logarithm base; default 10.
+returns:
+  type: number
+  description: Logarithm of x in the given base.
 classification:
   om:
     operation: compute
     subject: numeric
     determinism: deterministic
 familiar:
-  excel: "Math & Trig"
-  quantrix: "Math"
+  excel: Math & Trig
+  quantrix: Math

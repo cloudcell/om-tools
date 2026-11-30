@@ -1,12 +1,37 @@
 name: AVERAGE
-aliases: ["AVG"]
-description: "Arithmetic mean of the given values."
-syntax: "AVERAGE(values)"
+aliases:
+  - AVG
+summary: Arithmetic mean of the given values.
+details: |
+  x̄ = (Σ_i x_i) / n
+
+  Order-invariant: any permutation of the inputs gives the same mean —
+  the defining property of `aggregate`. Text and empty values are
+  ignored; see COUNT for what is included in n.
+syntax: AVERAGE(values…)
+arguments:
+  - name: values
+    type: numeric_series
+    required: true
+    description: The values to average — numbers, or ranges of numbers.
+    variadic: true
+returns:
+  type: number
+  description: Arithmetic mean of the numeric values.
+formula: '\bar{x} = \frac{1}{n}\sum_{i=1}^{n} x_i'
+examples:
+  - expression: AVERAGE(1, 2, 3, 4)
+    result: 2.5
+  - expression: AVERAGE(Year.Sales)
+see_also:
+  - SUM
+  - COUNT
+  - COUNTA
 classification:
   om:
     operation: aggregate
     subject: numeric
     determinism: deterministic
 familiar:
-  excel: "Statistical"
-  quantrix: "Statistical"
+  excel: Statistical
+  quantrix: Statistical

@@ -1,6 +1,14 @@
 name: REF
-description: "Resolves a reference to the value it points at."
-syntax: "REF(reference)"
+summary: Resolves a reference to the value it points at.
+syntax: REF(reference)
+arguments:
+  - name: reference
+    type: reference
+    required: true
+    description: Cell or range to read.
+returns:
+  type: any
+  description: Value at the reference.
 classification:
   om:
     operation: select

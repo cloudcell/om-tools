@@ -1,11 +1,44 @@
 name: NPV
-description: "Net present value of a series of cash flows at a discount rate."
-syntax: "NPV(rate, values)"
+summary: Net present value of a series of cash flows at a discount rate.
+details: |
+  Discounts each cash flow to its present value and sums:
+
+  NPV(r, cf) = Σ_i cf_i / (1 + r)^i    for i = 1…n
+
+  The first cash flow is discounted by one period, so a time-0 outlay
+  (initial investment) is conventionally added outside the function:
+  `-C0 + NPV(r, cf_1…cf_n)`.
+
+  Order is semantic — cash flows are discounted by position — which is
+  why NPV classifies `compute`, not `aggregate` (the fold is not
+  permutation-invariant).
+syntax: NPV(rate, cashflows…)
+arguments:
+  - name: rate
+    type: number
+    required: true
+    description: Discount rate per period (0.1 = 10%).
+  - name: cashflows
+    type: numeric_series
+    required: true
+    description: Future periodic cash flows in order; each position i is discounted by (1+r)^i.
+    variadic: true
+returns:
+  type: number
+  description: Present value of the cash flows.
+formula: '\sum_{t=1}^{n}\frac{CF_t}{(1+r)^t}'
+examples:
+  - expression: NPV(0.1, 100, 100)
+    result: 173.553719
+  - expression: NPV(0.08, Year1:Year5.NetCashFlow) - InitialInvestment
+see_also:
+  - IRR
+  - XIRR
 classification:
   om:
     operation: compute
     subject: financial
     determinism: deterministic
 familiar:
-  excel: "Financial"
-  quantrix: "Financial"
+  excel: Financial
+  quantrix: Financial

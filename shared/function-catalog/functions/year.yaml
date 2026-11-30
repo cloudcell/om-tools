@@ -1,11 +1,19 @@
 name: YEAR
-description: "Year of a date."
-syntax: "YEAR(date)"
+summary: Year of a date.
+syntax: YEAR(date)
+arguments:
+  - name: date
+    type: date
+    required: true
+    description: Date to extract from.
+returns:
+  type: number
+  description: Full year.
 classification:
   om:
     operation: compute
     subject: temporal
     determinism: deterministic
 familiar:
-  excel: "Date & Time"
-  quantrix: "Date & Time"
+  excel: Date & Time
+  quantrix: Date & Time

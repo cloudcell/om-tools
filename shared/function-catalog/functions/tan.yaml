@@ -1,11 +1,19 @@
 name: TAN
-description: "Tangent of an angle given in radians."
-syntax: "TAN(x)"
+summary: Tangent of an angle given in radians.
+syntax: TAN(x)
+arguments:
+  - name: x
+    type: number
+    required: true
+    description: Angle in radians.
+returns:
+  type: number
+  description: Tangent of x.
 classification:
   om:
     operation: compute
     subject: numeric
     determinism: deterministic
 familiar:
-  excel: "Math & Trig"
-  quantrix: "Trigonometric"
+  excel: Math & Trig
+  quantrix: Trigonometric

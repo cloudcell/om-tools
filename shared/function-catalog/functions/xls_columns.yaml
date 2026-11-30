@@ -1,11 +1,20 @@
 name: XLS_COLUMNS
-also_known_as: ["COLUMNS (Excel)"]
-description: "Item count along the second axis — Excel-compatible semantics."
-syntax: "XLS_COLUMNS(range)"
+also_known_as:
+  - COLUMNS (Excel)
+summary: Item count along the second axis — Excel-compatible semantics.
+syntax: XLS_COLUMNS(range)
+arguments:
+  - name: range
+    type: reference
+    required: true
+    description: Range to measure.
+returns:
+  type: number
+  description: Column count of the range.
 classification:
   om:
     operation: describe
     subject: structural
     determinism: deterministic
 familiar:
-  excel: "Lookup & Reference"
+  excel: Lookup & Reference

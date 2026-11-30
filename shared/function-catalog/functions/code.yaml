@@ -1,11 +1,19 @@
 name: CODE
-description: "Numeric code of the first character of the text."
-syntax: "CODE(text)"
+summary: Numeric code of the first character of the text.
+syntax: CODE(text)
+arguments:
+  - name: text
+    type: text
+    required: true
+    description: String whose first character's code is returned.
+returns:
+  type: number
+  description: Character code of the first character.
 classification:
   om:
     operation: compute
     subject: textual
     determinism: deterministic
 familiar:
-  excel: "Text"
-  quantrix: "Text"
+  excel: Text
+  quantrix: Text

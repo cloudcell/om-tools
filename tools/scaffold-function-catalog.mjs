@@ -148,6 +148,17 @@ const CLASSIFICATIONS = `domains:
     question: Does the result depend on evaluation state beyond its inputs?
     tags: [deterministic, volatile, stateful]
 
+arg_types:
+  - number
+  - text
+  - boolean
+  - date
+  - numeric_series
+  - text_series
+  - series
+  - reference
+  - any
+
 vocabularies:
   excel:
     - Compatibility
@@ -201,16 +212,52 @@ definitions:
 
 const SCHEMA = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
-  title: "OM function-catalog entry",
+  title: "OM function-catalog entry (record v2)",
   type: "object",
   additionalProperties: false,
-  required: ["name", "description", "syntax", "classification"],
+  required: ["name", "summary", "syntax", "arguments", "returns", "classification"],
   properties: {
     name: { type: "string", pattern: "^[A-Z][A-Z0-9_]*$" },
     aliases: { type: "array", items: { type: "string", pattern: "^[A-Z][A-Z0-9_]*$" }, uniqueItems: true },
     also_known_as: { type: "array", items: { type: "string" }, uniqueItems: true },
-    description: { type: "string", minLength: 10 },
+    summary: { type: "string", minLength: 10 },
+    details: { type: "string", minLength: 20 },
     syntax: { type: "string", minLength: 3 },
+    arguments: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["name", "type", "description"],
+        properties: {
+          name: { type: "string", minLength: 1 },
+          type: { type: "string" },
+          required: { type: "boolean" },
+          variadic: { type: "boolean" },
+          description: { type: "string", minLength: 5 },
+        },
+      },
+    },
+    returns: {
+      type: "object",
+      additionalProperties: false,
+      required: ["type", "description"],
+      properties: { type: { type: "string" }, description: { type: "string", minLength: 5 } },
+    },
+    formula: { type: "string", minLength: 1 },
+    examples: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["expression"],
+        properties: {
+          expression: { type: "string", minLength: 3 },
+          result: {},
+          result_error: { type: "string" },
+        },
+      },
+    },
     classification: {
       type: "object",
       additionalProperties: false,
@@ -253,8 +300,10 @@ function emitYaml(e) {
   const L = [`name: ${q(e.n)}`]; // quoted — bare TRUE/FALSE would parse as booleans
   if (e.al?.length) L.push(`aliases: [${e.al.map(q).join(", ")}]`);
   if (e.aka?.length) L.push(`also_known_as: [${e.aka.map(q).join(", ")}]`);
-  L.push(`description: ${q(e.d)}`);
+  L.push(`summary: ${q(e.d)}`);
   L.push(`syntax: ${q(e.syn)}`);
+  L.push(`arguments: []`);
+  L.push(`returns: { type: any, description: "TODO" }`); // gate-tripping stub
   L.push(`classification:`, `  om:`, `    operation: ${e.o}`, `    subject: ${e.s}`, `    determinism: ${e.det}`);
   const fam = [["excel", e.x], ["quantrix", e.q]].filter(([, v]) => v);
   if (fam.length) { L.push("familiar:"); for (const [k, v] of fam) L.push(`  ${k}: ${q(v)}`); }

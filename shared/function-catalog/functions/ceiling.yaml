@@ -1,11 +1,23 @@
 name: CEILING
-description: "Rounds a number up to the nearest multiple of significance."
-syntax: "CEILING(x, significance)"
+summary: Rounds a number up to the nearest multiple of significance.
+syntax: CEILING(x, significance)
+arguments:
+  - name: x
+    type: number
+    required: true
+    description: Value to round up.
+  - name: significance
+    type: number
+    required: true
+    description: Multiple to round toward.
+returns:
+  type: number
+  description: Smallest multiple of significance ≥ x.
 classification:
   om:
     operation: compute
     subject: numeric
     determinism: deterministic
 familiar:
-  excel: "Math & Trig"
-  quantrix: "Math"
+  excel: Math & Trig
+  quantrix: Math

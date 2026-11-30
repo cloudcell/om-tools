@@ -1,11 +1,24 @@
 name: CHOOSE
-description: "The value at the 1-based index within the argument list."
-syntax: "CHOOSE(index, value1, value2, ...)"
+summary: The value at the 1-based index within the argument list.
+syntax: CHOOSE(index, value1, value2, ...)
+arguments:
+  - name: index
+    type: number
+    required: true
+    description: 1-based position of the value to return.
+  - name: values
+    type: any
+    required: true
+    description: Candidate values; the index selects one.
+    variadic: true
+returns:
+  type: any
+  description: The value at the given index, unchanged.
 classification:
   om:
     operation: select
     subject: value
     determinism: deterministic
 familiar:
-  excel: "Lookup & Reference"
-  quantrix: "Lookup & Reference"
+  excel: Lookup & Reference
+  quantrix: Lookup & Reference

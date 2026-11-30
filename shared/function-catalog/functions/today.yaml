@@ -1,11 +1,15 @@
 name: TODAY
-description: "Current date."
-syntax: "TODAY()"
+summary: Current date.
+syntax: TODAY()
+arguments: []
+returns:
+  type: date
+  description: Current date as a serial.
 classification:
   om:
     operation: compute
     subject: temporal
     determinism: volatile
 familiar:
-  excel: "Date & Time"
-  quantrix: "Date & Time"
+  excel: Date & Time
+  quantrix: Date & Time

@@ -1,11 +1,38 @@
 name: IRR
-description: "Internal rate of return of a series of cash flows."
-syntax: "IRR(values, [guess])"
+summary: Internal rate of return of a series of cash flows.
+details: |
+  The rate r that makes the cash flows' net present value zero:
+
+  Σ_i cf_i / (1 + r)^i = 0    for i = 0…n−1
+
+  Solved iteratively; `guess` seeds the search. Requires at least one
+  negative and one positive cash flow — a sign-changing series can have
+  zero or multiple roots, in which case the result is sensitive to the
+  guess.
+syntax: IRR(values, [guess])
+arguments:
+  - name: values
+    type: numeric_series
+    required: true
+    description: Cash flows in period order, must contain at least one negative and one positive value.
+  - name: guess
+    type: number
+    required: false
+    description: Starting point for the iterative solve (default 0.1).
+returns:
+  type: number
+  description: Internal rate of return per period.
+formula: '\sum_{t=0}^{n}\frac{CF_t}{(1+r)^t} = 0'
+examples:
+  - expression: IRR(Year0:Year5.NetCashFlow)
+see_also:
+  - NPV
+  - XIRR
 classification:
   om:
     operation: compute
     subject: financial
     determinism: deterministic
 familiar:
-  excel: "Financial"
-  quantrix: "Financial"
+  excel: Financial
+  quantrix: Financial

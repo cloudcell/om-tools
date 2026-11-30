@@ -1,11 +1,19 @@
 name: TRIM
-description: "Removes leading/trailing spaces and collapses interior runs to a single space."
-syntax: "TRIM(text)"
+summary: Removes leading/trailing spaces and collapses interior runs to a single space.
+syntax: TRIM(text)
+arguments:
+  - name: text
+    type: text
+    required: true
+    description: Text to clean.
+returns:
+  type: text
+  description: Text with outer and doubled spaces removed.
 classification:
   om:
     operation: compute
     subject: textual
     determinism: deterministic
 familiar:
-  excel: "Text"
-  quantrix: "Text"
+  excel: Text
+  quantrix: Text

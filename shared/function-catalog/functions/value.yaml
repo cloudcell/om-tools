@@ -1,11 +1,19 @@
 name: VALUE
-description: "Converts a text string that represents a number to a number."
-syntax: "VALUE(text)"
+summary: Converts a text string that represents a number to a number.
+syntax: VALUE(text)
+arguments:
+  - name: text
+    type: text
+    required: true
+    description: Numeric text to convert.
+returns:
+  type: number
+  description: Numeric value of the text.
 classification:
   om:
     operation: compute
     subject: textual
     determinism: deterministic
 familiar:
-  excel: "Text"
-  quantrix: "Text"
+  excel: Text
+  quantrix: Text

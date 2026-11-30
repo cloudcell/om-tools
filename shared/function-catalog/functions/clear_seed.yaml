@@ -1,6 +1,10 @@
 name: CLEAR_SEED
-description: "Clears the function PRNG seed, reverting RAND/RANDBETWEEN to a time-seeded stream."
-syntax: "CLEAR_SEED()"
+summary: Clears the function PRNG seed, reverting RAND/RANDBETWEEN to a time-seeded stream.
+syntax: CLEAR_SEED()
+arguments: []
+returns:
+  type: boolean
+  description: Confirmation that the function seed was cleared.
 classification:
   om:
     operation: control

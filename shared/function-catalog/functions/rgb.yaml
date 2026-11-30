@@ -1,6 +1,22 @@
 name: RGB
-description: "Hex color string (#rrggbb) from red, green, blue components (0–255)."
-syntax: "RGB(r, g, b)"
+summary: Hex color string (#rrggbb) from red, green, blue components (0–255).
+syntax: RGB(r, g, b)
+arguments:
+  - name: r
+    type: number
+    required: true
+    description: Red 0–255.
+  - name: g
+    type: number
+    required: true
+    description: Green 0–255.
+  - name: b
+    type: number
+    required: true
+    description: Blue 0–255.
+returns:
+  type: text
+  description: Color string for cell paint.
 classification:
   om:
     operation: compute

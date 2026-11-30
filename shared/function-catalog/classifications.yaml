@@ -10,6 +10,18 @@ domains:
     question: Does the result depend on evaluation state beyond its inputs?
     tags: [deterministic, volatile, stateful]
 
+
+arg_types:
+  - number
+  - text
+  - boolean
+  - date
+  - numeric_series
+  - text_series
+  - series
+  - reference
+  - any
+
 vocabularies:
   excel:
     - Compatibility

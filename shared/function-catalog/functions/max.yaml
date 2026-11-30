@@ -1,11 +1,20 @@
 name: MAX
-description: "Largest of the given values."
-syntax: "MAX(values)"
+summary: Largest of the given values.
+syntax: MAX(values…)
+arguments:
+  - name: values
+    type: numeric_series
+    required: true
+    description: Values to aggregate; may be a series or repeated arguments.
+    variadic: true
+returns:
+  type: number
+  description: Largest value.
 classification:
   om:
     operation: aggregate
     subject: numeric
     determinism: deterministic
 familiar:
-  excel: "Statistical"
-  quantrix: "Statistical"
+  excel: Statistical
+  quantrix: Statistical

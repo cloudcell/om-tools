@@ -1,10 +1,22 @@
 name: RANDBETWEEN
-description: "Random integer between bottom and top, inclusive."
-syntax: "RANDBETWEEN(bottom, top)"
+summary: Random integer between bottom and top, inclusive.
+syntax: RANDBETWEEN(bottom, top)
+arguments:
+  - name: bottom
+    type: number
+    required: true
+    description: Lower bound (inclusive).
+  - name: top
+    type: number
+    required: true
+    description: Upper bound (inclusive).
+returns:
+  type: number
+  description: Pseudo-random integer in [bottom, top].
 classification:
   om:
     operation: compute
     subject: numeric
     determinism: volatile
 familiar:
-  excel: "Math & Trig"
+  excel: Math & Trig

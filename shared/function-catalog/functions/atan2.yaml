@@ -1,11 +1,23 @@
 name: ATAN2
-description: "Arctangent of the point (x, y), in radians."
-syntax: "ATAN2(x, y)"
+summary: Arctangent of the point (x, y), in radians.
+syntax: ATAN2(x, y)
+arguments:
+  - name: x
+    type: number
+    required: true
+    description: X coordinate.
+  - name: y
+    type: number
+    required: true
+    description: Y coordinate.
+returns:
+  type: number
+  description: Angle in radians from the x-axis to (x, y).
 classification:
   om:
     operation: compute
     subject: numeric
     determinism: deterministic
 familiar:
-  excel: "Math & Trig"
-  quantrix: "Trigonometric"
+  excel: Math & Trig
+  quantrix: Trigonometric

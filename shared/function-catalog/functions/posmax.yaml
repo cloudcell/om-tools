@@ -1,6 +1,14 @@
 name: POSMAX
-description: "Number of items along the given dimension."
-syntax: "POSMAX(dimension)"
+summary: Number of items along the given dimension.
+syntax: POSMAX(dimension)
+arguments:
+  - name: dimension
+    type: reference
+    required: true
+    description: Dimension to query.
+returns:
+  type: number
+  description: Number of items in the dimension.
 classification:
   om:
     operation: describe

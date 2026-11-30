@@ -1,10 +1,34 @@
 name: OFFSET
-description: "The range shifted by rows/cols cells from the reference, optionally resized."
-syntax: "OFFSET(reference, rows, cols, [height, width])"
+summary: The range shifted by rows/cols cells from the reference, optionally resized.
+syntax: OFFSET(reference, rows, cols, [height, width])
+arguments:
+  - name: reference
+    type: reference
+    required: true
+    description: Anchor cell or range.
+  - name: rows
+    type: number
+    required: true
+    description: Rows to shift (may be negative).
+  - name: cols
+    type: number
+    required: true
+    description: Columns to shift.
+  - name: height
+    type: number
+    required: false
+    description: Result height.
+  - name: width
+    type: number
+    required: false
+    description: Result width.
+returns:
+  type: reference
+  description: Shifted reference.
 classification:
   om:
     operation: select
     subject: structural
     determinism: deterministic
 familiar:
-  excel: "Lookup & Reference"
+  excel: Lookup & Reference

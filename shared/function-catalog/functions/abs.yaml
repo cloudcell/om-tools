@@ -1,11 +1,19 @@
 name: ABS
-description: "Absolute value of a number."
-syntax: "ABS(x)"
+summary: Absolute value of a number.
+syntax: ABS(x)
+arguments:
+  - name: x
+    type: number
+    required: true
+    description: Value whose absolute value is returned.
+returns:
+  type: number
+  description: Non-negative magnitude of x.
 classification:
   om:
     operation: compute
     subject: numeric
     determinism: deterministic
 familiar:
-  excel: "Math & Trig"
-  quantrix: "Math"
+  excel: Math & Trig
+  quantrix: Math

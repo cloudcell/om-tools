@@ -1,6 +1,18 @@
 name: AXIS_SIZE
-description: "Item count along the given axis of the range's coordinate space."
-syntax: "AXIS_SIZE(range, axis)"
+summary: Item count along the given axis of the range's coordinate space.
+syntax: AXIS_SIZE(range, axis)
+arguments:
+  - name: range
+    type: reference
+    required: true
+    description: Range or cell reference to measure.
+  - name: axis
+    type: number
+    required: true
+    description: Axis index (0-based) into the reference's dimensions.
+returns:
+  type: number
+  description: Number of items along the given axis.
 classification:
   om:
     operation: describe

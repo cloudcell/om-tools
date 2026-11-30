@@ -1,11 +1,19 @@
 name: INT
-description: "Rounds a number down to the nearest integer."
-syntax: "INT(x)"
+summary: Rounds a number down to the nearest integer.
+syntax: INT(x)
+arguments:
+  - name: x
+    type: number
+    required: true
+    description: Value to truncate toward −∞.
+returns:
+  type: number
+  description: Integer part of x.
 classification:
   om:
     operation: compute
     subject: numeric
     determinism: deterministic
 familiar:
-  excel: "Math & Trig"
-  quantrix: "Math"
+  excel: Math & Trig
+  quantrix: Math

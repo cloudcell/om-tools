@@ -1,11 +1,20 @@
 name: OR
-description: "TRUE if any argument is TRUE, otherwise FALSE."
-syntax: "OR(bool1, bool2, ...)"
+summary: TRUE if any argument is TRUE, otherwise FALSE.
+syntax: OR(bool1, bool2, ...)
+arguments:
+  - name: bools
+    type: boolean
+    required: true
+    description: Conditions to test; any may be true.
+    variadic: true
+returns:
+  type: boolean
+  description: True when at least one argument is true.
 classification:
   om:
     operation: compute
     subject: logical
     determinism: deterministic
 familiar:
-  excel: "Logical"
-  quantrix: "Logical"
+  excel: Logical
+  quantrix: Logical

@@ -1,11 +1,19 @@
 name: ACOS
-description: "Arccosine of a number, in radians."
-syntax: "ACOS(x)"
+summary: Arccosine of a number, in radians.
+syntax: ACOS(x)
+arguments:
+  - name: x
+    type: number
+    required: true
+    description: Cosine value in [-1, 1].
+returns:
+  type: number
+  description: Angle in radians whose cosine is x.
 classification:
   om:
     operation: compute
     subject: numeric
     determinism: deterministic
 familiar:
-  excel: "Math & Trig"
-  quantrix: "Trigonometric"
+  excel: Math & Trig
+  quantrix: Trigonometric

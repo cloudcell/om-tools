@@ -1,11 +1,27 @@
 name: FIND
-description: "Position of the first occurrence of find_text within within_text (case-sensitive)."
-syntax: "FIND(find_text, within_text, [start])"
+summary: Position of the first occurrence of find_text within within_text (case-sensitive).
+syntax: FIND(find_text, within_text, [start])
+arguments:
+  - name: find_text
+    type: text
+    required: true
+    description: Substring to locate.
+  - name: within_text
+    type: text
+    required: true
+    description: Text to search.
+  - name: start
+    type: number
+    required: false
+    description: 1-based position to start from.
+returns:
+  type: number
+  description: 1-based position of find_text, or an error.
 classification:
   om:
     operation: compute
     subject: textual
     determinism: deterministic
 familiar:
-  excel: "Text"
-  quantrix: "Text"
+  excel: Text
+  quantrix: Text

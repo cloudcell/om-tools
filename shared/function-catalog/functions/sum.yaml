@@ -1,11 +1,20 @@
 name: SUM
-description: "Sum of the given values."
-syntax: "SUM(values)"
+summary: Sum of the given values.
+syntax: SUM(values…)
+arguments:
+  - name: values
+    type: numeric_series
+    required: true
+    description: Values to aggregate; may be a series or repeated arguments.
+    variadic: true
+returns:
+  type: number
+  description: Total of the values.
 classification:
   om:
     operation: aggregate
     subject: numeric
     determinism: deterministic
 familiar:
-  excel: "Math & Trig"
-  quantrix: "Math"
+  excel: Math & Trig
+  quantrix: Math

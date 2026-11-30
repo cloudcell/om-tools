@@ -1,11 +1,23 @@
 name: MOD
-description: "Remainder after division; result has the sign of the divisor."
-syntax: "MOD(x, divisor)"
+summary: Remainder after division; result has the sign of the divisor.
+syntax: MOD(x, divisor)
+arguments:
+  - name: x
+    type: number
+    required: true
+    description: Dividend.
+  - name: divisor
+    type: number
+    required: true
+    description: Divisor.
+returns:
+  type: number
+  description: Remainder of x ÷ divisor.
 classification:
   om:
     operation: compute
     subject: numeric
     determinism: deterministic
 familiar:
-  excel: "Math & Trig"
-  quantrix: "Math"
+  excel: Math & Trig
+  quantrix: Math
