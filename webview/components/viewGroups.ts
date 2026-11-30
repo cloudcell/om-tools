@@ -130,11 +130,22 @@ export class ViewArea {
    *  (runtime-only state — no notify, no persistence; splits are session state). */
   private divider(node: Extract<AreaNode, { kind: "split" }>, i: number): HTMLElement {
     const d = el("div", { class: `va-divider va-divider-${node.dir}` });
+    const horizontal = node.dir === "x";
+    /** The 2px hover band paints centred on the sash — at a fractional sash
+     *  position it smears across three device pixels (looks thinner/softer
+     *  than a crisp 2px). Offset the gradient so the band lands on integer
+     *  bounds and always renders the same. */
+    const snapBand = () => {
+      const r = d.getBoundingClientRect();
+      const c = (horizontal ? r.x : r.y) + (horizontal ? r.width : r.height) / 2;
+      const s = Math.round(c) - c;
+      d.style.backgroundPosition = horizontal ? `${s}px 0` : `0 ${s}px`;
+    };
+    d.addEventListener("pointerenter", snapBand);
     d.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
       const parent = d.parentElement!;
-      const horizontal = node.dir === "x";
       const total = (horizontal ? parent.clientWidth : parent.clientHeight) - (node.children.length - 1) * (horizontal ? d.offsetWidth : d.offsetHeight);
       const start = horizontal ? e.clientX : e.clientY;
       // Heal sizes a previously-broken gesture may have left non-finite (a NaN/±Infinity
@@ -156,11 +167,13 @@ export class ViewArea {
         node.sizes[i + 1] = w0 + w1 - a;
         kids[i].style.flexGrow = String(node.sizes[i]);
         kids[i + 1].style.flexGrow = String(node.sizes[i + 1]);
+        snapBand();
       };
       const done = () => {
         window.removeEventListener("pointermove", onMove, true);
         window.removeEventListener("pointerup", done, true);
         window.removeEventListener("pointercancel", done, true);
+        snapBand();   // pointer usually still hovers after release — keep the band snapped
         // Same stale-edge-paint workaround as markFocused: continuous flex
         // resizes can leave a neighbour's border fragment on the seam.
         this.repaint(kids[i]);
@@ -170,7 +183,7 @@ export class ViewArea {
       window.addEventListener("pointerup", done, true);
       window.addEventListener("pointercancel", done, true);
     });
-    d.addEventListener("pointerleave", () => this.repaint(d));
+    d.addEventListener("pointerleave", () => { d.style.backgroundPosition = ""; this.repaint(d); });
     return d;
   }
 
