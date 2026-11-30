@@ -128,33 +128,70 @@ export type DockPanelId = "browser" | "info" | "format" | "perf" | "timeline" | 
 /** Edge dock zones (Quantrix-style): panels tab-stack inside a zone, one visible at a time. */
 export type DockZoneId = "left" | "right" | "bottom";
 
-export interface DockZoneState {
-  /** Visible panels stacked in this zone; order is the tab order. */
-  panels: DockPanelId[];
-  /** The tab showing — one of `panels`, or null when the zone is empty. */
-  active: DockPanelId | null;
+/** A pane member unit — a tab of a pane. `p:<panel>` = a tool panel; `v:<gid>` =
+ *  a views unit (the view group's band + grid + rules as one tab — its own view
+ *  tabs stay nested inside). Panes mix unit kinds freely: [p:browser, v:g0] is
+ *  the "Model Browser + Views" combined pane. */
+export type PaneUnit = string;
+export const unitOfPanel = (p: DockPanelId): PaneUnit => `p:${p}`;
+export const unitOfViews = (gid: string): PaneUnit => `v:${gid}`;
+export const unitPanel = (u: PaneUnit): DockPanelId | null =>
+  u.startsWith("p:") ? (u.slice(2) as DockPanelId) : null;
+export const unitGid = (u: PaneUnit): string | null =>
+  u.startsWith("v:") ? u.slice(2) : null;
+
+/** A pane: a tab group of member units, one visible at a time. The pane is the
+ *  unit that moves between zones and view-area tree leaves; its id is
+ *  home-independent so a move never re-identifies it. */
+export interface ToolPaneState {
+  id: string;                          // "t_browser", "t3", …
+  /** Member units in tab order. Panels: DockPanelId minus "rules" (a views subpane). */
+  members: PaneUnit[];
+  /** The tab showing — one of `members`, or null when empty. */
+  active: PaneUnit | null;
 }
 
-/** Which panels sit in which edge zone, and where a hidden panel goes back to (T-dock). */
+/** An edge zone: an ordered stack of tool panes (a single pane until pane stacks land). */
+export interface DockZoneState {
+  /** Tool pane ids in stack order; resolves through `DockLayout.panes`. */
+  panes: string[];
+}
+
+/** Tool-pane registry + which edge zones hold which panes + re-dock memory (T-dock). */
 export interface DockLayout {
   left: DockZoneState;
   right: DockZoneState;
   bottom: DockZoneState;
+  /** All tool panes, wherever they live (zone stack or view-area `tools` leaf). */
+  panes: Record<string, ToolPaneState>;
   /** Last zone a hidden panel lived in — where it re-docks when shown again. */
   lastZone: Record<DockPanelId, DockZoneId>;
 }
 
-/** Default zone membership mirrors the default panel visibility: only Model Browser and the
- *  Rule Panel show on first run (info/format/perf/timeline stay in `lastZone` so they re-dock
+/** Default zone membership mirrors the default panel visibility: only Model Browser
+ *  shows on first run (info/format/perf/timeline stay in `lastZone` so they re-dock
  *  in their Quantrix home when enabled). */
 export const DEFAULT_DOCK: DockLayout = {
-  left: { panels: ["browser"], active: "browser" },
-  right: { panels: [], active: null },
+  left: { panes: ["t_browser"] },
+  right: { panes: [] },
   // The bottom zone starts empty: rules is a subpane of each view group (aggregate
   // panes), not a dock member. lastZone keeps a slot so persisted layouts stay valid.
-  bottom: { panels: [], active: null },
+  bottom: { panes: [] },
+  panes: {
+    t_browser: { id: "t_browser", members: ["p:browser"], active: "p:browser" },
+    // The solo views pane — leaf `t_v_g0` in the default workspace tree.
+    t_v_g0: { id: "t_v_g0", members: ["v:g0"], active: "v:g0" },
+  },
   lastZone: { browser: "left", info: "left", format: "left", perf: "right", timeline: "right", assistant: "right", rules: "bottom" },
 };
+
+/** The workspace split tree (UiLayout.area / viewArea): every leaf is a pane —
+ *  `tid` resolves through `DockLayout.panes` to the pane's member units. A solo
+ *  views pane is `{members: ["v:gN"]}` (band-only chrome); merged panes carry
+ *  mixed units. Inner nodes tile children; a y-split IS a stack. */
+export type WorkspaceAreaNode =
+  | { kind: "pane"; tid: string }
+  | { kind: "split"; dir: "x" | "y"; sizes: number[]; children: WorkspaceAreaNode[] };
 
 /** Panel sizes the webview remembers (T-045) plus the dock-zone layout (T-dock). Kept by the host
  *  in `globalState` (VS Code) or in `localStorage` (browser). Every field is optional: a missing or
@@ -167,6 +204,9 @@ export interface UiLayout {
   rulePanelHeight?: number;
   rulePanelCollapsed?: boolean;
   dock?: DockLayout;
+  /** Persisted workspace split tree — tool-pane leaves survive reloads; view
+   *  leaves prune to live gids (view membership is session state). */
+  area?: WorkspaceAreaNode;
 }
 
 /** Colour theme (T-039). Chosen by hand with the switch in the menu bar; dark when nothing is saved. */

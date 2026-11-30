@@ -1,9 +1,9 @@
 import { el, clear } from "../dom";
 import type { Store } from "../state";
-import type { DockPanelId, DockZoneId } from "../../shared/messages";
+import { unitGid, unitPanel, type DockPanelId, type DockZoneId, type PaneUnit } from "../../shared/messages";
 import type { DockDrag } from "./dockDrag";
 
-/** Panel ids → captions shown on zone tabs and in the Move-to context menu.
+/** Panel ids → captions shown on pane tabs and in the Move-to context menu.
  *  "Rule Panel", not "Rules": the docked panel keeps its own internal
  *  Rules / Calculation Flow / Circular References tabs, and a second bare
  *  "Rules" right next to them reads as a bug, not a hierarchy. */
@@ -12,20 +12,80 @@ export const DOCK_PANEL_TITLES: Record<DockPanelId, string> = {
   perf: "Performance", timeline: "Timeline", rules: "Rule Panel", assistant: "Assistant",
 };
 
+/** A views unit's tab caption — the pane-level identity the conditional "Views"
+ *  caption was: it exists only while combined with other units. */
+const VIEWS_TAB_TITLE = "Views";
+
 const ZONE_LABEL: Record<DockZoneId, string> = { left: "Left", right: "Right", bottom: "Bottom" };
 export const DOCK_ZONES: DockZoneId[] = ["left", "right", "bottom"];
 
-/** `handle` is the panel's own caption the user grabs to drag it: `.dock-header`
- *  for tool panels, the `.lower-tabs` section strip for the Rule Panel. It is a
+/** `handle` is the unit's own caption the user grabs to drag it: `.dock-header`
+ *  for tool panels, the views band's empty area for a solo views pane. It is a
  *  stable element inside `el` — attach drag/menu listeners once, not per reconcile. */
 export interface DockPanelRef { el: HTMLElement; handle: HTMLElement; title: string }
 
-/** One edge zone: panels stacked as tabs. A zone with a single member renders NO tab
- *  strip at all — the panel's own caption (`handle`) is the drag surface, so a lone
- *  panel costs zero extra rows of chrome. With 2+ members the strip appears: it is
- *  the only way to switch between them, and its tabs are the drag handles.
- *  Membership lives in `store.state.layout.dock`; reconcile() rebuilds the strip and
- *  re-slots the panel elements to match. No store.notify() — presentation only. */
+/** Render a pane's chrome into a container. Solo member → NO tab strip (the
+ *  member's own chrome is the drag surface — a panel's caption, or the views
+ *  band itself); 2+ members → the strip appears — Info+Assistant style, for any
+ *  unit kinds. Membership lives in `layout.dock.panes[tid].members`.
+ *  Shared by edge zones (DockZone) and view-area leaves (PaneView).
+ *  Pure DOM — nothing notifiable happens. */
+function reconcilePaneStrip(
+  ctl: DockController, tid: string | null,
+  tabsEl: HTMLElement, bodyEl: HTMLElement, wrapper: HTMLElement,
+) {
+  const pane = tid ? ctl.store.state.layout.dock.panes[tid] : undefined;
+  const members = pane?.members.filter((u) => {
+    const p = unitPanel(u);
+    if (p) return !!ctl.panels[p];
+    const g = unitGid(u);
+    return !!g && !!ctl.resolveGroupEl(g);
+  }) ?? [];
+  if (pane && (!pane.active || !members.includes(pane.active))) pane.active = members[0] ?? null;
+  const solo = members.length === 1;
+  wrapper.classList.toggle("solo", solo);
+  wrapper.classList.toggle("multi", members.length > 1);
+  tabsEl.hidden = solo || members.length === 0;
+  clear(tabsEl);
+  if (!solo) for (const u of members) {
+    const p = unitPanel(u);
+    const title = p ? ctl.panels[p]!.title : VIEWS_TAB_TITLE;
+    const active = u === pane?.active;
+    const tab = el("div", {
+      class: "lower-tab dock-tab" + (active ? " active" : ""),
+      role: "tab",
+      tabindex: "0",
+      "aria-selected": String(active),
+      title: `${title} — drag to move, right-click for options`,
+    }, [title]);
+    tab.addEventListener("click", () => ctl.activate(tid ?? "", u));
+    tab.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); ctl.activate(tid ?? "", u); }
+    });
+    tab.addEventListener("contextmenu", (e) => { e.preventDefault(); ctl.panelMenu(e, ctl.zoneOfTid(tid), u); });
+    ctl.drag?.attachHandle(tab, u);
+    tabsEl.appendChild(tab);
+  }
+  const memberEls = new Set<HTMLElement>();
+  for (const u of members) {
+    const p = unitPanel(u);
+    const elForUnit = p ? ctl.panels[p]!.el : ctl.resolveGroupEl(unitGid(u)!);
+    if (!elForUnit) continue;
+    elForUnit.hidden = u !== pane?.active;
+    bodyEl.appendChild(elForUnit);   // re-appends: moves a re-homed unit into this pane
+    memberEls.add(elForUnit);
+  }
+  // Detach elements dropped from membership — leaving them inside the (hidden)
+  // pane keeps them connected, which fooled host-side visibility checks.
+  for (const child of Array.from(bodyEl.children)) {
+    if (!memberEls.has(child as HTMLElement)) child.remove();
+  }
+  wrapper.classList.toggle("empty", members.length === 0);
+}
+
+/** One edge zone: a slot holding (for now) a single pane — the tid is
+ *  `layout.dock[id].panes[0]`. Chrome comes from the shared pane-strip render;
+ *  the zone's own chrome is just "hidden when it holds nothing". */
 export class DockZone {
   readonly el: HTMLElement;
   readonly tabsEl: HTMLElement;
@@ -38,62 +98,49 @@ export class DockZone {
     this.el.append(this.tabsEl, this.bodyEl);
   }
 
-  /** Tab strip (multi-member zones only) + member elements from `layout.dock[this.id]`. */
+  private tid(): string | null {
+    return this.ctl.store.state.layout.dock[this.id].panes[0] ?? null;
+  }
+
   reconcile() {
-    const z = this.ctl.store.state.layout.dock[this.id];
-    if (!z.active || !z.panels.includes(z.active)) z.active = z.panels[0] ?? null;
-    const solo = z.panels.length === 1;
-    this.el.classList.toggle("solo", solo);
-    this.el.classList.toggle("multi", z.panels.length > 1);
-    this.tabsEl.hidden = solo || z.panels.length === 0;
-    clear(this.tabsEl);
-    if (!solo) for (const p of z.panels) {
-      const ref = this.ctl.panels[p];
-      if (!ref) continue;   // stale member (e.g. a persisted "rules") — drop its tab
-      const active = p === z.active;
-      const tab = el("div", {
-        class: "lower-tab dock-tab" + (active ? " active" : ""),
-        role: "tab",
-        tabindex: "0",
-        "aria-selected": String(active),
-        title: `${ref.title} — drag to another zone, right-click for options`,
-      }, [ref.title]);
-      tab.addEventListener("click", () => this.ctl.activate(this.id, p));
-      tab.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); this.ctl.activate(this.id, p); }
-      });
-      tab.addEventListener("contextmenu", (e) => { e.preventDefault(); this.ctl.panelMenu(e, this.id, p); });
-      this.ctl.drag?.attachHandle(tab, p, this.id);
-      this.tabsEl.appendChild(tab);
-    }
-    const memberEls = new Set<HTMLElement>();
-    for (const p of z.panels) {
-      const ref = this.ctl.panels[p];
-      if (!ref) continue;   // stale member (e.g. a persisted "rules") — not rendered
-      const pe = ref.el;
-      pe.hidden = p !== z.active;
-      this.bodyEl.appendChild(pe);   // re-appends: moves a re-docked panel into this zone
-      memberEls.add(pe);
-    }
-    // Detach panels dropped from membership — leaving them inside the (hidden)
-    // zone keeps them connected, which fooled host-side visibility checks.
-    for (const child of Array.from(this.bodyEl.children)) {
-      if (!memberEls.has(child as HTMLElement)) child.remove();
-    }
-    const empty = z.panels.length === 0;
-    this.el.hidden = empty;
-    this.el.classList.toggle("empty", empty);
+    reconcilePaneStrip(this.ctl, this.tid(), this.tabsEl, this.bodyEl, this.el);
+    this.el.hidden = this.tid() === null;
   }
 }
 
-/** Owns the three edge zones and the panel-element registry for one .body build. The shell
- *  creates it with freshly rendered panel components; visibility changes and drops funnel
- *  through reconcile(), which is a pure DOM operation — nothing notifiable happens. */
+/** A pane living as a leaf of the workspace split tree — identical chrome to an
+ *  edge zone (solo → the member's own chrome; multi → a unit tab strip) inside
+ *  a `.va-group.pane` card so the compass overlay and pane styling apply. */
+export class PaneView {
+  readonly el: HTMLElement;
+  readonly tabsEl: HTMLElement;
+  private bodyEl: HTMLElement;
+
+  constructor(readonly tid: string, private ctl: DockController) {
+    this.el = el("div", { class: "va-group pane", "data-kind": "pane", "data-tid": tid });
+    this.tabsEl = el("div", { class: "lower-tabs dock-tabs" });
+    this.bodyEl = el("div", { class: "dock-body" });
+    this.el.append(this.tabsEl, this.bodyEl);
+  }
+
+  reconcile() {
+    reconcilePaneStrip(this.ctl, this.tid, this.tabsEl, this.bodyEl, this.el);
+  }
+}
+
+/** Owns the three edge zones, the pane leaf views (one per leaf in the
+ *  workspace tree), and the unit-element registries for one .body build.
+ *  Visibility changes and drops funnel through reconcile() — a pure DOM op. */
 export class DockController {
   readonly zones: Record<DockZoneId, DockZone>;
+  /** tid → leaf view, populated by ViewArea as it builds `pane` leaves. */
+  readonly leafViews = new Map<string, PaneView>();
+  /** Resolve a views member's content element (the view group's band + grid +
+   *  rules) — supplied by the shell once ViewArea exists. */
+  resolveGroupEl: (gid: string) => HTMLElement | null = () => null;
   drag: DockDrag | null = null;
   /** Shell hook — e.g. expanding the collapsed bottom zone when its tab is clicked. */
-  onActivate: ((zone: DockZoneId, panel: DockPanelId) => void) | null = null;
+  onActivate: ((home: DockZoneId | string, panel: DockPanelId) => void) | null = null;
 
   constructor(readonly store: Store, readonly panels: Partial<Record<DockPanelId, DockPanelRef>>) {
     this.zones = {
@@ -103,48 +150,67 @@ export class DockController {
     };
   }
 
-  reconcile() { for (const z of DOCK_ZONES) this.zones[z].reconcile(); window.dispatchEvent(new Event("om-assistant-sync")); }
+  /** The edge zone a tid sits in (null = a view-area leaf or unplaced). */
+  zoneOfTid(tid: string | null): DockZoneId | null {
+    if (!tid) return null;
+    for (const z of DOCK_ZONES) if (this.store.state.layout.dock[z].panes.includes(tid)) return z;
+    return null;
+  }
+
+  reconcile() {
+    for (const z of DOCK_ZONES) this.zones[z].reconcile();
+    for (const v of this.leafViews.values()) v.reconcile();
+    window.dispatchEvent(new Event("om-assistant-sync"));
+  }
 
   /** Wire each panel's own caption (`.dock-header` / rules `.lower-tabs`) as a drag
    *  handle + context-menu source. Call once after `drag` is set — the elements are
-   *  stable for the life of the body build, unlike zone tabs which reconcile() rebuilds. */
+   *  stable for the life of the body build, unlike pane tabs which reconcile() rebuilds. */
   attachHandles() {
     for (const p of Object.keys(this.panels) as DockPanelId[]) {
       const ref = this.panels[p];
       if (!ref?.handle) continue;
+      const unit = `p:${p}`;
       ref.handle.classList.add("dock-handle");
-      ref.handle.title = `${ref.title} — drag to another zone, right-click for options`;
-      this.drag?.attachHandle(ref.handle, p);
+      ref.handle.title = `${ref.title} — drag to move, right-click for options`;
+      this.drag?.attachHandle(ref.handle, unit);
       ref.handle.addEventListener("contextmenu", (e) => {
         e.preventDefault();
-        const z = this.store.dockPanelZone(p);
-        if (z) this.panelMenu(e, z, p);
+        const loc = this.store.unitLocation(unit);
+        if (loc) this.panelMenu(e, loc.kind === "zone" ? loc.zone : null, unit);
       });
     }
   }
 
-  /** Show a member's tab (and run the shell's activate hook — collapsed-zone expansion). */
-  activate(zone: DockZoneId, panel: DockPanelId) {
-    this.store.activateDockTab(zone, panel);
-    this.onActivate?.(zone, panel);
+  /** Show a member's tab (and run the shell's activate hook — collapsed-zone
+   *  expansion). `home` is a zone id or a leaf's tid. */
+  activate(home: DockZoneId | string, unit: PaneUnit) {
+    const tid = (DOCK_ZONES as string[]).includes(home)
+      ? this.store.state.layout.dock[home as DockZoneId].panes[0]
+      : home;
+    if (tid) this.store.activateToolTab(tid, unit);
+    this.onActivate?.(home, unitPanel(unit) ?? "browser");
     this.reconcile();
   }
 
-  /** Drop / menu target: append the panel as the active tab of `zone` (same-zone = activate). */
-  move(panel: DockPanelId, zone: DockZoneId) {
-    if (this.store.dockPanelZone(panel) === zone) { this.activate(zone, panel); return; }
-    this.store.moveDockPanel(panel, zone);
-    this.onActivate?.(zone, panel);
+  /** Drop / menu target: append the unit as the active tab of `zone`'s pane
+   *  (same-zone = activate). */
+  move(unit: PaneUnit, zone: DockZoneId) {
+    const loc = this.store.unitLocation(unit);
+    if (loc?.kind === "zone" && loc.zone === zone) { this.activate(zone, unit); return; }
+    this.store.moveUnitToZone(unit, zone);
+    this.onActivate?.(zone, unitPanel(unit) ?? "browser");
     this.reconcile();
   }
 
-  /** The keyboard / non-pointer path for the same move: a "Move to … Zone" menu on each tab. */
-  panelMenu(e: MouseEvent, from: DockZoneId, panel: DockPanelId) {
+  /** The keyboard / non-pointer path for the same move: a "Move to … Zone" menu
+   *  on each tab and caption. `fromZone` null = the pane lives in the tree. */
+  panelMenu(e: MouseEvent, fromZone: DockZoneId | null, unit: PaneUnit) {
     document.querySelector(".ctx-menu")?.remove();
     const menu = el("div", { class: "ctx-menu" });
     for (const z of DOCK_ZONES) {
-      const item = el("div", { class: "ctx-item" + (z === from ? " disabled" : "") }, [`Move to ${ZONE_LABEL[z]} Zone`]);
-      if (z !== from) item.addEventListener("click", () => { menu.remove(); this.move(panel, z); });
+      const item = el("div", { class: "ctx-item" + (z === fromZone ? " disabled" : "") }, [`Move to ${ZONE_LABEL[z]} Zone`]);
+      if (z !== fromZone) item.addEventListener("click", () => { menu.remove(); this.move(unit, z); });
       menu.appendChild(item);
     }
     document.body.appendChild(menu);

@@ -4,24 +4,33 @@ import { MultilevelGrid } from "./multilevelGrid";
 import { RulePanel } from "./rulePanel";
 import { Splitter } from "./splitter";
 import { ViewTabDrag } from "./viewTabDrag";
+import { PaneView, type DockController } from "./dockZone";
+import { unitGid, unitOfViews } from "../../shared/messages";
 
-/** The views area: a split tree of aggregate panes. Each pane is ONE unit — a view
- *  tab strip, the grid for its active tab, and its own rules subpane (collapsible
- *  via the pane separator, completely hidable via the ✕ on its strip or the "Rules"
- *  toggle in the tab bar). Dragging a view tab onto a pane edge splits that pane
- *  (viewTabDrag → store.moveTab rewrites state.viewArea).
+/** The workspace area: a split tree of panes. EVERY leaf is a pane — a tab
+ *  group of member units (`p:<panel>` / `v:<gid>`) resolved through
+ *  `layout.dock.panes[tid]` — rendered identically to an edge zone: solo
+ *  member → its own chrome (a panel caption, or the views band itself);
+ *  multi → a unit tab strip. A "view pane" is just a pane holding a views
+ *  unit; dragging a view tab onto a pane edge splits it (viewTabDrag →
+ *  store.moveTab rewrites state.viewArea).
  *
- *  The tree is rebuilt ONLY when the group structure changes (signature compare) —
- *  grids and rule panels keep living DOM/subscriptions across ordinary notifies. */
+ *  The tree is rebuilt ONLY when the leaf structure changes (signature
+ *  compare) — grids and rule panels keep living DOM/subscriptions across
+ *  ordinary notifies. */
 export class ViewArea {
   private root = el("div", { class: "view-area", "data-tour": "view-area" });
   private grids = new Map<string, MultilevelGrid>();
+  /** gid → the views unit's content element (band + grid + rules) — built
+   *  every rebuild for each live group, slotted into whichever pane shows it. */
+  readonly groupViews = new Map<string, { el: HTMLElement; grid: MultilevelGrid }>();
   private drag: ViewTabDrag;
   private sig = "";
   private subsDispose: (() => void) | null = null;
 
-  constructor(private store: Store) {
+  constructor(private store: Store, private ctl?: DockController) {
     this.drag = new ViewTabDrag(store);
+    if (ctl) ctl.resolveGroupEl = (gid) => this.groupViews.get(gid)?.el ?? null;
   }
 
   render(): HTMLElement {
@@ -37,37 +46,60 @@ export class ViewArea {
 
   gridFor(gid: string): MultilevelGrid | null { return this.grids.get(gid) ?? null; }
 
-  /** What requires a pane rebuild: group membership of the tree + each pane's
-   *  rulesOpen flag. Sizes, active tabs and view data do NOT (panes self-refresh). */
+  /** What requires a pane rebuild: leaf tids + each views member's rulesOpen
+   *  flag (rules live inside the unit's content). Member ORDER/ACTIVE do not —
+   *  the strip reconciles cheap DOM. Sizes and view data do NOT (self-refresh). */
   private treeSig(n: AreaNode): string {
-    if (n.kind === "group") return `g:${n.gid}:${this.store.group(n.gid)?.rulesOpen ? 1 : 0}`;
+    if (n.kind === "pane") {
+      const pane = this.store.pane(n.tid);
+      const rules = (pane?.members ?? []).map((m) => {
+        const g = unitGid(m);
+        return g ? `${m}:${this.store.group(g)?.rulesOpen ? 1 : 0}` : "";
+      }).join("|");
+      return `p:${n.tid}[${rules}]`;
+    }
     return `s:${n.dir}(${n.children.map((c) => this.treeSig(c)).join(",")})`;
   }
 
   private onNotify() {
+    // Membership sync BEFORE the tree diff: a hidden panel's emptied leaf must
+    // die before the signature is taken, or the stale leaf survives a notify.
+    this.store.syncDockMembership();
     const s = this.treeSig(this.store.state.viewArea);
     if (s !== this.sig) { this.rebuild(); return; }
     this.markFocused();
+    // Strips refresh on membership/active changes that don't touch the sig —
+    // a unit dragged out of a surviving pane must lose its tab row promptly.
+    this.ctl?.reconcile();
   }
 
   private rebuild() {
     this.sig = this.treeSig(this.store.state.viewArea);
     this.subsDispose?.();
     this.grids.clear();
-    const { result, dispose } = this.store.captureSubscriptions(() => this.build(this.store.state.viewArea));
+    this.groupViews.clear();
+    this.ctl?.leafViews.clear();          // leaf views belong to the build about to be replaced
+    const { result, dispose } = this.store.captureSubscriptions(() => {
+      // Group content BEFORE the tree: leaves slot these elements by gid.
+      for (const g of this.store.state.viewGroups) this.groupViews.set(g.id, this.buildGroupContent(g.id));
+      return this.build(this.store.state.viewArea);
+    });
     this.subsDispose = dispose;
     this.root.replaceChildren(result);
     this.markFocused();
   }
 
   private markFocused() {
+    const d = this.store.state.layout.dock;
+    const focusedTid = this.store.paneTidOfUnit(unitOfViews(this.store.state.focusedGroup));
     this.root.querySelectorAll<HTMLElement>(".va-group").forEach((e) => {
-      e.classList.toggle("focused", e.dataset.gid === this.store.state.focusedGroup);
+      e.classList.toggle("focused", e.dataset.tid === focusedTid);
     });
+    void d;
   }
 
   private build(node: AreaNode): HTMLElement {
-    if (node.kind === "group") return this.buildGroup(node.gid);
+    if (node.kind === "pane") return this.buildPane(node.tid);
     const wrap = el("div", { class: `va-split va-split-${node.dir}` });
     node.children.forEach((child, i) => {
       const cel = this.build(child);
@@ -122,18 +154,19 @@ export class ViewArea {
     return d;
   }
 
-  /** One aggregate pane: MultilevelGrid (renders this group's tab strip + matrix)
-   *  over its own rules subpane behind a pane separator. */
-  private buildGroup(gid: string): HTMLElement {
-    const pane = el("div", { class: "va-group", "data-gid": gid });
-    pane.addEventListener("pointerdown", () => this.store.focusGroup(gid), true);
+  /** One views unit's content: MultilevelGrid (renders this group's tab strip
+   *  + matrix) over its own rules subpane behind a pane separator. The element
+   *  is owned by the group and slotted into whichever pane shows the unit —
+   *  solo views pane = band + grid + rules, today's chrome exactly. */
+  private buildGroupContent(gid: string): { el: HTMLElement; grid: MultilevelGrid } {
+    const content = el("div", { class: "group-body" });
     const g = this.store.group(gid);
-    if (!g) return pane;
-
     const grid = new MultilevelGrid(this.store, gid);
     grid.onViewTab = (t, viewId) => this.drag.attach(t, viewId);
+    grid.onPaneHandle = (tabbar) => this.ctl?.drag?.attachHandle(tabbar, unitOfViews(gid));
     this.grids.set(gid, grid);
-    pane.appendChild(grid.render());
+    content.appendChild(grid.render());
+    if (!g) return { el: content, grid };
 
     if (g.rulesOpen) {
       const rp = new RulePanel(this.store, gid);
@@ -143,7 +176,7 @@ export class ViewArea {
       const layout = this.store.state.layout;
       const sep = new Splitter({
         axis: "y", grow: -1, min: 60, collapsedSize: 28,
-        max: () => Math.max(60, pane.clientHeight - 160),
+        max: () => Math.max(60, (content.closest(".va-group")?.clientHeight ?? 400) - 160),
         defaultSize: 200, label: "the rules pane",
         // Rendered height while expanded: the stored value can disagree with what is on
         // screen (CSS max-height cap, a stale share) and a wrong start size makes the
@@ -171,9 +204,22 @@ export class ViewArea {
       });
       rules.style.height = g.rulesCollapsed ? "28px" : `${g.rulesH ?? layout.rulePanelHeight}px`;
       rules.classList.toggle("collapsed", g.rulesCollapsed);
-      pane.appendChild(sep.el);
-      pane.appendChild(rules);
+      content.appendChild(sep.el);
+      content.appendChild(rules);
     }
-    return pane;
+    return { el: content, grid };
+  }
+
+  /** One pane leaf: identical chrome to an edge zone (solo → the member's own
+   *  chrome; multi → a unit tab strip) inside a `.va-group.pane` card. The leaf
+   *  registers itself so the DockController's reconcile() covers it. A pane
+   *  holding a views unit takes the group's focus on pointerdown. */
+  private buildPane(tid: string): HTMLElement {
+    const view = new PaneView(tid, this.ctl!);
+    this.ctl?.leafViews.set(tid, view);
+    view.reconcile();
+    const gid = (this.store.pane(tid)?.members ?? []).map(unitGid).find((g): g is string => !!g);
+    if (gid) view.el.addEventListener("pointerdown", () => this.store.focusGroup(gid), true);
+    return view.el;
   }
 }

@@ -1453,6 +1453,16 @@ body.dock-dragging, body.dock-dragging * { cursor: grabbing !important; user-sel
 .va-t-top { left: 0; right: 0; top: 0; height: 25%; }
 .va-t-bottom { left: 0; right: 0; bottom: 0; height: 25%; }
 .va-t-center { left: 25%; right: 25%; top: 25%; bottom: 25%; }
+/* Panes as workspace leaves: identical chrome to an edge zone — solo member →
+   its own chrome (a panel caption, or the views band); multi → a unit tab strip
+   (in a multi pane each member's own caption is redundant — same rule as
+   .dock-zone.multi). */
+.va-group.pane .dock-tabs { flex: none; }
+.va-group.pane.multi .dock-body > .dock > .dock-header { display: none; }
+/* A views unit's content (band + grid + rules) fills the leaf body. */
+.group-body { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.group-body[hidden] { display: none; }
+.group-body > .center { flex: 1; min-height: 0; border: none; border-radius: 0; }
 
 /* ── Server-side file browser dialog (bridge mode) ─────────────── */
 .browse-item:hover { background: var(--hover-bg); }

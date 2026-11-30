@@ -1,5 +1,5 @@
 import { el } from "../dom";
-import type { Store, AreaSide } from "../state";
+import type { Store, AreaLeaf, AreaSide } from "../state";
 
 const DRAG_SLOP = 4;
 const SIDES: AreaSide[] = ["left", "right", "top", "bottom", "center"];
@@ -21,17 +21,22 @@ export class ViewTabDrag {
       let dragging = false;
       let ghost: HTMLElement | null = null;
       let overlays: HTMLElement[] = [];
-      let target: { gid: string; side: AreaSide } | null = null;
+      let target: { leaf: AreaLeaf; side: AreaSide } | null = null;
       const name = (tab.textContent || "").replace(/×/g, "").trim() || "View";
 
       const begin = () => {
         dragging = true;
         ghost = el("div", { class: "dock-ghost" }, [name]);
         document.body.appendChild(ghost);
+        // Compass on EVERY pane leaf — panes are the universal unit; the cell
+        // carries the leaf's tid so the drop resolves its target pane.
         for (const pane of document.querySelectorAll<HTMLElement>(".va-group")) {
           const ov = el("div", { class: "va-drop" });
           for (const s of SIDES) {
-            ov.appendChild(el("div", { class: `va-target va-t-${s}`, "data-gid": pane.dataset.gid!, "data-side": s }));
+            ov.appendChild(el("div", {
+              class: `va-target va-t-${s}`,
+              "data-tid": pane.dataset.tid!, "data-side": s,
+            }));
           }
           pane.appendChild(ov);
           overlays.push(ov);
@@ -40,17 +45,17 @@ export class ViewTabDrag {
         try { tab.setPointerCapture(e.pointerId); } catch { /* capture is best-effort */ }
       };
 
-      const hit = (ev: PointerEvent): { gid: string; side: AreaSide } | null => {
+      const hit = (ev: PointerEvent): { leaf: AreaLeaf; side: AreaSide } | null => {
         const t = document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
         const cell = t?.closest(".va-target") as HTMLElement | null;
-        return cell ? { gid: cell.dataset.gid!, side: cell.dataset.side as AreaSide } : null;
+        return cell ? { leaf: { kind: "pane", tid: cell.dataset.tid! }, side: cell.dataset.side as AreaSide } : null;
       };
 
-      const setTarget = (n: { gid: string; side: AreaSide } | null) => {
+      const setTarget = (n: { leaf: AreaLeaf; side: AreaSide } | null) => {
         target = n;
         for (const ov of overlays) {
           ov.querySelectorAll<HTMLElement>(".va-target").forEach((c) => {
-            c.classList.toggle("hover", !!n && c.dataset.gid === n.gid && c.dataset.side === n.side);
+            c.classList.toggle("hover", !!n && c.dataset.tid === n.leaf.tid && c.dataset.side === n.side);
           });
         }
       };
@@ -83,7 +88,7 @@ export class ViewTabDrag {
           };
           window.addEventListener("click", swallow, true);
         }
-        if (drop && dragging && t) this.store.moveTab(viewId, t.gid, t.side);
+        if (drop && dragging && t) this.store.moveTab(viewId, t.leaf, t.side);
       };
       const onUp = (ev: PointerEvent) => {
         if (dragging) { ev.preventDefault(); ev.stopPropagation(); }

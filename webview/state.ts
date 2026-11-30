@@ -2,13 +2,14 @@ import { OmApi, DimSummary, DimDetail, CubeSummary, ViewSummary, ViewDetail, Cel
 import { mark as rpcMark, measure as rpcMeasure } from "./rpcStats";
 import { formatCellValue } from "./formatting";
 import { alertDialog } from "./components/dialogs";
-import { DEFAULT_DOCK, DEFAULT_OPTIONS, type DockPanelId, type DockZoneId, type UiLayout, type UiOptions } from "../shared/messages";
+import { DEFAULT_DOCK, DEFAULT_OPTIONS, unitGid, unitOfPanel, unitOfViews, unitPanel, type DockPanelId, type DockZoneId, type PaneUnit, type ToolPaneState, type UiLayout, type UiOptions, type WorkspaceAreaNode } from "../shared/messages";
 import { SESSION_SCHEMA, sessionModelKind, type SessionAreaNode, type SessionDescriptor, type SessionViewState } from "../shared/session";
 
 /** Default panel sizes, px (T-045); same as the CSS variables in styles.css. */
 export const DEFAULT_LAYOUT: Required<UiLayout> = {
   leftDockWidth: 250, leftCollapsed: false, rightDockWidth: 280, rightCollapsed: false,
   rulePanelHeight: 200, rulePanelCollapsed: false, dock: DEFAULT_DOCK,
+  area: { kind: "pane", tid: "t_v_g0" },
 };
 
 export type SelMode = "cell" | "row" | "col" | "all";
@@ -65,10 +66,16 @@ export interface ViewGroupState {
 /** Where a dropped view tab lands relative to its target pane. */
 export type AreaSide = "left" | "right" | "top" | "bottom" | "center";
 
-/** Split tree for the views area: leaves are group panes, inner nodes tile children. */
-export type AreaNode =
-  | { kind: "group"; gid: string }
-  | { kind: "split"; dir: "x" | "y"; sizes: number[]; children: AreaNode[] };
+/** Split tree for the workspace: EVERY leaf is a pane — `tid` resolves through
+ *  `layout.dock.panes` to member units (`p:<panel>` / `v:<gid>`). A solo views
+ *  pane is `[v:gN]`; merged panes mix units (Info+Assistant style). */
+export type AreaNode = WorkspaceAreaNode;
+
+/** A tree leaf reference — every leaf is a pane (`tid` in `layout.dock.panes`). */
+export type AreaLeaf = { kind: "pane"; tid: string };
+
+/** Where a pane lives: an edge-zone slot or a view-area leaf (tid in both cases). */
+export type ToolPaneHome = { kind: "zone"; zone: DockZoneId; tid: string } | { kind: "leaf"; tid: string };
 
 export interface AppState {
   connected: boolean;
@@ -214,7 +221,7 @@ export class Store {
     viewGroups: [{ id: "g0", tabs: [], activeTab: null, rulesOpen: true, rulesCollapsed: false }],
     viewStates: {},
     focusedGroup: "g0",
-    viewArea: { kind: "group", gid: "g0" },
+    viewArea: { kind: "pane", tid: "t_v_g0" },
     layout: { ...DEFAULT_LAYOUT, dock: structuredClone(DEFAULT_DOCK) },
     options: { ...DEFAULT_OPTIONS },
   };
@@ -663,26 +670,42 @@ export class Store {
 
   /** Drop a view tab: `center` merges it into the target pane; an edge splits that
    *  pane and the moved view opens in the new sibling. */
-  moveTab(viewId: string, targetGid: string, side: AreaSide) {
-    const tgt = this.group(targetGid);
+  moveTab(viewId: string, target: AreaLeaf, side: AreaSide) {
+    const d = this.state.layout.dock;
+    const tgt = d.panes[target.tid];
     if (!tgt) return;
     const srcGid = this.groupForView(viewId);
     const src = srcGid ? this.group(srcGid) : undefined;
     const name = src?.tabs.find((t) => t.viewId === viewId)?.viewName
       ?? this.state.views.find((v) => v.id === viewId)?.name ?? "View";
-    if (srcGid === targetGid && side === "center") { void this.activateViewTab(targetGid, viewId); return; }
+    // The target pane's views member — centre drops merge a view into it.
+    const tgtGid = tgt.members.map(unitGid).find((g): g is string => !!g);
+    if (srcGid && side === "center" && srcGid === tgtGid) { void this.activateViewTab(srcGid, viewId); return; }
     if (src) {
       src.tabs = src.tabs.filter((t) => t.viewId !== viewId);
       if (src.activeTab === viewId) src.activeTab = src.tabs[0]?.viewId ?? null;
     }
     if (side === "center") {
-      tgt.tabs.push({ viewId, viewName: name });
-      tgt.activeTab = viewId;
-      this.state.focusedGroup = targetGid;
+      if (tgtGid && this.group(tgtGid)) {
+        const tg = this.group(tgtGid)!;
+        tg.tabs.push({ viewId, viewName: name });
+        tg.activeTab = viewId;
+        this.state.focusedGroup = tgtGid;
+      } else {
+        // A pane with no views unit: the tab becomes one — [tools…][Views].
+        const ng: ViewGroupState = { id: `g${++Store.gidSeq}`, tabs: [{ viewId, viewName: name }], activeTab: viewId, rulesOpen: true, rulesCollapsed: false };
+        this.state.viewGroups.push(ng);
+        tgt.members.push(unitOfViews(ng.id));
+        tgt.active = unitOfViews(ng.id);
+        this.state.focusedGroup = ng.id;
+        this.emitUiEvent("view-split");
+      }
     } else {
       const ng: ViewGroupState = { id: `g${++Store.gidSeq}`, tabs: [{ viewId, viewName: name }], activeTab: viewId, rulesOpen: true, rulesCollapsed: false };
       this.state.viewGroups.push(ng);
-      this.splitGroupNode(targetGid, side, ng.id);
+      const tid = this.newTid();
+      d.panes[tid] = { id: tid, members: [unitOfViews(ng.id)], active: unitOfViews(ng.id) };
+      this.splitLeaf(target, side, { kind: "pane", tid });
       this.state.focusedGroup = ng.id;
       this.emitUiEvent("view-split");
     }
@@ -694,35 +717,124 @@ export class Store {
 
   private static gidSeq = 0;
 
-  /** Wrap the target group node in a split; `side` picks the new pane's direction/position. */
-  private splitGroupNode(targetGid: string, side: AreaSide, newGid: string) {
+  /** Wrap the target leaf in a split; `side` picks the new pane's direction/position.
+   *  `center` stacks the fresh leaf ON TOP (y-split, fresh first) — the cross-kind
+   *  "placed on top of one another" gesture. */
+  splitLeaf(target: AreaLeaf, side: AreaSide, fresh: AreaLeaf) {
     const dir = side === "left" || side === "right" ? "x" : "y";
+    const first = side === "left" || side === "top" || side === "center";
     const wrap = (node: AreaNode): AreaNode => {
-      if (node.kind === "group") {
-        if (node.gid !== targetGid) return node;
-        const fresh: AreaNode = { kind: "group", gid: newGid };
-        const first = side === "left" || side === "top";
+      if (Store.leafMatches(node, target))
         return { kind: "split", dir, sizes: [50, 50], children: first ? [fresh, node] : [node, fresh] };
-      }
-      return { ...node, children: node.children.map(wrap) };
+      if (node.kind === "split") return { ...node, children: node.children.map(wrap) };
+      return node;
     };
     this.state.viewArea = wrap(this.state.viewArea);
   }
 
-  /** Collapse a group leaf out of the split tree (its split sibling takes the space). */
+  static leafMatches(node: AreaNode, leaf: AreaLeaf): boolean {
+    return node.kind === "pane" && leaf.kind === "pane" && node.tid === leaf.tid;
+  }
+
+  /** A group's views unit leaves whichever pane holds it (leaf or zone slot);
+   *  a pane that empties dies. */
   private removeGroup(gid: string) {
+    const unit = unitOfViews(gid);
+    for (const tid of Object.keys(this.state.layout.dock.panes)) {
+      if (this.state.layout.dock.panes[tid].members.includes(unit)) this.detachUnit(tid, unit);
+    }
     this.state.viewGroups = this.state.viewGroups.filter((g) => g.id !== gid);
+    if (!this.group(this.state.focusedGroup)) this.state.focusedGroup = this.state.viewGroups[0]?.id ?? "g0";
+  }
+
+  /** Remove one leaf from the split tree and collapse dead splits (a kept sibling
+   *  inherits the space). Tree can never end empty — falls back to the first view
+   *  group (there is always ≥1). */
+  pruneAreaLeaf(leaf: AreaLeaf) {
     const prune = (node: AreaNode): AreaNode | null => {
-      if (node.kind === "group") return node.gid === gid ? null : node;
-      const children = node.children.map(prune).filter((c): c is AreaNode => c !== null);
-      if (children.length === 0) return null;
-      if (children.length === 1) return children[0];
-      return { ...node, children };
+      if (Store.leafMatches(node, leaf)) return null;
+      if (node.kind !== "split") return node;
+      const kept = node.children
+        .map((c, i) => ({ c: prune(c), s: node.sizes[i] ?? 1 }))
+        .filter((p): p is { c: AreaNode; s: number } => p.c !== null);
+      if (kept.length === 0) return null;
+      if (kept.length === 1) return kept[0].c;
+      return { ...node, children: kept.map((p) => p.c), sizes: kept.map((p) => p.s) };
     };
     const pruned = prune(this.state.viewArea);
-    // The last group can never leave (there is always one pane).
-    this.state.viewArea = pruned ?? { kind: "group", gid: this.state.viewGroups[0]?.id ?? "g0" };
-    if (!this.group(this.state.focusedGroup)) this.state.focusedGroup = this.state.viewGroups[0]?.id ?? "g0";
+    this.state.viewArea = pruned ?? this.viewsAnchorLeaf();
+  }
+
+  /** The fallback leaf: a views pane anchored on the first live group (there is
+   *  always ≥1 — the workspace can never show an empty tree). Reuses the
+   *  canonical `t_v_<gid>` pane when it exists: pulled out of any zone slot and
+   *  its views member restored — a pane has exactly ONE placement. */
+  private viewsAnchorLeaf(): AreaNode {
+    const gid = this.state.viewGroups[0]?.id ?? "g0";
+    const tid = `t_v_${gid}`;
+    const d = this.state.layout.dock;
+    const unit = unitOfViews(gid);
+    const pane = d.panes[tid];
+    if (pane) {
+      for (const z of ["left", "right", "bottom"] as DockZoneId[])
+        d[z].panes = d[z].panes.filter((t) => t !== tid);
+      if (!pane.members.includes(unit)) { pane.members.push(unit); pane.active ??= unit; }
+    } else {
+      d.panes[tid] = { id: tid, members: [unit], active: unit };
+    }
+    return { kind: "pane", tid };
+  }
+
+  /** Drop every leaf whose id is not live (dead gids/tids after a reset or a
+   *  sanitized load) and collapse dead splits — same walk as pruneAreaLeaf.
+   *  A pane is ONE DOM element: a second leaf with the same tid drops too. */
+  pruneDeadAreaLeaves(live: (leaf: AreaNode) => boolean) {
+    const seen = new Set<string>();
+    const prune = (node: AreaNode): AreaNode | null => {
+      if (node.kind !== "split") {
+        if (node.kind === "pane") { if (seen.has(node.tid) || !live(node)) return null; seen.add(node.tid); return node; }
+        return live(node) ? node : null;
+      }
+      const kept = node.children
+        .map((c, i) => ({ c: prune(c), s: node.sizes[i] ?? 1 }))
+        .filter((p): p is { c: AreaNode; s: number } => p.c !== null);
+      if (kept.length === 0) return null;
+      if (kept.length === 1) return kept[0].c;
+      return { ...node, children: kept.map((p) => p.c), sizes: kept.map((p) => p.s) };
+    };
+    return prune(this.state.viewArea);
+  }
+
+  /** The tree always keeps a views anchor (≥1 pane holding a views unit — the
+   *  "No view open" home). A `t_v_<gid>` leaf that LOST its views member gets
+   *  it back in place — appending a fresh leaf for an already-placed tid would
+   *  put one pane in two spots. Otherwise append the anchor on the right. */
+  ensureViewLeaf(area: AreaNode | null): AreaNode {
+    const d = this.state.layout.dock;
+    const gid = this.state.viewGroups[0]?.id ?? "g0";
+    const hasViews = (n: AreaNode): boolean => {
+      if (n.kind === "split") return n.children.some(hasViews);
+      const pane = n.kind === "pane" ? d.panes[n.tid] : undefined;
+      return !!pane?.members.some((m) => { const g = unitGid(m); return !!g && !!this.group(g); });
+    };
+    const hasLeaf = (n: AreaNode, tid: string): boolean =>
+      n.kind === "pane" ? n.tid === tid : n.children.some((c) => hasLeaf(c, tid));
+    if (!area) return this.viewsAnchorLeaf();
+    if (hasViews(area)) return area;
+    const canonical = `t_v_${gid}`;
+    if (hasLeaf(area, canonical)) {
+      const unit = unitOfViews(gid);
+      const pane = d.panes[canonical];
+      if (pane && !pane.members.includes(unit)) { pane.members.push(unit); pane.active ??= unit; }
+      return area;
+    }
+    return { kind: "split", dir: "x", sizes: [2, 1], children: [area, this.viewsAnchorLeaf()] };
+  }
+
+  /** Does the tree contain a leaf for this tid? */
+  treeHasTid(tid: string): boolean {
+    const walk = (n: AreaNode): boolean => (n.kind === "pane" && n.tid === tid) || (n.kind === "split" && n.children.some(walk));
+    return walk(this.state.viewArea);
   }
 
   /** Hide/show a pane's rules subpane (View → Rule Panel acts on the focused pane). */
@@ -1226,8 +1338,12 @@ export class Store {
     Object.assign(this.state, {
       selectionStats: {}, filePath, dirty: false, pendingEditsWhileUntracked: 0,
       viewGroups: [{ id: "g0", tabs: [], activeTab: null, rulesOpen: true, rulesCollapsed: false }],
-      viewStates: {}, focusedGroup: "g0", viewArea: { kind: "group", gid: "g0" } as AreaNode,
+      viewStates: {}, focusedGroup: "g0",
     });
+    // Panes are chrome — their members and tree leaves survive a workspace
+    // reset; views members pointing at dead gids drop, emptied panes die,
+    // and the tree re-anchors on g0.
+    this.reconcilePaneTree();
     this.syncViewMirror();
     this.notify();
     try {
@@ -1354,7 +1470,10 @@ export class Store {
       if (!n || typeof n !== "object") return null;
       if (n.kind === "group") {
         const live = typeof n.gid === "string" ? gidMap.get(n.gid) : undefined;
-        return live ? { kind: "group", gid: live } : null;
+        if (!live) return null;
+        const tid = this.newTid();
+        this.state.layout.dock.panes[tid] = { id: tid, members: [unitOfViews(live)], active: unitOfViews(live) };
+        return { kind: "pane", tid };
       }
       if (n.kind === "split") {
         const children = (Array.isArray(n.children) ? n.children : []).map(mapNode).filter((c): c is AreaNode => !!c);
@@ -1368,9 +1487,15 @@ export class Store {
     };
     const mapped = mapNode(session.viewArea);
     const usedGids = new Set<string>();
-    const collect = (n: AreaNode): void => { if (n.kind === "group") usedGids.add(n.gid); else n.children.forEach(collect); };
+    const collect = (n: AreaNode): void => {
+      if (n.kind === "pane") {
+        for (const m of this.state.layout.dock.panes[n.tid]?.members ?? []) {
+          const g = unitGid(m); if (g) usedGids.add(g);
+        }
+      } else if (n.kind === "split") n.children.forEach(collect);
+    };
     if (mapped) collect(mapped);
-    const area = mapped ?? { kind: "group", gid: newGroups[0].id } as AreaNode;
+    const area = mapped ?? this.viewsAnchorLeaf();
     if (mapped) usedGids.size === 0 && usedGids.add(newGroups[0].id);
     const kept = newGroups.filter((g) => !mapped || usedGids.has(g.id));
     // Tabs of groups a partial viewArea dropped are merged into the first kept pane — never lost.
@@ -1385,7 +1510,10 @@ export class Store {
     }
     this.state.viewGroups = kept;
     this.state.viewArea = area;
-    const firstGid = (n: AreaNode): string | null => n.kind === "group" ? n.gid : (n.children.map(firstGid).find(Boolean) ?? null);
+    const firstGid = (n: AreaNode): string | null =>
+      n.kind === "pane"
+        ? (this.state.layout.dock.panes[n.tid]?.members.map(unitGid).find((g): g is string => !!g) ?? null)
+        : n.children.map(firstGid).find(Boolean) ?? null;
     const wantFocus = typeof session.focusedGroup === "string" ? gidMap.get(session.focusedGroup) : undefined;
     this.state.focusedGroup = wantFocus && kept.some((g) => g.id === wantFocus) ? wantFocus : (firstGid(area) ?? kept[0].id);
 
@@ -1425,7 +1553,7 @@ export class Store {
         this.pendingScrollByView.set(t.viewId, { left: Math.max(0, sc.left ?? 0), top: Math.max(0, sc.top ?? 0) });
     }
 
-    // Dock zones mirror DockLayout; dockVisible derives from zone membership.
+    // Dock zones mirror DockLayout; dockVisible derives from pane placement.
     const dock = session.dock;
     if (dock) {
       const valid = new Set<DockPanelId>(["browser", "info", "format", "perf", "timeline", "rules", "assistant"]);
@@ -1434,14 +1562,25 @@ export class Store {
       for (const z of zones) {
         const sz = dock[z];
         if (!sz) continue;
-        d[z].panels = (sz.panels ?? []).filter((p): p is DockPanelId => valid.has(p as DockPanelId));
-        d[z].active = d[z].panels.includes(sz.active as DockPanelId) ? sz.active as DockPanelId : d[z].panels[0] ?? null;
+        const panels = (sz.panels ?? []).filter((p): p is DockPanelId => valid.has(p as DockPanelId) && p !== "rules");
+        for (const p of panels) { const t = this.paneTidOfUnit(unitOfPanel(p)); if (t) this.detachUnit(t, unitOfPanel(p)); }
+        if (panels.length) {
+          const tid = this.newTid();
+          d.panes[tid] = {
+            id: tid, members: panels.map(unitOfPanel),
+            active: unitOfPanel(panels.includes(sz.active as DockPanelId) ? sz.active as DockPanelId : panels[0]),
+          };
+          d[z].panes = [tid];
+        } else {
+          d[z].panes = [];
+        }
       }
       for (const [k, z] of Object.entries(dock.lastZone ?? {})) {
         if (valid.has(k as DockPanelId) && zones.includes(z as DockZoneId)) d.lastZone[k as DockPanelId] = z as DockZoneId;
       }
+      this.sweepOrphanPanes();
       for (const p of ["browser", "info", "format", "perf", "timeline", "assistant"] as const)
-        this.state.dockVisible[p] = zones.some((z) => d[z].panels.includes(p));
+        this.state.dockVisible[p] = this.toolPaneLocation(p) !== null;
       const szs = dock.sizes ?? {};
       if (typeof szs.leftDockWidth === "number" && szs.leftDockWidth > 0) this.state.layout.leftDockWidth = szs.leftDockWidth;
       if (typeof szs.rightDockWidth === "number" && szs.rightDockWidth > 0) this.state.layout.rightDockWidth = szs.rightDockWidth;
@@ -1495,14 +1634,48 @@ export class Store {
     const fp = s.filePath;
     const model = fp?.startsWith("om-example:") ? { ref: fp } : /^https?:\/\//.test(fp ?? "") ? { url: fp! } : { path: fp ?? "model.json" };
     const dock = s.layout.dock;
+    // Sessions stay old-reader compatible: zones list member panels (not pane
+    // ids) and centre-held members fold into their lastZone slot; `tools` tree
+    // leaves are dropped entirely.
+    const zonesOut: Record<DockZoneId, { panels: DockPanelId[]; active: DockPanelId | null }> = {
+      left: { panels: [], active: null },
+      right: { panels: [], active: null },
+      bottom: { panels: [], active: null },
+    };
+    for (const z of ["left", "right", "bottom"] as DockZoneId[]) {
+      for (const tid of dock[z].panes) {
+        const pane = dock.panes[tid];
+        if (!pane) continue;
+        zonesOut[z].panels.push(...pane.members.map(unitPanel).filter((p): p is DockPanelId => !!p));
+        const activePanel = pane.active ? unitPanel(pane.active) : null;
+        if (activePanel && !zonesOut[z].active) zonesOut[z].active = activePanel;
+      }
+    }
+    for (const [tid, pane] of Object.entries(dock.panes)) {
+      if (!this.treeHasTid(tid)) continue;
+      for (const m of pane.members) {
+        const p = unitPanel(m);
+        if (p) zonesOut[dock.lastZone[p] ?? "left"].panels.push(p);
+      }
+    }
+    const toSessionArea = (n: AreaNode): SessionAreaNode | null => {
+      if (n.kind === "pane") {
+        const gid = dock.panes[n.tid]?.members.map(unitGid).find((g): g is string => !!g);
+        return gid ? { kind: "group", gid } : null;
+      }
+      const kept = n.children.map(toSessionArea).filter((c): c is SessionAreaNode => c !== null);
+      if (!kept.length) return null;
+      if (kept.length === 1) return kept[0];
+      return { ...n, children: kept };
+    };
     return {
       schema: SESSION_SCHEMA,
       model,
       ...(theme ? { theme } : {}),
       dock: {
-        left: { panels: [...dock.left.panels], active: dock.left.active },
-        right: { panels: [...dock.right.panels], active: dock.right.active },
-        bottom: { panels: [...dock.bottom.panels], active: dock.bottom.active },
+        left: zonesOut.left,
+        right: zonesOut.right,
+        bottom: zonesOut.bottom,
         lastZone: { ...dock.lastZone },
         sizes: {
           leftDockWidth: s.layout.leftDockWidth,
@@ -1510,7 +1683,7 @@ export class Store {
           rulePanelHeight: s.layout.rulePanelHeight,
         },
       },
-      viewArea: s.viewArea as SessionAreaNode,
+      viewArea: toSessionArea(s.viewArea) ?? undefined,
       groups,
       focusedGroup: s.focusedGroup,
       views,
@@ -1528,68 +1701,208 @@ export class Store {
   // Presentation state only: these mutate state.layout.dock and persist, never notify()
   // (same convention as splitter sizes — the caller reconciles the zone DOM directly).
 
-  /** Persist the whole layout blob (sizes + dock) to the host's UiState store. */
+  /** Persist the whole layout blob (sizes + dock + the workspace tree) to the
+   *  host's UiState store. `area` keeps tool-pane leaves across reloads; view
+   *  leaves prune to live gids on load (view membership is session state). */
   saveLayout() {
-    this.api.updateUiState({ layout: { ...this.state.layout } });
+    this.api.updateUiState({ layout: { ...this.state.layout, area: this.state.viewArea } });
   }
 
-  /** Zone a panel currently sits in, or null when it is not a member anywhere. */
-  dockPanelZone(panel: DockPanelId): DockZoneId | null {
-    const d = this.state.layout.dock;
-    for (const z of ["left", "right", "bottom"] as DockZoneId[]) if (d[z].panels.includes(panel)) return z;
+  /** The pane (tid) holding a member unit (`p:<panel>` / `v:<gid>`). */
+  paneTidOfUnit(unit: PaneUnit): string | null {
+    const panes = this.state.layout.dock.panes;
+    for (const tid of Object.keys(panes)) if (panes[tid].members.includes(unit)) return tid;
     return null;
   }
 
-  /** Move a panel into a zone (appended as a tab, made active). No-op to the same zone. */
-  moveDockPanel(panel: DockPanelId, zone: DockZoneId) {
+  /** Where a unit's pane sits — an edge-zone slot or a view-area leaf. */
+  unitLocation(unit: PaneUnit): ToolPaneHome | null {
+    const tid = this.paneTidOfUnit(unit);
+    if (!tid) return null;
     const d = this.state.layout.dock;
-    const from = this.dockPanelZone(panel);
-    if (from === zone) return;
-    if (from) {
-      const z = d[from];
-      z.panels = z.panels.filter((p) => p !== panel);
-      if (z.active === panel) z.active = z.panels[0] ?? null;
+    for (const zone of ["left", "right", "bottom"] as DockZoneId[]) {
+      if (d[zone].panes.includes(tid)) return { kind: "zone", zone, tid };
     }
-    d[zone].panels.push(panel);
-    d[zone].active = panel;
-    d.lastZone[panel] = zone;
+    if (this.treeHasTid(tid)) return { kind: "leaf", tid };
+    return null;
+  }
+
+  /** Panel-id spellings kept for the callers that speak them. */
+  toolPaneLocation(panel: DockPanelId): ToolPaneHome | null {
+    return this.unitLocation(unitOfPanel(panel));
+  }
+  dockPanelZone(panel: DockPanelId): DockZoneId | null {
+    const loc = this.toolPaneLocation(panel);
+    return loc?.kind === "zone" ? loc.zone : null;
+  }
+  pane(tid: string): ToolPaneState | undefined { return this.state.layout.dock.panes[tid]; }
+
+  /** Fresh tool-pane id (never collides with a persisted or live tid). */
+  private newTid(): string {
+    const panes = this.state.layout.dock.panes;
+    let n = 1;
+    while (panes[`t${n}`]) n++;
+    return `t${n}`;
+  }
+
+  /** Remove a member unit from its pane; an emptied pane dies — zone slot
+   *  cleared, registry entry dropped, view-area leaf pruned. */
+  private detachUnit(tid: string, unit: PaneUnit) {
+    const d = this.state.layout.dock;
+    const pane = d.panes[tid];
+    if (!pane) return;
+    pane.members = pane.members.filter((m) => m !== unit);
+    if (pane.active === unit) pane.active = pane.members[0] ?? null;
+    if (pane.members.length === 0) {
+      for (const z of ["left", "right", "bottom"] as DockZoneId[])
+        d[z].panes = d[z].panes.filter((t) => t !== tid);
+      delete d.panes[tid];
+      this.pruneAreaLeaf({ kind: "pane", tid });
+    }
+  }
+
+  /** Join a zone's first pane as a tab, or make a fresh pane when it is empty. */
+  private dockUnitInZone(unit: PaneUnit, zone: DockZoneId) {
+    const d = this.state.layout.dock;
+    const tid = d[zone].panes[0];
+    if (tid && d.panes[tid]) {
+      const pane = d.panes[tid];
+      if (!pane.members.includes(unit)) pane.members.push(unit);
+      pane.active = unit;
+    } else {
+      const fresh = this.newTid();
+      d.panes[fresh] = { id: fresh, members: [unit], active: unit };
+      d[zone].panes.push(fresh);
+    }
+  }
+
+  /** Move a member unit into a zone (merge into its pane as a tab, made
+   *  active). No-op→activate to the same zone. */
+  moveUnitToZone(unit: PaneUnit, zone: DockZoneId) {
+    const d = this.state.layout.dock;
+    const loc = this.unitLocation(unit);
+    if (loc?.kind === "zone" && loc.zone === zone) { this.activateToolTab(loc.tid, unit); return; }
+    if (loc) this.detachUnit(loc.tid, unit);
+    this.dockUnitInZone(unit, zone);
+    const p = unitPanel(unit);
+    if (p) d.lastZone[p] = zone;
+    this.saveLayout();
+    // A leaf-sourced move pruned the tree — the shell must rebuild for it.
+    if (loc?.kind === "leaf") this.notify();
+  }
+
+  /** Move a member unit onto a view-area leaf. Centre merges into the target
+   *  pane — Info+Assistant style, for ANY unit kind (the "combine" gesture);
+   *  edge cells split the leaf with a fresh single-member pane (a stack). */
+  moveUnitToLeaf(unit: PaneUnit, target: AreaLeaf, side: AreaSide) {
+    const d = this.state.layout.dock;
+    const loc = this.unitLocation(unit);
+    if (loc && target.tid === loc.tid) {
+      if (side === "center") { this.activateToolTab(loc.tid, unit); return; }
+      const pane = d.panes[loc.tid];
+      if (!pane || pane.members.length < 2) return;  // splitting self alone is a no-op
+    }
+    if (loc) this.detachUnit(loc.tid, unit);
+    const tgt = d.panes[target.tid];
+    if (tgt && side === "center") {
+      if (!tgt.members.includes(unit)) tgt.members.push(unit);
+      tgt.active = unit;
+    } else {
+      const tid = this.newTid();
+      d.panes[tid] = { id: tid, members: [unit], active: unit };
+      this.splitLeaf(target, side, { kind: "pane", tid });
+    }
+    this.saveLayout();
+    this.notify();
+  }
+
+  /** Show a pane member's tab (click). */
+  activateToolTab(tid: string, unit: PaneUnit) {
+    const pane = this.state.layout.dock.panes[tid];
+    if (!pane?.members.includes(unit)) return;
+    pane.active = unit;
     this.saveLayout();
   }
 
-  /** Show a zone member's tab. */
-  activateDockTab(zone: DockZoneId, panel: DockPanelId) {
-    if (!this.state.layout.dock[zone].panels.includes(panel)) return;
-    this.state.layout.dock[zone].active = panel;
-    this.saveLayout();
-  }
-
-  /** dockVisible flag → dock membership. Hide records the panel's zone in lastZone;
-   *  show re-docks it there. Includes `"rules"` — the View menu can hide the Rule
-   *  Panel like any other tool window.
-   *  Returns true when membership changed — callers reconcile the zone DOM only then,
-   *  so a notify() during a tab drag cannot rebuild the strip mid-gesture. */
+  /** dockVisible flag → pane membership. Hide records the zone in lastZone and
+   *  removes the member (an emptied pane dies); show re-docks via lastZone.
+   *  `"rules"` is skipped — a view-pane subpane, not a dock member.
+   *  Returns true when membership changed — callers reconcile DOM only then, so
+   *  a notify() during a drag cannot rebuild the strip mid-gesture. */
   syncDockMembership(): boolean {
     const s = this.state;
     const d = s.layout.dock;
     let changed = false;
     for (const name of Object.keys(s.dockVisible) as (keyof AppState["dockVisible"])[]) {
-      if (name === "rules") continue;   // rules is a subpane of each view group, not a dock-zone member
-      const zone = this.dockPanelZone(name);
-      if (s.dockVisible[name] && !zone) {
-        const target = d.lastZone[name] ?? "left";
-        d[target].panels.push(name);
-        d[target].active = name;
+      if (name === "rules") continue;   // rules is a subpane of each views unit, not a dock member
+      const unit = unitOfPanel(name);
+      const loc = this.unitLocation(unit);
+      if (s.dockVisible[name] && !loc) {
+        this.dockUnitInZone(unit, d.lastZone[name] ?? "left");
         changed = true;
-      } else if (!s.dockVisible[name] && zone) {
-        const z = d[zone];
-        d.lastZone[name] = zone;
-        z.panels = z.panels.filter((p) => p !== name);
-        if (z.active === name) z.active = z.panels[0] ?? null;
+      } else if (!s.dockVisible[name] && loc) {
+        if (loc.kind === "zone") d.lastZone[name] = loc.zone;
+        this.detachUnit(loc.tid, unit);
         changed = true;
       }
     }
     if (changed) this.saveLayout();
     return changed;
+  }
+
+  /** Registry hygiene: panes referenced nowhere (no zone slot, no view leaf —
+   *  e.g. a leaf pruned on session apply) die. Their members re-home: panels
+   *  join `lastZone` zones; views units get a fresh leaf appended at the root
+   *  right edge (the workspace's "no view open" anchor never disappears). */
+  sweepOrphanPanes() {
+    const d = this.state.layout.dock;
+    const placed = new Set<string>([...d.left.panes, ...d.right.panes, ...d.bottom.panes]);
+    const walk = (n: AreaNode) => {
+      if (n.kind === "pane") placed.add(n.tid);
+      else if (n.kind === "split") n.children.forEach(walk);
+    };
+    walk(this.state.viewArea);
+    for (const tid of Object.keys(d.panes)) {
+      if (placed.has(tid)) continue;
+      const members = [...d.panes[tid].members];
+      delete d.panes[tid];
+      for (const m of members) {
+        const g = unitGid(m);
+        if (g && this.group(g)) {
+          const fresh = this.newTid();
+          d.panes[fresh] = { id: fresh, members: [m], active: m };
+          this.state.viewArea = {
+            kind: "split", dir: "x", sizes: [2, 1],
+            children: [this.state.viewArea, { kind: "pane", tid: fresh }],
+          };
+        } else {
+          const p = unitPanel(m);
+          if (p) this.dockUnitInZone(m, d.lastZone[p] ?? "left");
+          // Dead views member (group gone): dropped with the pane.
+        }
+      }
+    }
+  }
+
+  /** Member+leaf hygiene for a fresh viewGroups set (reset/session): views
+   *  members with dead gids drop, emptied panes die (zone slot + leaf +
+   *  registry), then the tree re-anchors and orphans re-home. */
+  reconcilePaneTree() {
+    const d = this.state.layout.dock;
+    for (const pane of Object.values(d.panes)) {
+      pane.members = pane.members.filter((m) => !unitGid(m) || !!this.group(unitGid(m)!));
+      if (pane.active && !pane.members.includes(pane.active)) pane.active = pane.members[0] ?? null;
+    }
+    for (const tid of Object.keys(d.panes)) {
+      if (d.panes[tid].members.length !== 0) continue;
+      for (const z of ["left", "right", "bottom"] as DockZoneId[])
+        d[z].panes = d[z].panes.filter((t) => t !== tid);
+      delete d.panes[tid];
+    }
+    this.state.viewArea = this.ensureViewLeaf(this.pruneDeadAreaLeaves(
+      (n) => n.kind !== "pane" || !!d.panes[n.tid],
+    ));
+    this.sweepOrphanPanes();
   }
 }
 
