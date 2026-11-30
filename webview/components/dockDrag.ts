@@ -39,6 +39,7 @@ export class DockDrag {
       // A collapsed zone's strip is the splitter's resize handle, not a drag source.
       if (home.kind === "zone" && this.ctl.zones[home.zone].el.classList.contains("collapsed")) return;
       const start = { x: e.clientX, y: e.clientY };
+      const viewsUnit = !!unitGid(unit);   // views units never dock into zones
       let dragging = false;
       let ghost: HTMLElement | null = null;
       let overlays: HTMLElement[] = [];
@@ -79,7 +80,7 @@ export class DockDrag {
           return { leaf: { kind: "pane", tid: cell.dataset.tid! }, side: cell.dataset.side as AreaSide };
         }
         const zone = t.closest(".dock-zone");
-        if (zone && zone instanceof HTMLElement) {
+        if (zone && zone instanceof HTMLElement && !viewsUnit) {
           const z = ZONES.find((z) => zone.classList.contains(`dock-${z}`));
           if (z) return { zone: z };
         }

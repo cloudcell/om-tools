@@ -141,6 +141,10 @@ export class DockController {
   drag: DockDrag | null = null;
   /** Shell hook — e.g. expanding the collapsed bottom zone when its tab is clicked. */
   onActivate: ((home: DockZoneId | string, panel: DockPanelId) => void) | null = null;
+  /** Shell hook run at the end of every reconcile — membership can change via
+   *  drags, menus and store notifies alike; the shell's zone chrome (splitter
+   *  visibility) must follow all of them, not just the View-menu path. */
+  onZoneChrome: (() => void) | null = null;
 
   constructor(readonly store: Store, readonly panels: Partial<Record<DockPanelId, DockPanelRef>>) {
     this.zones = {
@@ -160,6 +164,7 @@ export class DockController {
   reconcile() {
     for (const z of DOCK_ZONES) this.zones[z].reconcile();
     for (const v of this.leafViews.values()) v.reconcile();
+    this.onZoneChrome?.();
     window.dispatchEvent(new Event("om-assistant-sync"));
   }
 
@@ -204,8 +209,10 @@ export class DockController {
   }
 
   /** The keyboard / non-pointer path for the same move: a "Move to … Zone" menu
-   *  on each tab and caption. `fromZone` null = the pane lives in the tree. */
+   *  on each tab and caption. `fromZone` null = the pane lives in the tree.
+   *  Views units get no menu — they never leave the workspace tree. */
   panelMenu(e: MouseEvent, fromZone: DockZoneId | null, unit: PaneUnit) {
+    if (unitGid(unit)) return;
     document.querySelector(".ctx-menu")?.remove();
     const menu = el("div", { class: "ctx-menu" });
     for (const z of DOCK_ZONES) {

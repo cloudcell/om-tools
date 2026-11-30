@@ -736,15 +736,16 @@ export class Store {
     return node.kind === "pane" && leaf.kind === "pane" && node.tid === leaf.tid;
   }
 
-  /** A group's views unit leaves whichever pane holds it (leaf or zone slot);
-   *  a pane that empties dies. */
+  /** A group's views unit leaves whichever pane holds it; a pane that empties
+   *  dies. The group leaves `viewGroups` FIRST so the anchor fallback picks a
+   *  live group, not the dying one. */
   private removeGroup(gid: string) {
     const unit = unitOfViews(gid);
+    this.state.viewGroups = this.state.viewGroups.filter((g) => g.id !== gid);
+    if (!this.group(this.state.focusedGroup)) this.state.focusedGroup = this.state.viewGroups[0]?.id ?? "g0";
     for (const tid of Object.keys(this.state.layout.dock.panes)) {
       if (this.state.layout.dock.panes[tid].members.includes(unit)) this.detachUnit(tid, unit);
     }
-    this.state.viewGroups = this.state.viewGroups.filter((g) => g.id !== gid);
-    if (!this.group(this.state.focusedGroup)) this.state.focusedGroup = this.state.viewGroups[0]?.id ?? "g0";
   }
 
   /** Remove one leaf from the split tree and collapse dead splits (a kept sibling
@@ -768,20 +769,25 @@ export class Store {
   /** The fallback leaf: a views pane anchored on the first live group (there is
    *  always ≥1 — the workspace can never show an empty tree). Reuses the
    *  canonical `t_v_<gid>` pane when it exists: pulled out of any zone slot and
-   *  its views member restored — a pane has exactly ONE placement. */
+   *  its views member restored — a pane has exactly ONE placement, and a unit
+   *  exactly ONE pane (a persisted state that parked the unit elsewhere is
+   *  pulled back). */
   private viewsAnchorLeaf(): AreaNode {
     const gid = this.state.viewGroups[0]?.id ?? "g0";
     const tid = `t_v_${gid}`;
     const d = this.state.layout.dock;
     const unit = unitOfViews(gid);
-    const pane = d.panes[tid];
-    if (pane) {
-      for (const z of ["left", "right", "bottom"] as DockZoneId[])
-        d[z].panes = d[z].panes.filter((t) => t !== tid);
-      if (!pane.members.includes(unit)) { pane.members.push(unit); pane.active ??= unit; }
-    } else {
-      d.panes[tid] = { id: tid, members: [unit], active: unit };
+    const prior = this.paneTidOfUnit(unit);
+    if (prior && prior !== tid) {
+      const src = d.panes[prior];
+      src.members = src.members.filter((m) => m !== unit);
+      if (src.active === unit) src.active = src.members[0] ?? null;
     }
+    for (const z of ["left", "right", "bottom"] as DockZoneId[])
+      d[z].panes = d[z].panes.filter((t) => t !== tid);
+    const pane = d.panes[tid] ??= { id: tid, members: [], active: null };
+    if (!pane.members.includes(unit)) pane.members.push(unit);
+    pane.active ??= unit;
     return { kind: "pane", tid };
   }
 
@@ -806,12 +812,27 @@ export class Store {
   }
 
   /** The tree always keeps a views anchor (≥1 pane holding a views unit — the
-   *  "No view open" home). A `t_v_<gid>` leaf that LOST its views member gets
-   *  it back in place — appending a fresh leaf for an already-placed tid would
-   *  put one pane in two spots. Otherwise append the anchor on the right. */
+   *  "No view open" home). Dead leaves (missing/emptied panes, duplicate tids)
+   *  drop first; a `t_v_<gid>` leaf that LOST its views member gets it back in
+   *  place — appending a fresh leaf for an already-placed tid would put one
+   *  pane in two spots. Otherwise append the anchor on the right. */
   ensureViewLeaf(area: AreaNode | null): AreaNode {
     const d = this.state.layout.dock;
     const gid = this.state.viewGroups[0]?.id ?? "g0";
+    const seen = new Set<string>();
+    const clean = (n: AreaNode | null): AreaNode | null => {
+      if (!n) return null;
+      if (n.kind === "pane") {
+        if (seen.has(n.tid) || !(d.panes[n.tid]?.members.length)) return null;
+        seen.add(n.tid);
+        return n;
+      }
+      const kept = n.children.map(clean).filter((c): c is AreaNode => !!c);
+      if (!kept.length) return null;
+      if (kept.length === 1) return kept[0];
+      return { ...n, children: kept };
+    };
+    area = clean(area);
     const hasViews = (n: AreaNode): boolean => {
       if (n.kind === "split") return n.children.some(hasViews);
       const pane = n.kind === "pane" ? d.panes[n.tid] : undefined;
@@ -1777,8 +1798,10 @@ export class Store {
   }
 
   /** Move a member unit into a zone (merge into its pane as a tab, made
-   *  active). No-op→activate to the same zone. */
+   *  active). No-op→activate to the same zone. Views units never leave the
+   *  workspace tree — the anchor must not be stealable. */
   moveUnitToZone(unit: PaneUnit, zone: DockZoneId) {
+    if (unitGid(unit)) return;
     const d = this.state.layout.dock;
     const loc = this.unitLocation(unit);
     if (loc?.kind === "zone" && loc.zone === zone) { this.activateToolTab(loc.tid, unit); return; }
@@ -1832,7 +1855,7 @@ export class Store {
   syncDockMembership(): boolean {
     const s = this.state;
     const d = s.layout.dock;
-    let changed = false;
+    let changed = false, treeChanged = false;
     for (const name of Object.keys(s.dockVisible) as (keyof AppState["dockVisible"])[]) {
       if (name === "rules") continue;   // rules is a subpane of each views unit, not a dock member
       const unit = unitOfPanel(name);
@@ -1844,9 +1867,14 @@ export class Store {
         if (loc.kind === "zone") d.lastZone[name] = loc.zone;
         this.detachUnit(loc.tid, unit);
         changed = true;
+        if (loc.kind === "leaf") treeChanged = true;
       }
     }
     if (changed) this.saveLayout();
+    // A leaf-sourced detach pruned the tree — ViewArea rebuilds on notify only,
+    // and callers reaching here via applyDockVisibility may not notify (e.g. the
+    // om-assistant-visibility path). Same convention as moveUnitToZone.
+    if (treeChanged) this.notify();
     return changed;
   }
 

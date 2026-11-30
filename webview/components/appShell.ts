@@ -274,7 +274,9 @@ export class AppShell {
     // Saved layout first: panel renders already check whether it is collapsed.
     const layout = this.store.state.layout;
     Object.assign(layout, sanitizeLayout(this.store.api.loadUiState()?.layout));
-    if (layout.area) this.store.state.viewArea = this.store.ensureViewLeaf(layout.area);
+    // ensureViewLeaf prunes dead/dup leaves, re-anchors the views member — the
+    // persisted or default tree alike.
+    this.store.state.viewArea = this.store.ensureViewLeaf(layout.area ?? this.store.state.viewArea);
 
     this.buildBody();
     // Tools → Options → "Dockable panels" swaps the body between zone and legacy layout.
@@ -407,7 +409,7 @@ export class AppShell {
       rulePanelEl.hidden = bottomSplit.el.hidden = !vis.rules;
       left.hidden = !(vis.browser || vis.info || vis.format);
       leftSplit.el.hidden = left.hidden;
-      if (docks.assistant) docks.assistant.hidden = !vis.assistant || !this.store.state.options.assistant;
+      if (docks.assistant) docks.assistant.hidden = !vis.assistant;
       right.hidden = !(vis.perf || vis.timeline || (docks.assistant && !docks.assistant.hidden));
       window.dispatchEvent(new Event("om-assistant-sync"));
       const turnedOn = (["browser", "info", "format"] as const).some((n) => vis[n] && !prevVis[n]);
@@ -441,7 +443,7 @@ export class AppShell {
     }
     const dv = this.store.state.dockVisible;
     for (const n of Object.keys(dv) as DockName[]) { if (n !== "rules") dv[n] = members.has(n); }
-    if (window.omAssistantPanel) dv.assistant = members.has("assistant") && this.store.state.options.assistant;
+    if (window.omAssistantPanel) dv.assistant = members.has("assistant");
 
     this.perf = new PerformanceWatch(this.store);
     const toolRef = (el: HTMLElement, title: string): DockPanelRef =>
@@ -528,12 +530,14 @@ export class AppShell {
       if (layout.rulePanelCollapsed && !(e.target as HTMLElement).closest(".lower-tab")) bottomSplit.beginDrag(e, zones.bottom.tabsEl);
     });
     // Zone visibility: empty zones (and their splitters) hide so the grid takes the space;
-    // a zone that gains members while collapsed expands.
+    // a zone that gains members while collapsed expands. Membership changes reach this
+    // through ctl.reconcile() — drops, menus and store notifies alike.
     const syncZoneChrome = () => {
       leftSplit.el.hidden = dock.left.panes.length === 0;
       rightSplit.el.hidden = dock.right.panes.length === 0;
       bottomSplit.el.hidden = dock.bottom.panes.length === 0;
     };
+    ctl.onZoneChrome = syncZoneChrome;
 
     // Mask experimental panels before the first reconcile — a persisted dock that lists
     // them must not flash them for a frame while the option is off.
@@ -550,7 +554,6 @@ export class AppShell {
       // Experimental panels have no enabled View-menu path while the option is off —
       // masking the flag makes membership drop them (they re-dock from lastZone on re-show).
       if (!this.store.state.options.advancedPanels) { dv.perf = false; dv.timeline = false; }
-      if (window.omAssistantPanel && !this.store.state.options.assistant) dv.assistant = false;
       const before = DOCK_ZONE_IDS.map((z) => dock[z].panes.length);
       if (!this.store.syncDockMembership()) return;
       ctl.reconcile();
@@ -566,7 +569,7 @@ export class AppShell {
     this.store.subscribe(applyDockVisibility);
     const assistantVisibility = (e: Event) => {
       if (!panels.assistant) return;
-      dv.assistant = !!(e as CustomEvent).detail && this.store.state.options.assistant;
+      dv.assistant = !!(e as CustomEvent).detail;
       applyDockVisibility();
       if (dv.assistant) {
         const loc = this.store.unitLocation(unitOfPanel("assistant"));
@@ -884,6 +887,9 @@ export class AppShell {
       { label: "Format Toolbox", checked: s.dockVisible.format, fn: () => this.store.toggleDock("format"), ...NOT_IN_MVP },
       gated({ label: "Performance Watch", checked: s.dockVisible.perf && adv, fn: () => this.store.toggleDock("perf") }),
       gated({ label: "Timeline", checked: s.dockVisible.timeline && adv, fn: () => this.store.toggleDock("timeline") }),
+      // Host-supplied tool pane (om-tools-web only) — absent hosts get no item.
+      // Tools → Options gates the floating Assistant button, NOT this item.
+      ...(window.omAssistantPanel ? [{ label: "Assistant", checked: s.dockVisible.assistant, fn: () => this.store.toggleDock("assistant") } as MenuItem] : []),
       // Docked: toggles the focused pane's rules subpane. Legacy: hides the fixed panel.
       { label: "Rule Panel", checked: s.options.docking ? this.store.groupRulesOpen() : s.dockVisible.rules,
         fn: () => { if (s.options.docking) this.store.toggleGroupRules(); else this.store.toggleDock("rules"); } },
