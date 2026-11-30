@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.36
+
+- **Surgical notify**: store notifies carry a reason; the Model Browser
+  skips selection/stats and updates the active-view row on focus — cell
+  navigation no longer rebuilds the tree, re-opens collapsed roots, or
+  resets scroll. Collapsed root branches persist across refreshes.
+- Pane reconcile re-appends members only on real order changes
+  (descendant scroll preserved); cell drag-select bails on the `buttons`
+  bitmask — a mouseup on the scrollbar/outside no longer sticks the drag.
+
 ## 0.1.35
 
 - **Function catalog**: YAML-per-function authoring compiled to JSON
