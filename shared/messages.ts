@@ -123,7 +123,7 @@ export interface PickFileParams {
 
 /** Dockable tool-window ids. `"rules"` is the bottom Rule Panel; the others match the
  *  `dockVisible` keys in AppState. */
-export type DockPanelId = "browser" | "info" | "format" | "perf" | "timeline" | "rules" | "assistant";
+export type DockPanelId = "browser" | "info" | "format" | "perf" | "timeline" | "rules" | "assistant" | "flow";
 
 /** Edge dock zones (Quantrix-style): panels tab-stack inside a zone, one visible at a time. */
 export type DockZoneId = "left" | "right" | "bottom";
@@ -168,21 +168,22 @@ export interface DockLayout {
   lastZone: Record<DockPanelId, DockZoneId>;
 }
 
-/** Default zone membership mirrors the default panel visibility: only Model Browser
- *  shows on first run (info/format/perf/timeline stay in `lastZone` so they re-dock
- *  in their Quantrix home when enabled). */
+/** Default zone membership mirrors the default panel visibility: Model Browser left,
+ *  Flow (Calculation Flow) docked as a full-width bottom pane; info/format/perf/
+ *  timeline/assistant stay in `lastZone` so they re-dock in their Quantrix home
+ *  when enabled. Persisted layouts do NOT gain t_flow on load (same shipped-stance
+ *  as perf/timeline) — it appears via the View menu. */
 export const DEFAULT_DOCK: DockLayout = {
   left: { panes: ["t_browser"] },
   right: { panes: [] },
-  // The bottom zone starts empty: rules is a subpane of each view group (aggregate
-  // panes), not a dock member. lastZone keeps a slot so persisted layouts stay valid.
-  bottom: { panes: [] },
+  bottom: { panes: ["t_flow"] },
   panes: {
     t_browser: { id: "t_browser", members: ["p:browser"], active: "p:browser" },
+    t_flow: { id: "t_flow", members: ["p:flow"], active: "p:flow" },
     // The solo views pane — leaf `t_v_g0` in the default workspace tree.
     t_v_g0: { id: "t_v_g0", members: ["v:g0"], active: "v:g0" },
   },
-  lastZone: { browser: "left", info: "left", format: "left", perf: "right", timeline: "right", assistant: "right", rules: "bottom" },
+  lastZone: { browser: "left", info: "left", format: "left", perf: "right", timeline: "right", assistant: "right", rules: "bottom", flow: "bottom" },
 };
 
 /** The workspace split tree (UiLayout.area / viewArea): every leaf is a pane —
