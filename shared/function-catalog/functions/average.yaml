@@ -1,0 +1,12 @@
+name: AVERAGE
+aliases: ["AVG"]
+description: "Arithmetic mean of the given values."
+syntax: "AVERAGE(values)"
+classification:
+  om:
+    operation: aggregate
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Statistical"
+  quantrix: "Statistical"

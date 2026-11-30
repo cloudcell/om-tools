@@ -1,0 +1,8 @@
+name: RGB
+description: "Hex color string (#rrggbb) from red, green, blue components (0–255)."
+syntax: "RGB(r, g, b)"
+classification:
+  om:
+    operation: compute
+    subject: chromatic
+    determinism: deterministic

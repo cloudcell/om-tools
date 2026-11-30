@@ -1,0 +1,11 @@
+name: "FALSE"
+description: "The logical value FALSE."
+syntax: "FALSE()"
+classification:
+  om:
+    operation: compute
+    subject: logical
+    determinism: deterministic
+familiar:
+  excel: "Logical"
+  quantrix: "Logical"

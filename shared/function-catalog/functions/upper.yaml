@@ -1,0 +1,11 @@
+name: UPPER
+description: "The text with all letters uppercased."
+syntax: "UPPER(text)"
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: "Text"
+  quantrix: "Text"

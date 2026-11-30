@@ -1,0 +1,11 @@
+name: MAX
+description: "Largest of the given values."
+syntax: "MAX(values)"
+classification:
+  om:
+    operation: aggregate
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Statistical"
+  quantrix: "Statistical"

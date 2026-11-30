@@ -1,0 +1,11 @@
+name: OR
+description: "TRUE if any argument is TRUE, otherwise FALSE."
+syntax: "OR(bool1, bool2, ...)"
+classification:
+  om:
+    operation: compute
+    subject: logical
+    determinism: deterministic
+familiar:
+  excel: "Logical"
+  quantrix: "Logical"

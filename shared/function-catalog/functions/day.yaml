@@ -1,0 +1,11 @@
+name: DAY
+description: "Day of the month (1–31) of a date."
+syntax: "DAY(date)"
+classification:
+  om:
+    operation: compute
+    subject: temporal
+    determinism: deterministic
+familiar:
+  excel: "Date & Time"
+  quantrix: "Date & Time"

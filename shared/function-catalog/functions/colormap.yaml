@@ -1,0 +1,8 @@
+name: COLORMAP
+description: "Hex color string from a named palette (viridis, plasma, coolwarm, rdylgn, blues, greens, grayscale) at position clamped to [0, 1]."
+syntax: "COLORMAP(palette, position)"
+classification:
+  om:
+    operation: compute
+    subject: chromatic
+    determinism: deterministic

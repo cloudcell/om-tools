@@ -1,0 +1,11 @@
+name: NOW
+description: "Current date and time."
+syntax: "NOW()"
+classification:
+  om:
+    operation: compute
+    subject: temporal
+    determinism: volatile
+familiar:
+  excel: "Date & Time"
+  quantrix: "Date & Time"

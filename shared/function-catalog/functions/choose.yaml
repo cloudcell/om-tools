@@ -1,0 +1,11 @@
+name: CHOOSE
+description: "The value at the 1-based index within the argument list."
+syntax: "CHOOSE(index, value1, value2, ...)"
+classification:
+  om:
+    operation: select
+    subject: value
+    determinism: deterministic
+familiar:
+  excel: "Lookup & Reference"
+  quantrix: "Lookup & Reference"

@@ -1,0 +1,11 @@
+name: ACOS
+description: "Arccosine of a number, in radians."
+syntax: "ACOS(x)"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Math & Trig"
+  quantrix: "Trigonometric"

@@ -1,0 +1,11 @@
+name: COS
+description: "Cosine of an angle given in radians."
+syntax: "COS(x)"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Math & Trig"
+  quantrix: "Trigonometric"

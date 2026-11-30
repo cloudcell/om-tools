@@ -1,0 +1,8 @@
+name: POS
+description: "1-based position of the item under the evaluating cell along the given dimension."
+syntax: "POS(dimension)"
+classification:
+  om:
+    operation: describe
+    subject: structural
+    determinism: deterministic

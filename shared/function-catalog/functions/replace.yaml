@@ -1,0 +1,11 @@
+name: REPLACE
+description: "Replaces num_chars characters starting at start with new_text."
+syntax: "REPLACE(text, start, num_chars, new_text)"
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: "Text"
+  quantrix: "Text"

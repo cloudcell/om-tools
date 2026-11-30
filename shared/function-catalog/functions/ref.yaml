@@ -1,0 +1,8 @@
+name: REF
+description: "Resolves a reference to the value it points at."
+syntax: "REF(reference)"
+classification:
+  om:
+    operation: select
+    subject: structural
+    determinism: deterministic

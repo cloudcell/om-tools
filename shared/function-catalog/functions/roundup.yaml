@@ -1,0 +1,11 @@
+name: ROUNDUP
+description: "Rounds a number away from zero to the given number of digits."
+syntax: "ROUNDUP(x, digits)"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Math & Trig"
+  quantrix: "Math"

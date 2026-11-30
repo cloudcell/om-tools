@@ -1,0 +1,11 @@
+name: LOG
+description: "Logarithm of a number in the given base (default 10)."
+syntax: "LOG(x, [base])"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Math & Trig"
+  quantrix: "Math"

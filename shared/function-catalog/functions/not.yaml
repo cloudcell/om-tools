@@ -1,0 +1,11 @@
+name: NOT
+description: "Logical negation of the argument."
+syntax: "NOT(x)"
+classification:
+  om:
+    operation: compute
+    subject: logical
+    determinism: deterministic
+familiar:
+  excel: "Logical"
+  quantrix: "Logical"

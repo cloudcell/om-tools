@@ -1,0 +1,8 @@
+name: HSV2RGB
+description: "Hex color string from hue (degrees), saturation and value (percent)."
+syntax: "HSV2RGB(h, s, v)"
+classification:
+  om:
+    operation: compute
+    subject: chromatic
+    determinism: deterministic

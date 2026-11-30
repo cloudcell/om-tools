@@ -1,0 +1,11 @@
+name: LOWER
+description: "The text with all letters lowercased."
+syntax: "LOWER(text)"
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: "Text"
+  quantrix: "Text"

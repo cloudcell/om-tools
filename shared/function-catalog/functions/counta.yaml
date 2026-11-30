@@ -1,0 +1,11 @@
+name: COUNTA
+description: "Count of non-empty values, regardless of type."
+syntax: "COUNTA(values)"
+classification:
+  om:
+    operation: aggregate
+    subject: value
+    determinism: deterministic
+familiar:
+  excel: "Statistical"
+  quantrix: "Statistical"

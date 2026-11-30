@@ -1,0 +1,8 @@
+name: SLICE
+description: "Item count along the given axis of the range's coordinate space."
+syntax: "SLICE(range, axis)"
+classification:
+  om:
+    operation: describe
+    subject: structural
+    determinism: deterministic

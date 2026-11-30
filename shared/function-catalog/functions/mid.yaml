@@ -1,0 +1,11 @@
+name: MID
+description: "num_chars characters of the text starting at position start."
+syntax: "MID(text, start, num_chars)"
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: "Text"
+  quantrix: "Text"

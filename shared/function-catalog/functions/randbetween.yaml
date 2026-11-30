@@ -1,0 +1,10 @@
+name: RANDBETWEEN
+description: "Random integer between bottom and top, inclusive."
+syntax: "RANDBETWEEN(bottom, top)"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: volatile
+familiar:
+  excel: "Math & Trig"

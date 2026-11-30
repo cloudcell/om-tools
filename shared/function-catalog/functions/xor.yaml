@@ -1,0 +1,10 @@
+name: XOR
+description: "TRUE when an odd number of arguments are TRUE."
+syntax: "XOR(bool1, bool2, ...)"
+classification:
+  om:
+    operation: compute
+    subject: logical
+    determinism: deterministic
+familiar:
+  excel: "Logical"

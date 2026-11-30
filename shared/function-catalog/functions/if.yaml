@@ -1,0 +1,11 @@
+name: IF
+description: "value_if_true when the condition holds, otherwise value_if_false."
+syntax: "IF(condition, value_if_true, value_if_false)"
+classification:
+  om:
+    operation: select
+    subject: value
+    determinism: deterministic
+familiar:
+  excel: "Logical"
+  quantrix: "Logical"

@@ -1,0 +1,8 @@
+name: AXIS_SIZE
+description: "Item count along the given axis of the range's coordinate space."
+syntax: "AXIS_SIZE(range, axis)"
+classification:
+  om:
+    operation: describe
+    subject: structural
+    determinism: deterministic

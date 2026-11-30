@@ -1,0 +1,11 @@
+name: ROUND
+description: "Rounds a number to the given number of digits."
+syntax: "ROUND(x, digits)"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Math & Trig"
+  quantrix: "Math"

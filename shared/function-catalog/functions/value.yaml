@@ -1,0 +1,11 @@
+name: VALUE
+description: "Converts a text string that represents a number to a number."
+syntax: "VALUE(text)"
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: "Text"
+  quantrix: "Text"

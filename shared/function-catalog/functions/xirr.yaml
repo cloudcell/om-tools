@@ -1,0 +1,10 @@
+name: XIRR
+description: "Internal rate of return of cash flows on irregular dates."
+syntax: "XIRR(values, dates, [guess])"
+classification:
+  om:
+    operation: compute
+    subject: financial
+    determinism: deterministic
+familiar:
+  excel: "Financial"

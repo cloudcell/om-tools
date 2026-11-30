@@ -1,0 +1,11 @@
+name: ATAN
+description: "Arctangent of a number, in radians."
+syntax: "ATAN(x)"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Math & Trig"
+  quantrix: "Trigonometric"

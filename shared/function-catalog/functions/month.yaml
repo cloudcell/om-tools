@@ -1,0 +1,11 @@
+name: MONTH
+description: "Month of a date (1 = January … 12 = December)."
+syntax: "MONTH(date)"
+classification:
+  om:
+    operation: compute
+    subject: temporal
+    determinism: deterministic
+familiar:
+  excel: "Date & Time"
+  quantrix: "Date & Time"

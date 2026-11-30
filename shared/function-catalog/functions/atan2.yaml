@@ -1,0 +1,11 @@
+name: ATAN2
+description: "Arctangent of the point (x, y), in radians."
+syntax: "ATAN2(x, y)"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Math & Trig"
+  quantrix: "Trigonometric"

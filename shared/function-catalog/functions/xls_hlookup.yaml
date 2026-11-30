@@ -1,0 +1,12 @@
+name: XLS_HLOOKUP
+also_known_as: ["HLOOKUP (Excel)"]
+description: "Horizontal lookup — Excel-compatible semantics."
+syntax: "XLS_HLOOKUP(key, range, row_offset, [exact])"
+classification:
+  om:
+    operation: select
+    subject: structural
+    determinism: deterministic
+familiar:
+  excel: "Lookup & Reference"
+  quantrix: "Lookup & Reference"

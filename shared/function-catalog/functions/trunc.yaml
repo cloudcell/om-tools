@@ -1,0 +1,11 @@
+name: TRUNC
+description: "Truncates a number to the given precision by removing the fractional part."
+syntax: "TRUNC(x, [digits])"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Math & Trig"
+  quantrix: "Math"

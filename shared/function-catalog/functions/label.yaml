@@ -1,0 +1,10 @@
+name: LABEL
+description: "Name of the item under the evaluating cell along the current (or given) dimension."
+syntax: "LABEL([dimension])"
+classification:
+  om:
+    operation: describe
+    subject: structural
+    determinism: deterministic
+familiar:
+  quantrix: "Structural"

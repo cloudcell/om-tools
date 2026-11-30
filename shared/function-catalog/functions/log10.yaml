@@ -1,0 +1,11 @@
+name: LOG10
+description: "Base-10 logarithm of a number."
+syntax: "LOG10(x)"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Math & Trig"
+  quantrix: "Math"

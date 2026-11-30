@@ -1,0 +1,10 @@
+name: WEEKDAY
+description: "Day of the week for a date (numbering per type)."
+syntax: "WEEKDAY(date, [type])"
+classification:
+  om:
+    operation: compute
+    subject: temporal
+    determinism: deterministic
+familiar:
+  excel: "Date & Time"

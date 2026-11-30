@@ -1,0 +1,11 @@
+name: CODE
+description: "Numeric code of the first character of the text."
+syntax: "CODE(text)"
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: "Text"
+  quantrix: "Text"

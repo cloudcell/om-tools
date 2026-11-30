@@ -1,0 +1,12 @@
+name: JOIN
+also_known_as: ["TEXTJOIN (Excel)"]
+description: "Concatenates list values into text, inserting the separator (default ',')."
+syntax: "JOIN([separator,] value1, value2, ...)"
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: "Text"
+  quantrix: "Text"

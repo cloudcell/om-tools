@@ -1,0 +1,12 @@
+name: XLS_INDEX
+also_known_as: ["INDEX (Excel)"]
+description: "Index into a range — Excel-compatible semantics."
+syntax: "XLS_INDEX(range, position)"
+classification:
+  om:
+    operation: select
+    subject: structural
+    determinism: deterministic
+familiar:
+  excel: "Lookup & Reference"
+  quantrix: "Lookup & Reference"

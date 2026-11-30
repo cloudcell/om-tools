@@ -1,0 +1,11 @@
+name: NPV
+description: "Net present value of a series of cash flows at a discount rate."
+syntax: "NPV(rate, values)"
+classification:
+  om:
+    operation: compute
+    subject: financial
+    determinism: deterministic
+familiar:
+  excel: "Financial"
+  quantrix: "Financial"

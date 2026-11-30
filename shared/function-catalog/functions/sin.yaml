@@ -1,0 +1,11 @@
+name: SIN
+description: "Sine of an angle given in radians."
+syntax: "SIN(x)"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Math & Trig"
+  quantrix: "Trigonometric"

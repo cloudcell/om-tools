@@ -1,0 +1,11 @@
+name: EOMONTH
+description: "Last day of the month that is months before/after the date."
+syntax: "EOMONTH(date, months)"
+classification:
+  om:
+    operation: compute
+    subject: temporal
+    determinism: deterministic
+familiar:
+  excel: "Date & Time"
+  quantrix: "Date & Time"

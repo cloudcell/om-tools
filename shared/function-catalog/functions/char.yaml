@@ -1,0 +1,11 @@
+name: CHAR
+description: "Character for the given character-set code."
+syntax: "CHAR(code)"
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: "Text"
+  quantrix: "Text"

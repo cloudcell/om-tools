@@ -1,0 +1,11 @@
+name: POWER
+description: "Base raised to the given exponent."
+syntax: "POWER(base, exponent)"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Math & Trig"
+  quantrix: "Math"

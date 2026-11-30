@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OM function-catalog entry",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "description",
+    "syntax",
+    "classification"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9_]*$"
+    },
+    "aliases": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Z][A-Z0-9_]*$"
+      },
+      "uniqueItems": true
+    },
+    "also_known_as": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "description": {
+      "type": "string",
+      "minLength": 10
+    },
+    "syntax": {
+      "type": "string",
+      "minLength": 3
+    },
+    "classification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "om"
+      ],
+      "properties": {
+        "om": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operation",
+            "subject",
+            "determinism"
+          ],
+          "properties": {
+            "operation": {
+              "type": "string"
+            },
+            "subject": {
+              "type": "string"
+            },
+            "determinism": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "familiar": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  }
+}

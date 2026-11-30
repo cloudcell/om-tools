@@ -1,0 +1,11 @@
+name: LOOKUP
+description: "Locates key along search_axis of the range and returns the value at return_offset."
+syntax: "LOOKUP(key, range, search_axis, return_offset, [exact])"
+classification:
+  om:
+    operation: select
+    subject: structural
+    determinism: deterministic
+familiar:
+  excel: "Lookup & Reference"
+  quantrix: "Lookup & Reference"

@@ -1,0 +1,11 @@
+name: INDEX
+description: "The value at the given position within the range."
+syntax: "INDEX(range, position)"
+classification:
+  om:
+    operation: select
+    subject: structural
+    determinism: deterministic
+familiar:
+  excel: "Lookup & Reference"
+  quantrix: "Lookup & Reference"

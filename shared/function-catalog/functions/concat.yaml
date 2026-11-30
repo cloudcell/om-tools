@@ -1,0 +1,11 @@
+name: CONCAT
+description: "Joins text values into one string."
+syntax: "CONCAT(text1, text2, ...)"
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: "Text"
+  quantrix: "Text"

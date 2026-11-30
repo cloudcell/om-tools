@@ -1,0 +1,12 @@
+name: XLS_VLOOKUP
+also_known_as: ["VLOOKUP (Excel)"]
+description: "Vertical lookup — Excel-compatible semantics."
+syntax: "XLS_VLOOKUP(key, range, col_offset, [exact])"
+classification:
+  om:
+    operation: select
+    subject: structural
+    determinism: deterministic
+familiar:
+  excel: "Lookup & Reference"
+  quantrix: "Lookup & Reference"

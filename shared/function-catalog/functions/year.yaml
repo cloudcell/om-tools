@@ -1,0 +1,11 @@
+name: YEAR
+description: "Year of a date."
+syntax: "YEAR(date)"
+classification:
+  om:
+    operation: compute
+    subject: temporal
+    determinism: deterministic
+familiar:
+  excel: "Date & Time"
+  quantrix: "Date & Time"

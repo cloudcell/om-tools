@@ -1,0 +1,11 @@
+name: FLOOR
+description: "Rounds a number down to the nearest multiple of significance."
+syntax: "FLOOR(x, significance)"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Math & Trig"
+  quantrix: "Math"

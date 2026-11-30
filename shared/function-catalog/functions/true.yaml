@@ -1,0 +1,11 @@
+name: "TRUE"
+description: "The logical value TRUE."
+syntax: "TRUE()"
+classification:
+  om:
+    operation: compute
+    subject: logical
+    determinism: deterministic
+familiar:
+  excel: "Logical"
+  quantrix: "Logical"

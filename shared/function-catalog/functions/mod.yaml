@@ -1,0 +1,11 @@
+name: MOD
+description: "Remainder after division; result has the sign of the divisor."
+syntax: "MOD(x, divisor)"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Math & Trig"
+  quantrix: "Math"

@@ -1,0 +1,11 @@
+name: SIGN
+description: "Sign of a number: -1, 0, or +1."
+syntax: "SIGN(x)"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Math & Trig"
+  quantrix: "Math"

@@ -1,0 +1,11 @@
+name: LEFT
+description: "First num_chars characters of the text (default 1)."
+syntax: "LEFT(text, [num_chars])"
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: "Text"
+  quantrix: "Text"

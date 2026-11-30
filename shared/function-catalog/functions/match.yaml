@@ -1,0 +1,11 @@
+name: MATCH
+description: "Position of the first occurrence of value within the range (exact match only)."
+syntax: "MATCH(value, range, [0])"
+classification:
+  om:
+    operation: describe
+    subject: structural
+    determinism: deterministic
+familiar:
+  excel: "Lookup & Reference"
+  quantrix: "Lookup & Reference"

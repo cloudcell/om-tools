@@ -1,0 +1,11 @@
+name: XLS_COLUMNS
+also_known_as: ["COLUMNS (Excel)"]
+description: "Item count along the second axis — Excel-compatible semantics."
+syntax: "XLS_COLUMNS(range)"
+classification:
+  om:
+    operation: describe
+    subject: structural
+    determinism: deterministic
+familiar:
+  excel: "Lookup & Reference"

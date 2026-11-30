@@ -1,0 +1,11 @@
+name: LEN
+description: "Number of characters in the text."
+syntax: "LEN(text)"
+classification:
+  om:
+    operation: compute
+    subject: textual
+    determinism: deterministic
+familiar:
+  excel: "Text"
+  quantrix: "Text"

@@ -1,0 +1,10 @@
+name: IFERROR
+description: "The value, or fallback when evaluating it produces an error."
+syntax: "IFERROR(value, fallback)"
+classification:
+  om:
+    operation: select
+    subject: value
+    determinism: deterministic
+familiar:
+  excel: "Logical"

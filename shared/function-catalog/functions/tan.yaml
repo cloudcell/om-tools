@@ -1,0 +1,11 @@
+name: TAN
+description: "Tangent of an angle given in radians."
+syntax: "TAN(x)"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Math & Trig"
+  quantrix: "Trigonometric"

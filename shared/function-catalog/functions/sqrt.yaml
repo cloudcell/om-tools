@@ -1,0 +1,11 @@
+name: SQRT
+description: "Square root of a non-negative number."
+syntax: "SQRT(x)"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Math & Trig"
+  quantrix: "Math"

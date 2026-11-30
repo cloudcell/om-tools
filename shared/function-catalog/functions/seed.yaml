@@ -1,0 +1,8 @@
+name: SEED
+description: "Sets the PRNG seed that RAND/RANDBETWEEN draw from — makes random sequences reproducible. Returns the argument."
+syntax: "SEED(n)"
+classification:
+  om:
+    operation: control
+    subject: systemic
+    determinism: stateful

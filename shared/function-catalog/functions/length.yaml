@@ -1,0 +1,8 @@
+name: LENGTH
+description: "Item count along the first axis of the range's coordinate space."
+syntax: "LENGTH(range)"
+classification:
+  om:
+    operation: describe
+    subject: structural
+    determinism: deterministic

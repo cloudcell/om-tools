@@ -1,0 +1,11 @@
+name: INT
+description: "Rounds a number down to the nearest integer."
+syntax: "INT(x)"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Math & Trig"
+  quantrix: "Math"

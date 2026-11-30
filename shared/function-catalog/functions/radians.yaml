@@ -1,0 +1,11 @@
+name: RADIANS
+description: "Converts degrees to radians."
+syntax: "RADIANS(x)"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Math & Trig"
+  quantrix: "Trigonometric"

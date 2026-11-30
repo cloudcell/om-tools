@@ -1,0 +1,1659 @@
+{
+  "schemaVersion": 1,
+  "generated": {
+    "tool": "679f4ee",
+    "engine": "6b06da7",
+    "engineFunctions": 102
+  },
+  "domains": {
+    "operation": {
+      "question": "What does the function do?",
+      "tags": [
+        "aggregate",
+        "compute",
+        "select",
+        "describe",
+        "control"
+      ]
+    },
+    "subject": {
+      "question": "What is the function concerned with?",
+      "tags": [
+        "numeric",
+        "textual",
+        "logical",
+        "temporal",
+        "financial",
+        "structural",
+        "chromatic",
+        "systemic",
+        "value"
+      ]
+    },
+    "determinism": {
+      "question": "Does the result depend on evaluation state beyond its inputs?",
+      "tags": [
+        "deterministic",
+        "volatile",
+        "stateful"
+      ]
+    }
+  },
+  "vocabularies": {
+    "excel": [
+      "Compatibility",
+      "Cube",
+      "Database",
+      "Date & Time",
+      "Engineering",
+      "Financial",
+      "Information",
+      "Logical",
+      "Lookup & Reference",
+      "Math & Trig",
+      "Statistical",
+      "Text",
+      "Web"
+    ],
+    "quantrix": [
+      "Date & Time",
+      "Financial",
+      "Information",
+      "Logical",
+      "Lookup & Reference",
+      "Math",
+      "Probability Distribution",
+      "Statistical",
+      "Structural",
+      "Text",
+      "Trigonometric"
+    ]
+  },
+  "aliasIndex": {
+    "AVG": "AVERAGE"
+  },
+  "knownAsIndex": {
+    "TEXTJOIN (Excel)": "JOIN",
+    "COLUMNS (Excel)": "XLS_COLUMNS",
+    "HLOOKUP (Excel)": "XLS_HLOOKUP",
+    "INDEX (Excel)": "XLS_INDEX",
+    "ROWS (Excel)": "XLS_ROWS",
+    "VLOOKUP (Excel)": "XLS_VLOOKUP"
+  },
+  "functions": {
+    "ABS": {
+      "name": "ABS",
+      "description": "Absolute value of a number.",
+      "syntax": "ABS(x)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Math"
+      }
+    },
+    "ACOS": {
+      "name": "ACOS",
+      "description": "Arccosine of a number, in radians.",
+      "syntax": "ACOS(x)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Trigonometric"
+      }
+    },
+    "AND": {
+      "name": "AND",
+      "description": "TRUE if all arguments are TRUE, otherwise FALSE.",
+      "syntax": "AND(bool1, bool2, ...)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "logical",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Logical",
+        "quantrix": "Logical"
+      }
+    },
+    "ASIN": {
+      "name": "ASIN",
+      "description": "Arcsine of a number, in radians.",
+      "syntax": "ASIN(x)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Trigonometric"
+      }
+    },
+    "ATAN": {
+      "name": "ATAN",
+      "description": "Arctangent of a number, in radians.",
+      "syntax": "ATAN(x)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Trigonometric"
+      }
+    },
+    "ATAN2": {
+      "name": "ATAN2",
+      "description": "Arctangent of the point (x, y), in radians.",
+      "syntax": "ATAN2(x, y)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Trigonometric"
+      }
+    },
+    "AVERAGE": {
+      "name": "AVERAGE",
+      "description": "Arithmetic mean of the given values.",
+      "syntax": "AVERAGE(values)",
+      "classification": {
+        "om": {
+          "operation": "aggregate",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "aliases": [
+        "AVG"
+      ],
+      "familiar": {
+        "excel": "Statistical",
+        "quantrix": "Statistical"
+      }
+    },
+    "AXIS_SIZE": {
+      "name": "AXIS_SIZE",
+      "description": "Item count along the given axis of the range's coordinate space.",
+      "syntax": "AXIS_SIZE(range, axis)",
+      "classification": {
+        "om": {
+          "operation": "describe",
+          "subject": "structural",
+          "determinism": "deterministic"
+        }
+      }
+    },
+    "CEILING": {
+      "name": "CEILING",
+      "description": "Rounds a number up to the nearest multiple of significance.",
+      "syntax": "CEILING(x, significance)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Math"
+      }
+    },
+    "CHAR": {
+      "name": "CHAR",
+      "description": "Character for the given character-set code.",
+      "syntax": "CHAR(code)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "textual",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Text",
+        "quantrix": "Text"
+      }
+    },
+    "CHOOSE": {
+      "name": "CHOOSE",
+      "description": "The value at the 1-based index within the argument list.",
+      "syntax": "CHOOSE(index, value1, value2, ...)",
+      "classification": {
+        "om": {
+          "operation": "select",
+          "subject": "value",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Lookup & Reference",
+        "quantrix": "Lookup & Reference"
+      }
+    },
+    "CLEAR_SEED": {
+      "name": "CLEAR_SEED",
+      "description": "Clears the function PRNG seed, reverting RAND/RANDBETWEEN to a time-seeded stream.",
+      "syntax": "CLEAR_SEED()",
+      "classification": {
+        "om": {
+          "operation": "control",
+          "subject": "systemic",
+          "determinism": "stateful"
+        }
+      }
+    },
+    "CODE": {
+      "name": "CODE",
+      "description": "Numeric code of the first character of the text.",
+      "syntax": "CODE(text)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "textual",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Text",
+        "quantrix": "Text"
+      }
+    },
+    "COLORMAP": {
+      "name": "COLORMAP",
+      "description": "Hex color string from a named palette (viridis, plasma, coolwarm, rdylgn, blues, greens, grayscale) at position clamped to [0, 1].",
+      "syntax": "COLORMAP(palette, position)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "chromatic",
+          "determinism": "deterministic"
+        }
+      }
+    },
+    "CONCAT": {
+      "name": "CONCAT",
+      "description": "Joins text values into one string.",
+      "syntax": "CONCAT(text1, text2, ...)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "textual",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Text",
+        "quantrix": "Text"
+      }
+    },
+    "CONCATENATE": {
+      "name": "CONCATENATE",
+      "description": "Joins text values into one string.",
+      "syntax": "CONCATENATE(text1, text2, ...)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "textual",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Text",
+        "quantrix": "Text"
+      }
+    },
+    "COS": {
+      "name": "COS",
+      "description": "Cosine of an angle given in radians.",
+      "syntax": "COS(x)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Trigonometric"
+      }
+    },
+    "COUNT": {
+      "name": "COUNT",
+      "description": "Count of numeric values in the given values.",
+      "syntax": "COUNT(values)",
+      "classification": {
+        "om": {
+          "operation": "aggregate",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Statistical",
+        "quantrix": "Statistical"
+      }
+    },
+    "COUNTA": {
+      "name": "COUNTA",
+      "description": "Count of non-empty values, regardless of type.",
+      "syntax": "COUNTA(values)",
+      "classification": {
+        "om": {
+          "operation": "aggregate",
+          "subject": "value",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Statistical",
+        "quantrix": "Statistical"
+      }
+    },
+    "COUNTIF": {
+      "name": "COUNTIF",
+      "description": "Count of cells in range that satisfy the criterion.",
+      "syntax": "COUNTIF(range, criterion)",
+      "classification": {
+        "om": {
+          "operation": "aggregate",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Statistical",
+        "quantrix": "Statistical"
+      }
+    },
+    "COUNTIFS": {
+      "name": "COUNTIFS",
+      "description": "Count of cells satisfying all range/criterion pairs.",
+      "syntax": "COUNTIFS(range1, criterion1, ...)",
+      "classification": {
+        "om": {
+          "operation": "aggregate",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Statistical"
+      }
+    },
+    "DATE": {
+      "name": "DATE",
+      "description": "Date value from the given year, month, and day.",
+      "syntax": "DATE(year, month, day)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "temporal",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Date & Time",
+        "quantrix": "Date & Time"
+      }
+    },
+    "DAY": {
+      "name": "DAY",
+      "description": "Day of the month (1–31) of a date.",
+      "syntax": "DAY(date)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "temporal",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Date & Time",
+        "quantrix": "Date & Time"
+      }
+    },
+    "DEGREES": {
+      "name": "DEGREES",
+      "description": "Converts radians to degrees.",
+      "syntax": "DEGREES(x)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Trigonometric"
+      }
+    },
+    "EOMONTH": {
+      "name": "EOMONTH",
+      "description": "Last day of the month that is months before/after the date.",
+      "syntax": "EOMONTH(date, months)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "temporal",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Date & Time",
+        "quantrix": "Date & Time"
+      }
+    },
+    "EXP": {
+      "name": "EXP",
+      "description": "Euler's number raised to the given power.",
+      "syntax": "EXP(x)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Math"
+      }
+    },
+    "FALSE": {
+      "name": "FALSE",
+      "description": "The logical value FALSE.",
+      "syntax": "FALSE()",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "logical",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Logical",
+        "quantrix": "Logical"
+      }
+    },
+    "FIND": {
+      "name": "FIND",
+      "description": "Position of the first occurrence of find_text within within_text (case-sensitive).",
+      "syntax": "FIND(find_text, within_text, [start])",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "textual",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Text",
+        "quantrix": "Text"
+      }
+    },
+    "FLOOR": {
+      "name": "FLOOR",
+      "description": "Rounds a number down to the nearest multiple of significance.",
+      "syntax": "FLOOR(x, significance)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Math"
+      }
+    },
+    "HSV2RGB": {
+      "name": "HSV2RGB",
+      "description": "Hex color string from hue (degrees), saturation and value (percent).",
+      "syntax": "HSV2RGB(h, s, v)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "chromatic",
+          "determinism": "deterministic"
+        }
+      }
+    },
+    "IF": {
+      "name": "IF",
+      "description": "value_if_true when the condition holds, otherwise value_if_false.",
+      "syntax": "IF(condition, value_if_true, value_if_false)",
+      "classification": {
+        "om": {
+          "operation": "select",
+          "subject": "value",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Logical",
+        "quantrix": "Logical"
+      }
+    },
+    "IFERROR": {
+      "name": "IFERROR",
+      "description": "The value, or fallback when evaluating it produces an error.",
+      "syntax": "IFERROR(value, fallback)",
+      "classification": {
+        "om": {
+          "operation": "select",
+          "subject": "value",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Logical"
+      }
+    },
+    "INDEX": {
+      "name": "INDEX",
+      "description": "The value at the given position within the range.",
+      "syntax": "INDEX(range, position)",
+      "classification": {
+        "om": {
+          "operation": "select",
+          "subject": "structural",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Lookup & Reference",
+        "quantrix": "Lookup & Reference"
+      }
+    },
+    "INT": {
+      "name": "INT",
+      "description": "Rounds a number down to the nearest integer.",
+      "syntax": "INT(x)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Math"
+      }
+    },
+    "IRR": {
+      "name": "IRR",
+      "description": "Internal rate of return of a series of cash flows.",
+      "syntax": "IRR(values, [guess])",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "financial",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Financial",
+        "quantrix": "Financial"
+      }
+    },
+    "JOIN": {
+      "name": "JOIN",
+      "description": "Concatenates list values into text, inserting the separator (default ',').",
+      "syntax": "JOIN([separator,] value1, value2, ...)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "textual",
+          "determinism": "deterministic"
+        }
+      },
+      "also_known_as": [
+        "TEXTJOIN (Excel)"
+      ],
+      "familiar": {
+        "excel": "Text",
+        "quantrix": "Text"
+      }
+    },
+    "LABEL": {
+      "name": "LABEL",
+      "description": "Name of the item under the evaluating cell along the current (or given) dimension.",
+      "syntax": "LABEL([dimension])",
+      "classification": {
+        "om": {
+          "operation": "describe",
+          "subject": "structural",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "quantrix": "Structural"
+      }
+    },
+    "LEFT": {
+      "name": "LEFT",
+      "description": "First num_chars characters of the text (default 1).",
+      "syntax": "LEFT(text, [num_chars])",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "textual",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Text",
+        "quantrix": "Text"
+      }
+    },
+    "LEN": {
+      "name": "LEN",
+      "description": "Number of characters in the text.",
+      "syntax": "LEN(text)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "textual",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Text",
+        "quantrix": "Text"
+      }
+    },
+    "LENGTH": {
+      "name": "LENGTH",
+      "description": "Item count along the first axis of the range's coordinate space.",
+      "syntax": "LENGTH(range)",
+      "classification": {
+        "om": {
+          "operation": "describe",
+          "subject": "structural",
+          "determinism": "deterministic"
+        }
+      }
+    },
+    "LN": {
+      "name": "LN",
+      "description": "Natural logarithm of a number.",
+      "syntax": "LN(x)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig"
+      }
+    },
+    "LOG": {
+      "name": "LOG",
+      "description": "Logarithm of a number in the given base (default 10).",
+      "syntax": "LOG(x, [base])",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Math"
+      }
+    },
+    "LOG10": {
+      "name": "LOG10",
+      "description": "Base-10 logarithm of a number.",
+      "syntax": "LOG10(x)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Math"
+      }
+    },
+    "LOOKUP": {
+      "name": "LOOKUP",
+      "description": "Locates key along search_axis of the range and returns the value at return_offset.",
+      "syntax": "LOOKUP(key, range, search_axis, return_offset, [exact])",
+      "classification": {
+        "om": {
+          "operation": "select",
+          "subject": "structural",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Lookup & Reference",
+        "quantrix": "Lookup & Reference"
+      }
+    },
+    "LOWER": {
+      "name": "LOWER",
+      "description": "The text with all letters lowercased.",
+      "syntax": "LOWER(text)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "textual",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Text",
+        "quantrix": "Text"
+      }
+    },
+    "MATCH": {
+      "name": "MATCH",
+      "description": "Position of the first occurrence of value within the range (exact match only).",
+      "syntax": "MATCH(value, range, [0])",
+      "classification": {
+        "om": {
+          "operation": "describe",
+          "subject": "structural",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Lookup & Reference",
+        "quantrix": "Lookup & Reference"
+      }
+    },
+    "MAX": {
+      "name": "MAX",
+      "description": "Largest of the given values.",
+      "syntax": "MAX(values)",
+      "classification": {
+        "om": {
+          "operation": "aggregate",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Statistical",
+        "quantrix": "Statistical"
+      }
+    },
+    "MID": {
+      "name": "MID",
+      "description": "num_chars characters of the text starting at position start.",
+      "syntax": "MID(text, start, num_chars)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "textual",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Text",
+        "quantrix": "Text"
+      }
+    },
+    "MIN": {
+      "name": "MIN",
+      "description": "Smallest of the given values.",
+      "syntax": "MIN(values)",
+      "classification": {
+        "om": {
+          "operation": "aggregate",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Statistical",
+        "quantrix": "Statistical"
+      }
+    },
+    "MOD": {
+      "name": "MOD",
+      "description": "Remainder after division; result has the sign of the divisor.",
+      "syntax": "MOD(x, divisor)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Math"
+      }
+    },
+    "MONTH": {
+      "name": "MONTH",
+      "description": "Month of a date (1 = January … 12 = December).",
+      "syntax": "MONTH(date)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "temporal",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Date & Time",
+        "quantrix": "Date & Time"
+      }
+    },
+    "NOT": {
+      "name": "NOT",
+      "description": "Logical negation of the argument.",
+      "syntax": "NOT(x)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "logical",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Logical",
+        "quantrix": "Logical"
+      }
+    },
+    "NOW": {
+      "name": "NOW",
+      "description": "Current date and time.",
+      "syntax": "NOW()",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "temporal",
+          "determinism": "volatile"
+        }
+      },
+      "familiar": {
+        "excel": "Date & Time",
+        "quantrix": "Date & Time"
+      }
+    },
+    "NPV": {
+      "name": "NPV",
+      "description": "Net present value of a series of cash flows at a discount rate.",
+      "syntax": "NPV(rate, values)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "financial",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Financial",
+        "quantrix": "Financial"
+      }
+    },
+    "OFFSET": {
+      "name": "OFFSET",
+      "description": "The range shifted by rows/cols cells from the reference, optionally resized.",
+      "syntax": "OFFSET(reference, rows, cols, [height, width])",
+      "classification": {
+        "om": {
+          "operation": "select",
+          "subject": "structural",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Lookup & Reference"
+      }
+    },
+    "OR": {
+      "name": "OR",
+      "description": "TRUE if any argument is TRUE, otherwise FALSE.",
+      "syntax": "OR(bool1, bool2, ...)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "logical",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Logical",
+        "quantrix": "Logical"
+      }
+    },
+    "PI": {
+      "name": "PI",
+      "description": "The constant pi (~3.14159265358979).",
+      "syntax": "PI()",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Trigonometric"
+      }
+    },
+    "POS": {
+      "name": "POS",
+      "description": "1-based position of the item under the evaluating cell along the given dimension.",
+      "syntax": "POS(dimension)",
+      "classification": {
+        "om": {
+          "operation": "describe",
+          "subject": "structural",
+          "determinism": "deterministic"
+        }
+      }
+    },
+    "POSMAX": {
+      "name": "POSMAX",
+      "description": "Number of items along the given dimension.",
+      "syntax": "POSMAX(dimension)",
+      "classification": {
+        "om": {
+          "operation": "describe",
+          "subject": "structural",
+          "determinism": "deterministic"
+        }
+      }
+    },
+    "POWER": {
+      "name": "POWER",
+      "description": "Base raised to the given exponent.",
+      "syntax": "POWER(base, exponent)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Math"
+      }
+    },
+    "PROPER": {
+      "name": "PROPER",
+      "description": "The text in title case — first letter of each word uppercased.",
+      "syntax": "PROPER(text)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "textual",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Text",
+        "quantrix": "Text"
+      }
+    },
+    "QUOTIENT": {
+      "name": "QUOTIENT",
+      "description": "Integer part of a division, without the remainder.",
+      "syntax": "QUOTIENT(numerator, denominator)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig"
+      }
+    },
+    "RADIANS": {
+      "name": "RADIANS",
+      "description": "Converts degrees to radians.",
+      "syntax": "RADIANS(x)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Trigonometric"
+      }
+    },
+    "RAND": {
+      "name": "RAND",
+      "description": "Random number in [0, 1). Draws from the engine's PRNG stream — see SEED for reproducible sequences.",
+      "syntax": "RAND()",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "volatile"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Math"
+      }
+    },
+    "RANDBETWEEN": {
+      "name": "RANDBETWEEN",
+      "description": "Random integer between bottom and top, inclusive.",
+      "syntax": "RANDBETWEEN(bottom, top)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "volatile"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig"
+      }
+    },
+    "REF": {
+      "name": "REF",
+      "description": "Resolves a reference to the value it points at.",
+      "syntax": "REF(reference)",
+      "classification": {
+        "om": {
+          "operation": "select",
+          "subject": "structural",
+          "determinism": "deterministic"
+        }
+      }
+    },
+    "REPLACE": {
+      "name": "REPLACE",
+      "description": "Replaces num_chars characters starting at start with new_text.",
+      "syntax": "REPLACE(text, start, num_chars, new_text)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "textual",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Text",
+        "quantrix": "Text"
+      }
+    },
+    "REPT": {
+      "name": "REPT",
+      "description": "The text repeated the given number of times.",
+      "syntax": "REPT(text, times)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "textual",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Text",
+        "quantrix": "Text"
+      }
+    },
+    "RGB": {
+      "name": "RGB",
+      "description": "Hex color string (#rrggbb) from red, green, blue components (0–255).",
+      "syntax": "RGB(r, g, b)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "chromatic",
+          "determinism": "deterministic"
+        }
+      }
+    },
+    "RIGHT": {
+      "name": "RIGHT",
+      "description": "Last num_chars characters of the text (default 1).",
+      "syntax": "RIGHT(text, [num_chars])",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "textual",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Text",
+        "quantrix": "Text"
+      }
+    },
+    "ROUND": {
+      "name": "ROUND",
+      "description": "Rounds a number to the given number of digits.",
+      "syntax": "ROUND(x, digits)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Math"
+      }
+    },
+    "ROUNDDOWN": {
+      "name": "ROUNDDOWN",
+      "description": "Rounds a number toward zero to the given number of digits.",
+      "syntax": "ROUNDDOWN(x, digits)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Math"
+      }
+    },
+    "ROUNDUP": {
+      "name": "ROUNDUP",
+      "description": "Rounds a number away from zero to the given number of digits.",
+      "syntax": "ROUNDUP(x, digits)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Math"
+      }
+    },
+    "SEED": {
+      "name": "SEED",
+      "description": "Sets the PRNG seed that RAND/RANDBETWEEN draw from — makes random sequences reproducible. Returns the argument.",
+      "syntax": "SEED(n)",
+      "classification": {
+        "om": {
+          "operation": "control",
+          "subject": "systemic",
+          "determinism": "stateful"
+        }
+      }
+    },
+    "SHAPE": {
+      "name": "SHAPE",
+      "description": "Item count along the first axis of the range's coordinate space.",
+      "syntax": "SHAPE(range)",
+      "classification": {
+        "om": {
+          "operation": "describe",
+          "subject": "structural",
+          "determinism": "deterministic"
+        }
+      }
+    },
+    "SIGN": {
+      "name": "SIGN",
+      "description": "Sign of a number: -1, 0, or +1.",
+      "syntax": "SIGN(x)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Math"
+      }
+    },
+    "SIN": {
+      "name": "SIN",
+      "description": "Sine of an angle given in radians.",
+      "syntax": "SIN(x)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Trigonometric"
+      }
+    },
+    "SLICE": {
+      "name": "SLICE",
+      "description": "Item count along the given axis of the range's coordinate space.",
+      "syntax": "SLICE(range, axis)",
+      "classification": {
+        "om": {
+          "operation": "describe",
+          "subject": "structural",
+          "determinism": "deterministic"
+        }
+      }
+    },
+    "SQRT": {
+      "name": "SQRT",
+      "description": "Square root of a non-negative number.",
+      "syntax": "SQRT(x)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Math"
+      }
+    },
+    "SUBSTITUTE": {
+      "name": "SUBSTITUTE",
+      "description": "Replaces occurrences of old_text with new_text (all, or the given instance).",
+      "syntax": "SUBSTITUTE(text, old_text, new_text, [instance])",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "textual",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Text",
+        "quantrix": "Text"
+      }
+    },
+    "SUM": {
+      "name": "SUM",
+      "description": "Sum of the given values.",
+      "syntax": "SUM(values)",
+      "classification": {
+        "om": {
+          "operation": "aggregate",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Math"
+      }
+    },
+    "SUMIF": {
+      "name": "SUMIF",
+      "description": "Sum of cells in range that satisfy the criterion.",
+      "syntax": "SUMIF(range, criterion, [sum_range])",
+      "classification": {
+        "om": {
+          "operation": "aggregate",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Statistical"
+      }
+    },
+    "SUMIFS": {
+      "name": "SUMIFS",
+      "description": "Sum of cells satisfying all range/criterion pairs.",
+      "syntax": "SUMIFS(sum_range, range1, criterion1, ...)",
+      "classification": {
+        "om": {
+          "operation": "aggregate",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig"
+      }
+    },
+    "TAN": {
+      "name": "TAN",
+      "description": "Tangent of an angle given in radians.",
+      "syntax": "TAN(x)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Trigonometric"
+      }
+    },
+    "TEXT": {
+      "name": "TEXT",
+      "description": "Formats a value as text according to the format string.",
+      "syntax": "TEXT(value, format)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "textual",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Text"
+      }
+    },
+    "TODAY": {
+      "name": "TODAY",
+      "description": "Current date.",
+      "syntax": "TODAY()",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "temporal",
+          "determinism": "volatile"
+        }
+      },
+      "familiar": {
+        "excel": "Date & Time",
+        "quantrix": "Date & Time"
+      }
+    },
+    "TRIM": {
+      "name": "TRIM",
+      "description": "Removes leading/trailing spaces and collapses interior runs to a single space.",
+      "syntax": "TRIM(text)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "textual",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Text",
+        "quantrix": "Text"
+      }
+    },
+    "TRUE": {
+      "name": "TRUE",
+      "description": "The logical value TRUE.",
+      "syntax": "TRUE()",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "logical",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Logical",
+        "quantrix": "Logical"
+      }
+    },
+    "TRUNC": {
+      "name": "TRUNC",
+      "description": "Truncates a number to the given precision by removing the fractional part.",
+      "syntax": "TRUNC(x, [digits])",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "numeric",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Math & Trig",
+        "quantrix": "Math"
+      }
+    },
+    "UPPER": {
+      "name": "UPPER",
+      "description": "The text with all letters uppercased.",
+      "syntax": "UPPER(text)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "textual",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Text",
+        "quantrix": "Text"
+      }
+    },
+    "VALUE": {
+      "name": "VALUE",
+      "description": "Converts a text string that represents a number to a number.",
+      "syntax": "VALUE(text)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "textual",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Text",
+        "quantrix": "Text"
+      }
+    },
+    "WEEKDAY": {
+      "name": "WEEKDAY",
+      "description": "Day of the week for a date (numbering per type).",
+      "syntax": "WEEKDAY(date, [type])",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "temporal",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Date & Time"
+      }
+    },
+    "WEEKNUM": {
+      "name": "WEEKNUM",
+      "description": "Week number of the year for a date.",
+      "syntax": "WEEKNUM(date, [type])",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "temporal",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Date & Time"
+      }
+    },
+    "XIRR": {
+      "name": "XIRR",
+      "description": "Internal rate of return of cash flows on irregular dates.",
+      "syntax": "XIRR(values, dates, [guess])",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "financial",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Financial"
+      }
+    },
+    "XLS_COLUMNS": {
+      "name": "XLS_COLUMNS",
+      "description": "Item count along the second axis — Excel-compatible semantics.",
+      "syntax": "XLS_COLUMNS(range)",
+      "classification": {
+        "om": {
+          "operation": "describe",
+          "subject": "structural",
+          "determinism": "deterministic"
+        }
+      },
+      "also_known_as": [
+        "COLUMNS (Excel)"
+      ],
+      "familiar": {
+        "excel": "Lookup & Reference"
+      }
+    },
+    "XLS_HLOOKUP": {
+      "name": "XLS_HLOOKUP",
+      "description": "Horizontal lookup — Excel-compatible semantics.",
+      "syntax": "XLS_HLOOKUP(key, range, row_offset, [exact])",
+      "classification": {
+        "om": {
+          "operation": "select",
+          "subject": "structural",
+          "determinism": "deterministic"
+        }
+      },
+      "also_known_as": [
+        "HLOOKUP (Excel)"
+      ],
+      "familiar": {
+        "excel": "Lookup & Reference",
+        "quantrix": "Lookup & Reference"
+      }
+    },
+    "XLS_INDEX": {
+      "name": "XLS_INDEX",
+      "description": "Index into a range — Excel-compatible semantics.",
+      "syntax": "XLS_INDEX(range, position)",
+      "classification": {
+        "om": {
+          "operation": "select",
+          "subject": "structural",
+          "determinism": "deterministic"
+        }
+      },
+      "also_known_as": [
+        "INDEX (Excel)"
+      ],
+      "familiar": {
+        "excel": "Lookup & Reference",
+        "quantrix": "Lookup & Reference"
+      }
+    },
+    "XLS_ROWS": {
+      "name": "XLS_ROWS",
+      "description": "Item count along the first axis — Excel-compatible semantics.",
+      "syntax": "XLS_ROWS(range)",
+      "classification": {
+        "om": {
+          "operation": "describe",
+          "subject": "structural",
+          "determinism": "deterministic"
+        }
+      },
+      "also_known_as": [
+        "ROWS (Excel)"
+      ],
+      "familiar": {
+        "excel": "Lookup & Reference"
+      }
+    },
+    "XLS_VLOOKUP": {
+      "name": "XLS_VLOOKUP",
+      "description": "Vertical lookup — Excel-compatible semantics.",
+      "syntax": "XLS_VLOOKUP(key, range, col_offset, [exact])",
+      "classification": {
+        "om": {
+          "operation": "select",
+          "subject": "structural",
+          "determinism": "deterministic"
+        }
+      },
+      "also_known_as": [
+        "VLOOKUP (Excel)"
+      ],
+      "familiar": {
+        "excel": "Lookup & Reference",
+        "quantrix": "Lookup & Reference"
+      }
+    },
+    "XOR": {
+      "name": "XOR",
+      "description": "TRUE when an odd number of arguments are TRUE.",
+      "syntax": "XOR(bool1, bool2, ...)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "logical",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Logical"
+      }
+    },
+    "YEAR": {
+      "name": "YEAR",
+      "description": "Year of a date.",
+      "syntax": "YEAR(date)",
+      "classification": {
+        "om": {
+          "operation": "compute",
+          "subject": "temporal",
+          "determinism": "deterministic"
+        }
+      },
+      "familiar": {
+        "excel": "Date & Time",
+        "quantrix": "Date & Time"
+      }
+    }
+  }
+}

@@ -1,0 +1,10 @@
+name: WEEKNUM
+description: "Week number of the year for a date."
+syntax: "WEEKNUM(date, [type])"
+classification:
+  om:
+    operation: compute
+    subject: temporal
+    determinism: deterministic
+familiar:
+  excel: "Date & Time"

@@ -1,0 +1,10 @@
+name: LN
+description: "Natural logarithm of a number."
+syntax: "LN(x)"
+classification:
+  om:
+    operation: compute
+    subject: numeric
+    determinism: deterministic
+familiar:
+  excel: "Math & Trig"

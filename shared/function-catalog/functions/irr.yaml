@@ -1,0 +1,11 @@
+name: IRR
+description: "Internal rate of return of a series of cash flows."
+syntax: "IRR(values, [guess])"
+classification:
+  om:
+    operation: compute
+    subject: financial
+    determinism: deterministic
+familiar:
+  excel: "Financial"
+  quantrix: "Financial"

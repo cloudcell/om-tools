@@ -1,0 +1,11 @@
+name: AND
+description: "TRUE if all arguments are TRUE, otherwise FALSE."
+syntax: "AND(bool1, bool2, ...)"
+classification:
+  om:
+    operation: compute
+    subject: logical
+    determinism: deterministic
+familiar:
+  excel: "Logical"
+  quantrix: "Logical"

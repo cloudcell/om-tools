@@ -1,0 +1,8 @@
+name: POSMAX
+description: "Number of items along the given dimension."
+syntax: "POSMAX(dimension)"
+classification:
+  om:
+    operation: describe
+    subject: structural
+    determinism: deterministic

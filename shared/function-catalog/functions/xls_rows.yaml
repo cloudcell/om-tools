@@ -1,0 +1,11 @@
+name: XLS_ROWS
+also_known_as: ["ROWS (Excel)"]
+description: "Item count along the first axis — Excel-compatible semantics."
+syntax: "XLS_ROWS(range)"
+classification:
+  om:
+    operation: describe
+    subject: structural
+    determinism: deterministic
+familiar:
+  excel: "Lookup & Reference"

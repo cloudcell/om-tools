@@ -1,0 +1,10 @@
+name: OFFSET
+description: "The range shifted by rows/cols cells from the reference, optionally resized."
+syntax: "OFFSET(reference, rows, cols, [height, width])"
+classification:
+  om:
+    operation: select
+    subject: structural
+    determinism: deterministic
+familiar:
+  excel: "Lookup & Reference"

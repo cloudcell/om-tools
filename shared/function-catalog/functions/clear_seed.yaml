@@ -1,0 +1,8 @@
+name: CLEAR_SEED
+description: "Clears the function PRNG seed, reverting RAND/RANDBETWEEN to a time-seeded stream."
+syntax: "CLEAR_SEED()"
+classification:
+  om:
+    operation: control
+    subject: systemic
+    determinism: stateful

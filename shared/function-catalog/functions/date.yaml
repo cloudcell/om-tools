@@ -1,0 +1,11 @@
+name: DATE
+description: "Date value from the given year, month, and day."
+syntax: "DATE(year, month, day)"
+classification:
+  om:
+    operation: compute
+    subject: temporal
+    determinism: deterministic
+familiar:
+  excel: "Date & Time"
+  quantrix: "Date & Time"
