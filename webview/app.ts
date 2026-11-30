@@ -81,7 +81,20 @@ export async function mount(root: HTMLElement, opts: MountOptions): Promise<OmGu
   // repaints the grid flat and drops the dim-outline cache behind group bands.
   // Same guard as command.*.succeeded below.
   const uiEcho = (ev: any) => ev?.data?.command_id && Store.UI_ONLY_COMMANDS.has(ev.data.command_id);
-  api.subscribe("event.dimension.*", (ev) => { if (uiEcho(ev)) return; store.invalidateDimCache(); store.refreshModel(); });
+  // Group/outline edits leave no fingerprint in dimension_list, so refreshModel
+  // pruning cannot spot them — a full dim-cache drop is still required for those
+  // commands. Everything else (create/delete/rename/items) is pruned surgically,
+  // which keeps unrelated dims and cube children rendered instead of flashing.
+  const OUTLINE_COMMANDS = new Set([
+    "set_dimension_outline", "create_group", "delete_group", "delete_group_node",
+    "move_nodes", "move_items_to_group", "ungroup_items", "rename_group_node",
+    "place_item_nodes", "create_aggregate_item", "ensure_group_in_graph",
+  ]);
+  api.subscribe("event.dimension.*", (ev) => {
+    if (uiEcho(ev)) return;
+    if (ev?.data?.command_id && OUTLINE_COMMANDS.has(ev.data.command_id)) store.invalidateDimCache();
+    store.refreshModel();
+  });
   api.subscribe("event.cube.*", (ev) => { if (uiEcho(ev)) return; store.refreshModel(); });
   api.subscribe("event.view.*", (ev) => { if (uiEcho(ev)) return; store.refreshModel(); });
   api.subscribe("event.workspace.*", (ev) => {

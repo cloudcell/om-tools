@@ -302,29 +302,40 @@ export class RulePanel {
   private renderCalcFlow(content: HTMLElement) {
     const panel = content.parentElement as HTMLElement;
     const v = this.store.viewOf(this.gid);
-    const header = el("div", { class: "calc-flow-header" }, ["Calculation Flow"]);
+    const header = el("div", { class: "calc-flow-header cf-head" });
     content.appendChild(header);
 
-    const controls = el("div", { class: "perf-section" });
-    controls.appendChild(el("label", {}, ["Depth: "]));
-    const depthInput = el("input", { type: "number", value: String(this.calcFlowDepth), min: "1", max: "10", style: { width: "40px" } }) as HTMLInputElement;
-    depthInput.addEventListener("change", () => {
-      this.calcFlowDepth = Math.min(10, Math.max(1, parseInt(depthInput.value) || 1));
-      this.refresh(panel);
-    });
-    controls.appendChild(depthInput);
-    const modeSelect = el("select", { title: "Show the trace as a list or as a graph" }) as HTMLSelectElement;
-    for (const [val, label] of [["list", "List"], ["graph", "Graph"]]) {
-      const opt = el("option", { value: val }, [label]) as HTMLOptionElement;
-      opt.selected = val === this.calcFlowMode;
-      modeSelect.appendChild(opt);
+    const controls = el("div", { class: "toolbar cf-controls" });
+    const seg = el("div", { class: "seg" });
+    for (const [val, label] of [["graph", "Graph"], ["list", "List"]] as const) {
+      const b = el("button", { class: this.calcFlowMode === val ? "on" : "", title: `Show the trace as a ${label.toLowerCase()}` }, [label]);
+      b.addEventListener("click", () => { if (this.calcFlowMode !== val) { this.calcFlowMode = val; this.refresh(panel); } });
+      seg.appendChild(b);
     }
-    modeSelect.addEventListener("change", () => { this.calcFlowMode = modeSelect.value === "graph" ? "graph" : "list"; this.refresh(panel); });
-    controls.appendChild(modeSelect);
-    const refreshBtn = el("button", { class: "tb-btn", title: "Trace the selected cell again" }, ["Refresh"]);
-    refreshBtn.addEventListener("click", () => { this.calcFlowCache = null; this.refresh(panel); });
-    controls.appendChild(refreshBtn);
-    content.appendChild(controls);
+    controls.appendChild(seg);
+    const setDepth = (d: number) => {
+      const v = Math.min(10, Math.max(1, d));
+      if (v === this.calcFlowDepth) return;
+      this.calcFlowDepth = v;
+      this.refresh(panel);
+    };
+    const decBtn = el("button", { class: "tb-btn", title: "Shallower trace (min 1)" });
+    decBtn.innerHTML = materialIconSvg("chevron_left", 15);
+    const depVal = el("span", { class: "cf-depth-val" }, [String(this.calcFlowDepth)]);
+    const incBtn = el("button", { class: "tb-btn", title: "Deeper trace (max 10)" });
+    incBtn.innerHTML = materialIconSvg("chevron_right", 15);
+    decBtn.disabled = this.calcFlowDepth <= 1;
+    incBtn.disabled = this.calcFlowDepth >= 10;
+    decBtn.addEventListener("click", () => setDepth(this.calcFlowDepth - 1));
+    incBtn.addEventListener("click", () => setDepth(this.calcFlowDepth + 1));
+    const depthCap = el("div", { class: "cf-depth", title: "Trace depth — how many dependency levels to expand (1–10)" });
+    depthCap.innerHTML = materialIconSvg("layers", 14);
+    depthCap.append(decBtn, depVal, incBtn);
+    controls.appendChild(depthCap);
+    // Mouse-only interaction shouldn't leave a focus ring parked on the strip:
+    // once the pointer leaves a control it blurs (keyboard focus unaffected).
+    for (const c of [decBtn, incBtn, ...seg.querySelectorAll<HTMLElement>("button")]) c.addEventListener("mouseleave", () => c.blur());
+    header.appendChild(controls);
 
     if (!v || v.selectedRow < 0 || v.selectedCol < 0 || !v.cells) {
       content.appendChild(el("div", { class: "muted", style: { padding: "12px" } }, ["Select a data cell to inspect calculation flow."]));
@@ -513,22 +524,40 @@ export class RulePanel {
     };
     const initial = (): GraphView => {
       const bw = box.clientWidth, bh = box.clientHeight;
-      const clampPos = (want: number, size: number, avail: number) => size <= avail ? 0 : Math.min(0, Math.max(avail - size, want));
-      return { x: clampPos(bw / 2 - (root.x + root.w / 2), width, bw), y: clampPos(bh / 2 - (root.y + root.h / 2), height, bh), s: 1 };
+      const pos = (rootC: number, size: number, avail: number) =>
+        size <= avail ? (avail - size) / 2 : Math.min(0, Math.max(avail - size, avail / 2 - rootC));
+      return { x: pos(root.x + root.w / 2, width, bw), y: pos(root.y + root.h / 2, height, bh), s: 1 };
     };
     const view = entry.view ?? (entry.view = fit());
     this.cfCanvas = canvas;
-    const apply = () => { if (this.calcFlowCache === entry && this.cfCanvas) this.cfCanvas.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.s})`; };
-    apply();
-
     const tools = el("div", { class: "cf-graph-tools" });
-    const fitBtn = el("button", { class: "tb-btn", title: "Fit the whole graph into the panel" }, ["Fit"]);
-    fitBtn.addEventListener("click", () => { Object.assign(view, fit()); apply(); });
-    const resetBtn = el("button", { class: "tb-btn", title: "Actual size, centred on the selected cell" }, ["100%"]);
+    // ±10% steps around the viewport centre — same pivot math as ctrl+wheel.
+    const stepZoom = (f: number) => {
+      const s = Math.min(GRAPH_MAX_ZOOM, Math.max(GRAPH_MIN_ZOOM, view.s * f));
+      const px = box.clientWidth / 2, py = box.clientHeight / 2;
+      view.x = px - (px - view.x) * (s / view.s);
+      view.y = py - (py - view.y) * (s / view.s);
+      view.s = s;
+      apply();
+    };
+    const zoomOutBtn = el("button", { class: "tb-btn cf-step", title: "Zoom out" }, ["−"]);
+    zoomOutBtn.addEventListener("click", () => stepZoom(1 / 1.1));
+    const resetBtn = el("button", { class: "tb-btn cf-zoom", title: "Actual size, centred on the selected cell" });
     resetBtn.addEventListener("click", () => { Object.assign(view, initial()); apply(); });
-    tools.appendChild(fitBtn);
-    tools.appendChild(resetBtn);
+    const zoomInBtn = el("button", { class: "tb-btn cf-step", title: "Zoom in" }, ["+"]);
+    zoomInBtn.addEventListener("click", () => stepZoom(1.1));
+    const fitBtn = el("button", { class: "tb-btn", title: "Fit the whole graph into the panel" });
+    fitBtn.innerHTML = materialIconSvg("fit_screen", 20);
+    fitBtn.addEventListener("click", () => { Object.assign(view, fit()); apply(); });
+    for (const b of [zoomOutBtn, resetBtn, zoomInBtn, fitBtn]) { tools.appendChild(b); b.addEventListener("mouseleave", () => b.blur()); }
     box.appendChild(tools);
+
+    const apply = () => {
+      if (this.calcFlowCache !== entry || !this.cfCanvas) return;
+      this.cfCanvas.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.s})`;
+      resetBtn.textContent = `${Math.round(view.s * 100)}%`;
+    };
+    apply();
 
     box.addEventListener("mousedown", (e) => {
       if (e.button !== 0 || (e.target as HTMLElement).closest(".cf-gnode, .cf-graph-tools")) return;
@@ -546,18 +575,19 @@ export class RulePanel {
     });
     box.addEventListener("wheel", (e) => {
       e.preventDefault();
-      if (e.ctrlKey) {
+      if (e.shiftKey) {
+        view.x -= e.deltaY || e.deltaX;
+      } else if (e.deltaY !== 0) {
+        // Zoom at the cursor (plain wheel + trackpad pinch via ctrlKey). The exp
+        // factor scales with delta so trackpad scroll stays smooth, not notchy.
         const r = box.getBoundingClientRect();
         const px = e.clientX - r.left, py = e.clientY - r.top;
-        const s = Math.min(GRAPH_MAX_ZOOM, Math.max(GRAPH_MIN_ZOOM, view.s * (e.deltaY < 0 ? 1.18 : 1 / 1.18)));
+        const s = Math.min(GRAPH_MAX_ZOOM, Math.max(GRAPH_MIN_ZOOM, view.s * Math.exp(-e.deltaY * 0.002)));
         view.x = px - (px - view.x) * (s / view.s);
         view.y = py - (py - view.y) * (s / view.s);
         view.s = s;
-      } else if (e.shiftKey) {
-        view.x -= e.deltaY || e.deltaX;
       } else {
-        view.x -= e.deltaX;
-        view.y -= e.deltaY;
+        view.x -= e.deltaX; // horizontal-only scroll (trackpad/wheel tilt) still pans
       }
       apply();
     }, { passive: false });

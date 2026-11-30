@@ -1087,16 +1087,33 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 .calc-flow-entry.cf-section { font-style: italic; }
 .calc-flow-entry.cf-upstream { color: var(--cf-up); }
 .calc-flow-entry.cf-downstream { color: var(--cf-down); }
-.calc-flow-header { padding: 4px 8px; font-weight: 600; font-size: 11px; color: var(--text-label); }
+.calc-flow-header { padding: 4px 8px; font-size: 11px; color: var(--text-label); }
 .calc-flow-header .cf-warning { color: var(--error); }
 /* Graph mode: cards and arrows as in Qt `_render_graph` */
 .cf-graph { position: relative; flex: 1; min-height: 120px; overflow: hidden; background: var(--cf-graph-bg); border-top: 1px solid var(--border); cursor: grab; user-select: none; }
 .cf-graph.panning { cursor: grabbing; }
 .cf-graph-canvas { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .cf-graph-edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
-.cf-graph-tools { position: absolute; right: 6px; top: 6px; display: flex; gap: 4px; z-index: 2; }
-.cf-graph-tools .tb-btn { font-size: 11px; padding: 1px 8px; background: var(--btn-bg); border: 1px solid var(--border-strong); border-radius: 3px; cursor: pointer; }
+.cf-graph-tools { position: absolute; left: 6px; bottom: 6px; display: flex; align-items: center; gap: 2px; padding: 2px; z-index: 2; background: var(--panel-bg); border: 1px solid var(--border); border-radius: 6px; }
+.cf-graph-tools .tb-btn { font-size: 12px; padding: 0 9px; height: 26px; background: transparent; border: none; border-radius: 4px; cursor: pointer; display: flex; align-items: center; justify-content: center; color: var(--text); }
 .cf-graph-tools .tb-btn:hover { background: var(--hover-bg); }
+.cf-graph-tools .cf-zoom { min-width: 44px; font-variant-numeric: tabular-nums; }
+.cf-graph-tools .cf-step { width: 28px; padding: 0; font-size: 16px; font-weight: 500; }
+
+/* Calculation Flow control strip — a compact .toolbar instance sharing the
+   panel header line. Control primitives stay (ghost tb-btn, field chrome) at
+   panel scale, not menubar scale. */
+.cf-head { display: flex; align-items: center; gap: 10px; }
+.cf-controls { margin-left: 0; padding-left: 0; border-left: 0; gap: 8px; overflow-x: visible; }
+.cf-controls .tb-btn { min-width: 0; height: 18px; padding: 0 6px; font-size: 11px; }
+.cf-controls .seg { display: flex; border: 1px solid var(--border); border-radius: 5px; background: var(--panel-bg); padding: 2px; gap: 2px; }
+.cf-controls .seg button { font-size: 11px; height: 16px; line-height: 16px; padding: 0 8px; border-radius: 3px; background: transparent; border: none; color: var(--text-muted); cursor: pointer; }
+.cf-controls .seg button.on { background: var(--selection); color: var(--text); }
+.cf-depth { display: flex; align-items: center; gap: 2px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel-bg); padding: 2px 4px 2px 6px; }
+.cf-depth > svg { color: var(--text-muted); flex-shrink: 0; }
+.cf-depth .tb-btn { border: none; background: transparent; height: 16px; min-width: 0; padding: 0 3px; }
+.cf-depth .tb-btn:disabled { color: var(--text-muted); opacity: 0.4; cursor: default; }
+.cf-depth-val { min-width: 14px; text-align: center; font-size: 11px; font-variant-numeric: tabular-nums; }
 .cf-gnode {
   position: absolute; box-sizing: border-box; padding: 6px 8px;
   border: 1px solid var(--cf-node-border); border-radius: 8px; background: var(--cf-node-bg);
