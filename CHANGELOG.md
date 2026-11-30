@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.37
+
+- **Engine**: vendored wasm @`facd8c6` — build-counter refresh, no
+  engine-source changes; provenance verified.
+
 ## 0.1.36
 
 - **Surgical notify**: store notifies carry a reason; the Model Browser
