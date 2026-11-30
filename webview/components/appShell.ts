@@ -555,7 +555,12 @@ export class AppShell {
       // masking the flag makes membership drop them (they re-dock from lastZone on re-show).
       if (!this.store.state.options.advancedPanels) { dv.perf = false; dv.timeline = false; }
       const before = DOCK_ZONE_IDS.map((z) => dock[z].panes.length);
-      if (!this.store.syncDockMembership()) return;
+      // Reconcile when membership changed OR a zone's DOM lags state occupancy —
+      // a leaf-sourced move can populate a zone while syncDockMembership reports
+      // no change (e.g. dragging a leaf pane into a hidden zone), and skipping
+      // reconcile would leave the zone hidden with a zero-size drop rect.
+      const chromeDirty = DOCK_ZONE_IDS.some((z) => zones[z].el.hidden !== (dock[z].panes.length === 0));
+      if (!this.store.syncDockMembership() && !chromeDirty) return;
       ctl.reconcile();
       syncZoneChrome();
       DOCK_ZONE_IDS.forEach((z, i) => {

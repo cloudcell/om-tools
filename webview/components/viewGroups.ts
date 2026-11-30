@@ -93,9 +93,24 @@ export class ViewArea {
     const d = this.store.state.layout.dock;
     const focusedTid = this.store.paneTidOfUnit(unitOfViews(this.store.state.focusedGroup));
     this.root.querySelectorAll<HTMLElement>(".va-group").forEach((e) => {
-      e.classList.toggle("focused", e.dataset.tid === focusedTid);
+      const was = e.classList.contains("focused");
+      const now = e.dataset.tid === focusedTid;
+      e.classList.toggle("focused", now);
+      // Chromium's damage tracking drops part of the border repaint when the
+      // accent->grey flip lands mid-resize — a stale accent edge fragment
+      // survives clipped at a composited child's boundary. Re-rendering the
+      // card through a layer promotion forces a clean repaint.
+      if (was !== now) this.repaint(e);
     });
     void d;
+  }
+
+  /** Force a stale-paint-cleared repaint: promote to a composited layer for a
+   *  frame, then drop back. Used where border/edge paint has been observed to
+   *  desync from the DOM (focus flips and sash drags). */
+  private repaint(el_: HTMLElement) {
+    el_.style.transform = "translateZ(0)";
+    requestAnimationFrame(() => { el_.style.transform = ""; });
   }
 
   private build(node: AreaNode): HTMLElement {
@@ -146,11 +161,16 @@ export class ViewArea {
         window.removeEventListener("pointermove", onMove, true);
         window.removeEventListener("pointerup", done, true);
         window.removeEventListener("pointercancel", done, true);
+        // Same stale-edge-paint workaround as markFocused: continuous flex
+        // resizes can leave a neighbour's border fragment on the seam.
+        this.repaint(kids[i]);
+        this.repaint(kids[i + 1]);
       };
       window.addEventListener("pointermove", onMove, true);
       window.addEventListener("pointerup", done, true);
       window.addEventListener("pointercancel", done, true);
     });
+    d.addEventListener("pointerleave", () => this.repaint(d));
     return d;
   }
 

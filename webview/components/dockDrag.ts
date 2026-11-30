@@ -9,7 +9,7 @@ const DRAG_SLOP = 4;
 const ZONES: DockZoneId[] = ["left", "right", "bottom"];
 const SIDES: AreaSide[] = ["left", "right", "top", "bottom", "center"];
 
-type DropTarget = { zone: DockZoneId } | { leaf: AreaLeaf; side: AreaSide };
+type DropTarget = { zone: DockZoneId; side?: AreaSide } | { leaf: AreaLeaf; side: AreaSide };
 
 /** Quantrix-style panel drag: pick up a panel's caption (solo panes) or a pane
  *  tab (multi panes) → a ghost follows the cursor → drop targets are the
@@ -43,6 +43,7 @@ export class DockDrag {
       let dragging = false;
       let ghost: HTMLElement | null = null;
       let overlays: HTMLElement[] = [];
+      let hitAreas: { rect: DOMRect; tid?: string; zone?: DockZoneId }[] = [];
       let target: DropTarget | null = null;
 
       const begin = () => {
@@ -67,35 +68,70 @@ export class DockDrag {
           }
           pane.appendChild(ov);
           overlays.push(ov);
+          hitAreas.push({ rect: pane.getBoundingClientRect(), tid: pane.dataset.tid! });
+        }
+        // Populated zones get the same compass — centre merges into the zone's
+        // pane (Info+Assistant); an edge cell converts the zone's pane into a
+        // workspace leaf and splits it with the dragged unit ("land on this
+        // side of that pane"). Views units never dock into zones.
+        if (!viewsUnit) {
+          for (const z of ZONES) {
+            const zEl = this.ctl.zones[z].el;
+            if (zEl.hidden || zEl.classList.contains("collapsed")) continue;
+            const ov = el("div", { class: "va-drop" });
+            for (const s of SIDES) {
+              ov.appendChild(el("div", {
+                class: `va-target va-t-${s}`,
+                "data-zone": z, "data-side": s,
+              }));
+            }
+            zEl.appendChild(ov);
+            overlays.push(ov);
+            hitAreas.push({ rect: zEl.getBoundingClientRect(), zone: z });
+          }
         }
         document.body.classList.add("dock-dragging");
         try { handle.setPointerCapture(e.pointerId); } catch { /* capture is best-effort */ }
       };
 
+      /** Which compass cell a point inside a target rect falls in. The four
+       *  corner quads are divided by their diagonal — nearer edge wins — so no
+       *  point inside a pane is a dead drop. */
+      const sideOf = (r: DOMRect, x: number, y: number): AreaSide => {
+        const fx = (x - r.x) / r.width, fy = (y - r.y) / r.height;
+        const L = fx < 0.25, R = fx > 0.75, T = fy < 0.25, B = fy > 0.75;
+        if (L && T) return fx < fy ? "left" : "top";
+        if (R && T) return (1 - fx) < fy ? "right" : "top";
+        if (L && B) return fx < (1 - fy) ? "left" : "bottom";
+        if (R && B) return (1 - fx) < (1 - fy) ? "right" : "bottom";
+        if (L) return "left";
+        if (R) return "right";
+        if (T) return "top";
+        if (B) return "bottom";
+        return "center";
+      };
+
       const hit = (ev: PointerEvent): DropTarget | null => {
-        const t = document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
-        if (!t) return null;
-        const cell = t.closest(".va-target") as HTMLElement | null;
-        if (cell) {
-          return { leaf: { kind: "pane", tid: cell.dataset.tid! }, side: cell.dataset.side as AreaSide };
-        }
-        const zone = t.closest(".dock-zone");
-        if (zone && zone instanceof HTMLElement && !viewsUnit) {
-          const z = ZONES.find((z) => zone.classList.contains(`dock-${z}`));
-          if (z) return { zone: z };
+        for (const h of hitAreas) {
+          const r = h.rect;
+          if (ev.clientX < r.x || ev.clientX > r.right || ev.clientY < r.y || ev.clientY > r.bottom) continue;
+          const side = sideOf(r, ev.clientX, ev.clientY);
+          return h.tid ? { leaf: { kind: "pane", tid: h.tid }, side } : { zone: h.zone!, side };
         }
         return null;
       };
 
       const setTarget = (n: DropTarget | null) => {
         target = n;
-        const zone = n && "zone" in n ? n.zone : null;
+        const zone = n && "zone" in n && !n.side ? n.zone : null;
         const leafCell = n && "leaf" in n ? n : null;
+        const zoneCell = n && "zone" in n && n.side ? n : null;
         for (const zz of ZONES) this.ctl.zones[zz].el.classList.toggle("dock-target", zz === zone);
         for (const ov of overlays) {
           ov.querySelectorAll<HTMLElement>(".va-target").forEach((c) => {
             c.classList.toggle("hover",
-              !!leafCell && c.dataset.tid === leafCell.leaf.tid && c.dataset.side === leafCell.side);
+              (!!leafCell && c.dataset.tid === leafCell.leaf.tid && c.dataset.side === leafCell.side)
+              || (!!zoneCell && c.dataset.zone === zoneCell.zone && c.dataset.side === zoneCell.side));
           });
         }
       };
@@ -117,6 +153,7 @@ export class DockDrag {
         ghost?.remove();
         for (const ov of overlays) ov.remove();
         overlays = [];
+        hitAreas = [];
         document.body.classList.remove("dock-dragging");
         const t = target;
         setTarget(null);
@@ -132,7 +169,8 @@ export class DockDrag {
         }
         if (!drop || !dragging || !t) return;
         if ("zone" in t) {
-          this.ctl.move(unit, t.zone);
+          if (!t.side || t.side === "center") this.ctl.move(unit, t.zone);
+          else { this.ctl.store.moveUnitToZoneEdge(unit, t.zone, t.side); this.ctl.reconcile(); }
         } else {
           this.ctl.store.moveUnitToLeaf(unit, t.leaf, t.side);
           this.ctl.reconcile();

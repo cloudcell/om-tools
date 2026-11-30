@@ -1839,6 +1839,41 @@ export class Store {
     this.notify();
   }
 
+  /** Edge-cell drop on a ZONE pane: zones cannot split, so the zone's whole
+   *  pane converts to a workspace leaf and splits with the dragged unit — the
+   *  visual result matches the gesture ("my unit lands on this side of that
+   *  pane"). The pair lands at the tree edge adjacent to the zone; an emptied
+   *  zone hides itself. */
+  moveUnitToZoneEdge(unit: PaneUnit, zone: DockZoneId, side: Exclude<AreaSide, "center">) {
+    const d = this.state.layout.dock;
+    const zd = d[zone];
+    const paneTid = zd.panes[0];
+    const loc = this.unitLocation(unit);
+    if (loc) this.detachUnit(loc.tid, unit);   // may have died paneTid if it held only `unit`
+    const utid = this.newTid();
+    d.panes[utid] = { id: utid, members: [unit], active: unit };
+    const uleaf: AreaLeaf = { kind: "pane", tid: utid };
+    const livePane = paneTid && d.panes[paneTid] ? paneTid : null;
+    zd.panes = [];
+    const dir = side === "left" || side === "right" ? "x" : "y";
+    const first = side === "left" || side === "top";
+    const node: AreaNode = livePane
+      ? { kind: "split", dir, sizes: [1, 1], children: first ? [uleaf, { kind: "pane", tid: livePane }] : [{ kind: "pane", tid: livePane }, uleaf] }
+      : uleaf;
+    // The zone's side of the workspace is where the pair lands.
+    const rdir = zone === "bottom" ? "y" : "x";
+    const rfirst = zone === "left";
+    const cur = this.state.viewArea;
+    if (cur.kind === "split" && cur.dir === rdir) {
+      if (rfirst) { cur.children.unshift(node); cur.sizes.unshift(1); }
+      else { cur.children.push(node); cur.sizes.push(1); }
+    } else {
+      this.state.viewArea = { kind: "split", dir: rdir, sizes: [1, 1], children: rfirst ? [node, cur] : [cur, node] };
+    }
+    this.saveLayout();
+    this.notify();
+  }
+
   /** Show a pane member's tab (click). */
   activateToolTab(tid: string, unit: PaneUnit) {
     const pane = this.state.layout.dock.panes[tid];
