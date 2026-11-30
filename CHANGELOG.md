@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.35
+
+- **Function catalog**: YAML-per-function authoring compiled to JSON
+  (adr-0015..0018); catalog record v2 — typed signatures, dual-repr
+  formulas, executable examples; schema + scaffold/migrate/build tools.
+- **Unified pane model**: every workspace leaf is a pane whose members
+  mix tool panels and view groups; dock zones and the view area share
+  one split-tree vocabulary. Compass drops on populated zones, rect-based
+  hit-testing, click-safe drag handles, capture-phase click-away for
+  menus, Assistant pane decoupled from the option toggle.
+- **Sash polish**: pixel-snapped hover bands, seam-edge suppression,
+  pointer-capture leak fix, and splitters read the rendered size so a
+  stale stored width can't snap the sash after a window resize.
+- Pivot chip-arrow: real hit zone + pointer cursor; Escape closes the
+  item picker.
+
 ## 0.1.34
 
 - **Perf**: selection stats computed locally from loaded grid cells;
