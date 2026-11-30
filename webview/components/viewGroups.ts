@@ -182,6 +182,10 @@ export class ViewArea {
       kids[i].style.flexGrow = String(w0);
       kids[i + 1].style.flexGrow = String(w1);
       const onMove = (ev: PointerEvent) => {
+        // Capture below makes this unreachable in practice — but when capture
+        // is unavailable a release outside the window never fires pointerup,
+        // which would leak this listener and let the sash chase the cursor.
+        if (ev.buttons === 0) { done(); return; }
         const delta = ((horizontal ? ev.clientX : ev.clientY) - start) / pxPerGrow;
         const a = Math.min(Math.max(min, w0 + delta), w0 + w1 - min);
         if (!Number.isFinite(a)) return;
@@ -201,6 +205,10 @@ export class ViewArea {
         this.repaint(kids[i]);
         this.repaint(kids[i + 1]);
       };
+      // Pointer capture is best-effort (it can throw in webviews); without it a
+      // release outside the window never fires pointerup here — the listeners
+      // leak and the sash keeps chasing the cursor (seen as a ~100px "jump").
+      try { d.setPointerCapture(e.pointerId); } catch { /* capture unavailable — window listeners still track */ }
       window.addEventListener("pointermove", onMove, true);
       window.addEventListener("pointerup", done, true);
       window.addEventListener("pointercancel", done, true);
