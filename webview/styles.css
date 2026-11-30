@@ -83,9 +83,9 @@
   /* Pivot: frame, zones, dimension chips, drop targets (T-039 D5). */
   --pv-bg: #d8dce4;
   --pv-frame-border: #a0a8b8;
-  --pv-bar-bg: #eef0f6;
+  --pv-bar-bg: #eef0f4;
   --pv-bottom-bg: #eef0f4;
-  --pv-side-bg: #f4f5f8;
+  --pv-side-bg: #eef0f4;
   --pv-line: #c8ccd8;
   --pv-placeholder: #a0a8b8;
   --chip-bg: #2a7ab0;
@@ -208,7 +208,7 @@
   --pv-frame-border: #3a404c;
   --pv-bar-bg: #20242c;
   --pv-bottom-bg: #20242c;
-  --pv-side-bg: #1d2027;
+  --pv-side-bg: #20242c;
   --pv-line: #343a46;
   --pv-placeholder: #8a93a6;
   --chip-bg: #8ea2ff;
@@ -688,12 +688,17 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 .pivot-canvas .pc-frame {
   grid-column: 1 / 3;
   grid-row: 1 / 4;
-  background: var(--panel-bg);
+  /* Zone-grey surround: the left padding strip reads as tinted chrome, not a
+     white gap (children cover the rest of the frame area). */
+  background: var(--pv-bar-bg);
   border: 0;
   display: grid;
   grid-template-columns: 1fr auto;
   grid-template-rows: auto 1fr auto;
   min-height: 0;
+  /* Left inset so the grid's outline doesn't sit flush on the pane's edge —
+     all zones shift together, keeping their alignment. */
+  padding-left: 6px;
 }
 .pc-topleft {
   grid-column: 1 / 3;
@@ -703,7 +708,6 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   gap: 4px;
   padding: 4px 8px;
   background: var(--pv-bar-bg);
-  border-bottom: 1px solid var(--pv-line);
   min-height: 32px;
   flex-wrap: wrap;
 }
@@ -713,6 +717,9 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   overflow: hidden;  /* .ml-grid-scroll inside is the single scroll container;
                         pinned headers are position:sticky within it */
   background: var(--ml-cell-bg);
+  /* The grid is the hero: one continuous subtle outline around the box where
+     cells are drawn; zone backgrounds carry the separation, no T-junctions. */
+  border: 1px solid var(--pv-frame-border);
   min-width: 0;
   min-height: 0;
 }
@@ -725,7 +732,6 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   gap: 4px;
   padding: 4px;
   background: var(--pv-side-bg);
-  border-left: 1px solid var(--pv-line);
   min-width: 120px;
   justify-content: flex-start;
 }
@@ -737,7 +743,6 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   gap: 4px;
   padding: 4px 8px;
   background: var(--pv-bottom-bg);
-  border-top: 1px solid var(--pv-line);
   min-height: 32px;
   flex-wrap: wrap;
 }
