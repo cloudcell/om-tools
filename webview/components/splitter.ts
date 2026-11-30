@@ -24,6 +24,10 @@ export interface SplitterOptions {
   collapsedSize: number;
   /** For tooltips: "the left panel", "the bottom panel". */
   label: string;
+  /** Centered grabber pill on the sash (macOS sheet/panel handle): the same handle
+   *  in both states — click toggles, drag resizes. Lets a collapsed panel reserve
+   *  zero pixels (collapsedSize: 0) while keeping a discoverable handle. */
+  grip?: boolean;
   get: () => { size: number; collapsed: boolean };
   apply: (size: number, collapsed: boolean) => void;
   commit: () => void;
@@ -36,6 +40,8 @@ export class Splitter {
   readonly el: HTMLElement;
   /** A click that just opened the panel: the dblclick that follows it must not reset the size. */
   private openedByClickAt = 0;
+  /** The centered grabber (option `grip`) — its click toggles in either direction. */
+  private gripEl?: HTMLElement;
 
   constructor(private o: SplitterOptions) {
     this.el = el("div", {
@@ -45,6 +51,17 @@ export class Splitter {
       "aria-orientation": o.axis === "x" ? "vertical" : "horizontal",
     });
     this.el.addEventListener("pointerdown", (e) => this.beginDrag(e, this.el));
+    if (o.grip) {
+      // The grip is a wider invisible hit area carrying the visible pill; its own
+      // pointerdown forwards to the same drag machinery (a no-move click toggles).
+      this.gripEl = el("div", { class: "splitter-grip" });
+      this.el.classList.add("has-grip");
+      this.gripEl.addEventListener("pointerdown", (e) => {
+        e.stopPropagation();   // the sash's own pointerdown must not start a second drag
+        this.beginDrag(e, this.gripEl!);
+      });
+      this.el.appendChild(this.gripEl);
+    }
     this.el.addEventListener("dblclick", () => this.onDoubleClick());
     this.el.addEventListener("keydown", (e) => this.onKey(e));
     this.el.addEventListener("pointerenter", () => { this.snapBand(); });
@@ -78,6 +95,7 @@ export class Splitter {
     this.el.setAttribute("aria-valuemin", String(this.o.min));
     this.el.setAttribute("aria-valuemax", String(Math.round(this.o.max())));
     this.el.setAttribute("aria-valuenow", String(collapsed ? 0 : Math.round(size)));
+    if (this.gripEl) this.gripEl.title = collapsed ? `Show ${this.o.label}` : `Hide ${this.o.label}`;
   }
 
   /** Expand or collapse from code (a tab click on the collapsed bottom panel, View menu). */
@@ -108,7 +126,13 @@ export class Splitter {
 
     const update = (ev: PointerEvent) => {
       const delta = (this.pos(ev) - startPos) * this.o.grow;
-      if (Math.abs(delta) >= CLICK_SLOP) moved = true;
+      if (Math.abs(delta) >= CLICK_SLOP && !moved) {
+        // The press just became a drag — only now does the accent hairline and
+        // the global resize cursor appear. A bare click must paint neither.
+        moved = true;
+        this.el.classList.add("dragging");
+        document.body.classList.add(`splitter-dragging-${this.o.axis}`);
+      }
       if (!moved) return;
       const raw = visibleStart + delta;
       const collapsed = raw < minPx / 2;
@@ -136,7 +160,11 @@ export class Splitter {
       this.snapBand();   // pointer usually still hovers after release — keep the band snapped
       this.sync();   // update() skipped sync() per frame — refresh ARIA/tooltip once at the end
       if (cancel) this.set(start.size, start.collapsed);
-      else if (!moved && start.collapsed) { this.set(this.clampSize(start.size), false); this.openedByClickAt = Date.now(); }
+      else if (!moved && (start.collapsed || handle === this.gripEl)) {
+        // Click: the sash opens a collapsed panel; the grip toggles either way.
+        this.set(this.clampSize(start.size), !start.collapsed);
+        if (start.collapsed) this.openedByClickAt = Date.now();
+      }
       const now = this.o.get();
       if (now.size !== start.size || now.collapsed !== start.collapsed) this.o.commit();
     };
@@ -156,8 +184,6 @@ export class Splitter {
     window.addEventListener("pointerup", onUp, true);
     window.addEventListener("pointercancel", onCancel, true);
     window.addEventListener("keydown", onEsc, true);
-    this.el.classList.add("dragging");
-    document.body.classList.add(`splitter-dragging-${this.o.axis}`);
   }
 
   private onDoubleClick() {

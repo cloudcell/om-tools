@@ -504,9 +504,18 @@ body {
 .splitter-x:hover, .splitter-x.dragging, .splitter-x:focus-visible {
   background: linear-gradient(to right, transparent calc(50% - 1px), var(--accent) calc(50% - 1px), var(--accent) calc(50% + 1px), transparent calc(50% + 1px));
 }
-.splitter-y:hover, .splitter-y.dragging, .splitter-y:focus-visible {
+/* A grip sash never paints the full-width line — not on hover (:hover still
+   reaches the sash through the grip, it matches ancestors), not on focus,
+   not mid-drag. The stretched darkened pill is the entire affordance. */
+.splitter-y:not(.has-grip):hover, .splitter-y:not(.has-grip).dragging {
   background: linear-gradient(to bottom, transparent calc(50% - 1px), var(--accent) calc(50% - 1px), var(--accent) calc(50% + 1px), transparent calc(50% + 1px));
 }
+/* A grip sash never paints the full-width line at rest — it slashes through
+   the pill. Keyboard focus gets the local rail + accent pill instead. */
+.splitter-y:not(.has-grip):focus-visible {
+  background: linear-gradient(to bottom, transparent calc(50% - 1px), var(--accent) calc(50% - 1px), var(--accent) calc(50% + 1px), transparent calc(50% + 1px));
+}
+.splitter.has-grip:focus-visible .splitter-grip::after { width: 120px; background: var(--accent); }
 /* Collapsed left column: an 8 px strip with a three-dot grip */
 .left-docks.collapsed { display: none; }
 .splitter-x.collapsed {
@@ -522,12 +531,39 @@ body {
   transform: translate(-50%, -50%);
   background: radial-gradient(circle, var(--grip) 1.2px, transparent 1.5px) 0 0 / 3px 5px repeat-y;
 }
-/* Collapsed bottom panel: only its tab row, no active tab; the empty part of the row drags like the splitter */
-.rule-panel.collapsed { height: auto; max-height: none; }
-.rule-panel.collapsed .lower-content { display: none; }
-.rule-panel.collapsed .lower-tabs { border-bottom: none; cursor: row-resize; }
-.rule-panel.collapsed .lower-tab.active { background: transparent; border-bottom-color: transparent; font-weight: normal; color: var(--text-muted); }
-.rule-panel.collapsed .lower-tab.active:hover { background: var(--hover-bg); }
+/* Collapsed rules panel renders nothing at all — no box, no border sliver
+   (a 2px bordered stub at height:0 overflowed .dock-body and drew a scrollbar
+   gutter + a grey line under the grabber). The sash's grabber is the only handle. */
+.rule-panel.collapsed { display: none; }
+/* A grip sash is inert off the grabber: pointer events pass through it, so the
+   pane's bottom edge can't masquerade as a full-width separator (it collided
+   with the pane's own resize affordance). The grabber alone is the handle. */
+.splitter.has-grip { pointer-events: none; }
+.splitter-grip { pointer-events: auto; touch-action: none; }
+.splitter-y > .splitter-grip { cursor: row-resize; }
+.splitter-x > .splitter-grip { cursor: col-resize; }
+/* Centered grabber pill on a sash (Splitter option grip): one shape only — a
+   32×3 pill that itself elongates to ~120px on hover (the sheet-grabber
+   idiom), so nothing can render off-centre. The hit area grows with it —
+   every pixel of the stretched pill is actually draggable — and reaches above
+   the sash only: reaching below would overflow the pane's scroll container
+   (dock-body is overflow:auto) once the panel is display:none. */
+.splitter-grip { position: absolute; left: 50%; bottom: 0; width: 44px; height: 12px;
+  transform: translateX(-50%); cursor: inherit; z-index: 1; transition: width .15s; }
+.splitter-grip:hover { width: 132px; }
+/* Collapsed the sash sits at the pane's bottom edge where the focused pane's
+   accent border runs — lift the grabber so the pill floats clear of that line. */
+.splitter-y.has-grip.collapsed > .splitter-grip { bottom: 3px; }
+.splitter-grip::after { content: ""; position: absolute; left: 50%; bottom: 1.5px;
+  width: 32px; height: 3px; border-radius: 2px; transform: translateX(-50%);
+  background: var(--grip); transition: width .15s, background .12s; }
+.splitter-grip:hover::after { width: 120px; }
+.splitter.dragging .splitter-grip::after { background: var(--text-muted); }
+/* ⌄ collapse button at the rules header's right edge */
+.rules-collapse { height: 18px; width: 18px; min-width: 0; padding: 0; border: none; border-radius: 3px;
+  background: transparent; color: var(--text-muted); display: inline-flex; align-items: center;
+  justify-content: center; align-self: center; cursor: pointer; flex-shrink: 0; }
+.rules-collapse:hover { background: var(--hover-bg); color: var(--text); }
 /* While dragging: one cursor everywhere, no text selection */
 body.splitter-dragging-x, body.splitter-dragging-x * { cursor: col-resize !important; user-select: none !important; }
 body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !important; user-select: none !important; }

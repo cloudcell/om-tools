@@ -1,5 +1,5 @@
 import { Store } from "../state";
-import { el, clear, attachTooltip, NOT_IN_MVP_TITLE } from "../dom";
+import { el, clear, attachTooltip } from "../dom";
 import { RuleDTO } from "../api";
 import { confirmDialog, alertDialog } from "./dialogs";
 import { materialIconSvg } from "../menuIcons";
@@ -10,8 +10,8 @@ import { CalcFlowView } from "./calcFlowView";
  *  Mirrors lib_gui/rule_panel.py + lib_gui/calculation_flow_panel.py + lib_gui/circular_refs_panel.py. */
 export class RulePanel {
   constructor(private store: Store, private gid?: string) {}
-  /** Set by AppShell: open the panel when it is collapsed to its tab row and a tab is clicked. */
-  onExpand?: () => void;
+  /** Set by the hosts: collapse the panel from its expanded state (the ⌄ in the rules header). */
+  onCollapse?: () => void;
 
   /** Collapse state is per-pane in aggregate groups, the shared layout field in the
    *  legacy fixed layout (unscoped use). */
@@ -52,23 +52,6 @@ export class RulePanel {
   render(): HTMLElement {
     const panel = el("div", { class: "rule-panel" });
     this.panelEl = panel;
-    const tabs = el("div", { class: "lower-tabs" });
-    // A session may restore a tab this build doesn't render (e.g. circrefs) → Rules.
-    const shownTab = tabNames.some(([id]) => id === this.activeTab) ? this.activeTab : tabNames[0][0];
-    for (const [id, label] of tabNames) {
-      const off = disabledTabs.has(id);
-      const t = el("div", {
-        class: "lower-tab" + (id === shownTab ? " active" : "") + (off ? " disabled" : ""),
-        title: off ? NOT_IN_MVP_TITLE : label,
-      }, [label]);
-      if (!off) t.addEventListener("click", () => {
-        this.activeTab = id;
-        if (this.isCollapsed()) this.onExpand?.();
-        this.refresh(panel);
-      });
-      tabs.appendChild(t);
-    }
-    panel.appendChild(tabs);
     const content = el("div", { class: "lower-content" });
     panel.appendChild(content);
 
@@ -81,19 +64,10 @@ export class RulePanel {
     const content = panel.querySelector(".lower-content") as HTMLElement;
     if (!content) return;
     clear(content);
-    // update tab active states — a session may restore a tab this build doesn't render → Rules
-    const collapsed = this.isCollapsed();
-    // One tab left (Calculation Flow moved to the p:flow panel): the strip is
-    // dead weight when expanded — it shows only collapsed, as the expand handle.
-    (panel.querySelector(".lower-tabs") as HTMLElement | null)?.toggleAttribute("hidden", tabNames.length === 1 && !collapsed);
+    // A session may restore a tab this build doesn't render (e.g. circrefs) → Rules.
     const shownTab = tabNames.some(([id]) => id === this.activeTab) ? this.activeTab : tabNames[0][0];
-    panel.querySelectorAll(".lower-tab").forEach((t, i) => {
-      if (!tabNames[i]) return;
-      t.classList.toggle("active", tabNames[i][0] === shownTab);
-      if (!disabledTabs.has(tabNames[i][0])) (t as HTMLElement).title = collapsed ? `Show ${tabNames[i][1]}` : tabNames[i][1];
-    });
-    // Collapsed to its tab row (T-045): render nothing, so Calculation Flow does not trace cells unseen.
-    if (collapsed) return;
+    // Collapsed to nothing (T-045, grabber): render nothing so no work happens unseen.
+    if (this.isCollapsed()) return;
 
     if (shownTab === "rules") this.renderRules(content);
     else if (shownTab === "circrefs") this.renderCircRefs(content);
@@ -134,10 +108,17 @@ export class RulePanel {
 
     // header (Qt: "Rules: <cube>" — the list is the cube's rules, not the view's; the middle label names the filter)
     const filterLabel = this.selectedChannels.size ? [...this.selectedChannels].sort().join(", ") : "all channels";
+    // ⌄ collapse affordance on the header's right — the pane-header convention
+    // (the chip [⌃ Rules] brings it back; View → Rule Panel hides it entirely).
+    const collapseBtn = el("button", { class: "tb-btn rules-collapse", title: "Collapse Rules" });
+    collapseBtn.innerHTML = materialIconSvg("keyboard_arrow_down", 14);
+    collapseBtn.addEventListener("click", () => this.onCollapse?.());
+    collapseBtn.addEventListener("mouseleave", () => collapseBtn.blur());
     const header = el("div", { class: "rule-header" }, [
       el("span", { class: "rule-title" }, ["Rules" + (cubeName ? `: ${cubeName}` : "")]),
       el("span", { class: "rule-filter" }, [filterLabel]),
       el("span", { class: "rule-count" }, [`${rules.length} total`]),
+      collapseBtn,
     ]);
     content.appendChild(header);
 
@@ -364,5 +345,3 @@ export class RulePanel {
 // "calcflow" moved to the standalone p:flow dock panel; "circrefs" (Circular
 // References) is intentionally absent — the subpane code stays, hidden for now.
 const tabNames = [["rules", "Rules"]];
-/** Tabs outside the MVP preview: shown greyed out, not clickable. */
-const disabledTabs = new Set(["circrefs"]);

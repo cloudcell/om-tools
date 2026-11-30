@@ -19,7 +19,7 @@ export class CalcFlowPanel {
   constructor(private store: Store) {}
 
   render(): HTMLElement {
-    const panel = el("div", { class: "dock" });
+    const panel = el("div", { class: "dock", "data-tour": "flow" });
     this.controls = el("div", { class: "cf-header-controls" });
     panel.appendChild(el("div", { class: "dock-header cf-dock-header" }, [
       el("span", {}, ["Flow"]),

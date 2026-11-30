@@ -377,20 +377,14 @@ export class AppShell {
     });
     const bottomSplit = new Splitter({
       axis: "y", grow: -1, min: BOTTOM_MIN, max: bottomMax, defaultSize: DEFAULT_LAYOUT.rulePanelHeight,
-      collapsedSize: 28, label: "the bottom panel",   // the collapsed panel is its 28px tab strip (--tabbar-height)
+      collapsedSize: 0, grip: true, label: "the bottom panel",   // collapsed reserves nothing — the sash grabber is the handle
       get: () => ({ size: layout.rulePanelCollapsed ? layout.rulePanelHeight : (rulePanelEl.offsetHeight || layout.rulePanelHeight), collapsed: layout.rulePanelCollapsed }),
       apply: applyBottom, commit: saveLayout,
     });
     applyLeft(layout.leftDockWidth, layout.leftCollapsed);
     bottomSplitEl = bottomSplit.el;
     applyBottom(layout.rulePanelHeight, layout.rulePanelCollapsed);
-    // Collapsed bottom panel = its tab row: a tab click opens the panel on that tab,
-    // the empty part of the row works like the splitter (drag, or click to open).
-    rulePanel.onExpand = () => bottomSplit.setCollapsed(false);
-    const tabRow = rulePanelEl.querySelector(".lower-tabs") as HTMLElement;
-    tabRow.addEventListener("pointerdown", (e) => {
-      if (layout.rulePanelCollapsed && !(e.target as HTMLElement).closest(".lower-tab")) bottomSplit.beginDrag(e, tabRow);
-    });
+    rulePanel.onCollapse = () => bottomSplit.setCollapsed(true);
 
     center.appendChild(this.buildEngineHint());
     this.matrixGrid = new MultilevelGrid(this.store);

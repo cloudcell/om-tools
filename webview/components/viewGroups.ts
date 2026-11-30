@@ -220,7 +220,7 @@ export class ViewArea {
       rules.dataset.tour = "rules";
       const layout = this.store.state.layout;
       const sep = new Splitter({
-        axis: "y", grow: -1, min: 60, collapsedSize: 28,
+        axis: "y", grow: -1, min: 60, collapsedSize: 0, grip: true,
         max: () => Math.max(60, (content.closest(".va-group")?.clientHeight ?? 400) - 160),
         defaultSize: 200, label: "the rules pane",
         // Rendered height while expanded: the stored value can disagree with what is on
@@ -234,20 +234,16 @@ export class ViewArea {
           const changed = collapsed !== g.rulesCollapsed;
           g.rulesH = size;
           g.rulesCollapsed = collapsed;
-          rules.style.height = collapsed ? "28px" : `${size}px`;
+          rules.style.height = collapsed ? "0px" : `${size}px`;
           rules.classList.toggle("collapsed", collapsed);
           if (changed) this.store.notify();
         },
         commit: () => this.store.saveLayout(),
       });
-      rp.onExpand = () => sep.setCollapsed(false);
-      // Like the legacy bottom panel: the collapsed strip itself is the drag handle —
-      // dragging it up re-opens the subpane under the mouse (the 5px sash also works).
-      const tabRow = rules.querySelector(".lower-tabs") as HTMLElement | null;
-      tabRow?.addEventListener("pointerdown", (e) => {
-        if (g.rulesCollapsed && !(e.target as HTMLElement).closest(".lower-tab")) sep.beginDrag(e, tabRow);
-      });
-      rules.style.height = g.rulesCollapsed ? "28px" : `${g.rulesH ?? layout.rulePanelHeight}px`;
+      rp.onCollapse = () => sep.setCollapsed(true);
+      // Collapsed reserves nothing: the grabber on the sash (click/drag) and the
+      // ⌄ header button are the collapse/expand affordances.
+      rules.style.height = g.rulesCollapsed ? "0px" : `${g.rulesH ?? layout.rulePanelHeight}px`;
       rules.classList.toggle("collapsed", g.rulesCollapsed);
       content.appendChild(sep.el);
       content.appendChild(rules);
