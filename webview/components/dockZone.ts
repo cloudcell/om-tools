@@ -67,14 +67,21 @@ function reconcilePaneStrip(
     tabsEl.appendChild(tab);
   }
   const memberEls = new Set<HTMLElement>();
+  const ordered: HTMLElement[] = [];
   for (const u of members) {
     const p = unitPanel(u);
     const elForUnit = p ? ctl.panels[p]!.el : ctl.resolveGroupEl(unitGid(u)!);
     if (!elForUnit) continue;
     elForUnit.hidden = u !== pane?.active;
-    bodyEl.appendChild(elForUnit);   // re-appends: moves a re-homed unit into this pane
     memberEls.add(elForUnit);
+    ordered.push(elForUnit);
   }
+  // Re-append only when the DOM order actually differs — appendChild detaches
+  // even an already-placed node, which resets descendant scroll offsets (the
+  // grid jumped to the top on every notify).
+  const kids = Array.from(bodyEl.children) as HTMLElement[];
+  if (!(kids.length === ordered.length && kids.every((k, i) => k === ordered[i])))
+    for (const elForUnit of ordered) bodyEl.appendChild(elForUnit);
   // Detach elements dropped from membership — leaving them inside the (hidden)
   // pane keeps them connected, which fooled host-side visibility checks.
   for (const child of Array.from(bodyEl.children)) {

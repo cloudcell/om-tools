@@ -47,40 +47,15 @@ export class Splitter {
     this.el.addEventListener("pointerdown", (e) => this.beginDrag(e, this.el));
     this.el.addEventListener("dblclick", () => this.onDoubleClick());
     this.el.addEventListener("keydown", (e) => this.onKey(e));
-    this.el.addEventListener("pointerenter", () => { this.snapBand(); this.suppressEdges(true); });
-    this.el.addEventListener("pointerleave", () => { this.suppressEdges(false); this.el.style.backgroundPosition = ""; });
+    this.el.addEventListener("pointerenter", () => { this.snapBand(); });
+    this.el.addEventListener("pointerleave", () => { this.snapBand(); });
+    // The hairline paints at rest too — snap it to device pixels once mounted.
+    requestAnimationFrame(() => this.snapBand());
     this.sync();
   }
 
-  /** A hovered sash must read as ONE crisp line — a focused card's accent
-   *  border running 1px parallel paints a second line. Suppress only the
-   *  card edge sharing the seam; cards are found by geometry since zone
-   *  splitters don't sit in the card tree. */
-  private suppressed: HTMLElement[] = [];
-  private suppressEdges(on: boolean) {
-    const x = this.o.axis === "x";
-    if (!on) {
-      for (const g of this.suppressed) {
-        g.classList.remove("edge-off-l", "edge-off-r", "edge-off-t", "edge-off-b");
-        g.style.transform = "translateZ(0)";   // repaint nudge — same stale-border-paint workaround
-        requestAnimationFrame(() => { g.style.transform = ""; });
-      }
-      this.suppressed = [];
-      return;
-    }
-    const rc = this.el.getBoundingClientRect();
-    for (const g of document.querySelectorAll<HTMLElement>(".va-group")) {
-      const gr = g.getBoundingClientRect();
-      const spanX = gr.left < rc.right && gr.right > rc.left;
-      const spanY = gr.top < rc.bottom && gr.bottom > rc.top;
-      const cls = x
-        ? (Math.abs(gr.right - rc.left) < 1.5 && spanY ? "edge-off-r" : Math.abs(gr.left - rc.right) < 1.5 && spanY ? "edge-off-l" : null)
-        : (Math.abs(gr.bottom - rc.top) < 1.5 && spanX ? "edge-off-b" : Math.abs(gr.top - rc.bottom) < 1.5 && spanX ? "edge-off-t" : null);
-      if (cls) { g.classList.add(cls); this.suppressed.push(g); }
-    }
-  }
-
-  /** The 2px hover band is gradient-centred on the sash — at a fractional sash
+  /** The 1px separator hairline (and the 2px hover band) is gradient-centred on
+   *  the sash — at a fractional sash
    *  position it smears (looks thinner than a crisp 2px). Offset the gradient
    *  so the band lands on integer bounds; re-snap on every move since the sash
    *  travels with its own drag. */

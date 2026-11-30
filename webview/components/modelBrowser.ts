@@ -12,6 +12,8 @@ export class ModelBrowser {
   private loadingCubeDims = new Set<string>();
   /** Cube expansion survives refresh() rebuilds — collapsed is the default. */
   private expandedCubes = new Set<string>();
+  /** Root branches (dims/cubes/views) default expanded; collapse survives rebuilds. */
+  private collapsedRoots = new Set<string>();
   /** Where the last right click happened; the context menu opens there (issue #4). */
   private menuPos = { x: 0, y: 0 };
   constructor(private store: Store) { this.actions = new ModelActions(store); }
@@ -24,9 +26,26 @@ export class ModelBrowser {
     content.appendChild(tree);
     panel.appendChild(content);
 
-    this.store.subscribe(() => this.refresh(tree));
+    this.store.subscribe(() => {
+      const r = this.store.notifyReason;
+      // Cell navigation must not rebuild the tree: it re-opens collapsed branches
+      // and resets scroll. "selection"/"stats" don't render here; "focus" only
+      // moves the active-view highlight, done surgically.
+      if (r === "selection" || r === "stats") return;
+      if (r === "focus") { this.syncActiveRow(tree); return; }
+      this.refresh(tree);
+    });
     this.refresh(tree);
     return panel;
+  }
+
+  /** The view shown in the active tab gets a soft highlight — update it without
+   *  a tree rebuild (a rebuild would lose scroll and collapse state). */
+  private syncActiveRow(tree: HTMLElement) {
+    const active = this.store.state.activeView?.viewId ?? null;
+    for (const row of tree.querySelectorAll<HTMLElement>(".tree-row[data-viewid]")) {
+      row.classList.toggle("active", row.dataset.viewid === active);
+    }
   }
 
   /** Alphabetical within each group; `@` (technical channel dim) pinned first.
@@ -40,6 +59,7 @@ export class ModelBrowser {
     // Dimensions root — data-tour anchors the guided tour's concept step.
     const dimRoot = this.makeTreeNode("Dimensions", kindIcon("dimension"), true, () => this.dimRootMenu());
     (dimRoot.querySelector(".tree-row") as HTMLElement).dataset.tour = "dims";
+    this.applyRootCollapse(dimRoot, "dims");
     const dimChildren = (dimRoot as any)._children as HTMLElement;
     for (const dim of [...this.store.visibleDims()].sort(ModelBrowser.byName)) {
       const node = this.makeTreeNode(`${dim.name} (${dim.items})`, kindIcon("dimension"), false, () => this.dimMenu(dim));
@@ -55,6 +75,7 @@ export class ModelBrowser {
     // Cubes root
     const cubeRoot = this.makeTreeNode("Cubes", kindIcon("cube"), true, () => this.cubeRootMenu());
     (cubeRoot.querySelector(".tree-row") as HTMLElement).dataset.tour = "cubes";
+    this.applyRootCollapse(cubeRoot, "cubes");
     const cubeChildren = (cubeRoot as any)._children as HTMLElement;
     for (const cube of [...this.store.visibleCubes()].sort(ModelBrowser.byName)) {
       // Qt model_browser: cube nodes expand to their dimensions (cube_dim rows, in cube order).
@@ -96,15 +117,32 @@ export class ModelBrowser {
     // Views root
     const viewRoot = this.makeTreeNode("Views", kindIcon("view"), true, () => this.viewRootMenu());
     (viewRoot.querySelector(".tree-row") as HTMLElement).dataset.tour = "views";
+    this.applyRootCollapse(viewRoot, "views");
     const viewChildren = (viewRoot as any)._children as HTMLElement;
     for (const view of [...this.store.visibleViews()].sort(ModelBrowser.byName)) {
       const viewNode = this.makeTreeNode(view.name, kindIcon("view"), false, () => this.viewMenu(view));
       // The view shown in the active tab gets a soft highlight (T-039 stage 3).
-      if (this.store.state.activeView?.viewId === view.id) viewNode.querySelector(".tree-row")?.classList.add("active");
+      const viewRow = viewNode.querySelector(".tree-row") as HTMLElement;
+      viewRow.dataset.viewid = view.id;
+      if (this.store.state.activeView?.viewId === view.id) viewRow.classList.add("active");
       viewNode.addEventListener("click", () => this.store.openView(view.id, view.name));
       viewChildren.appendChild(viewNode);
     }
     tree.appendChild(viewRoot);
+  }
+
+  /** Root branches default expanded; a collapsed root stays collapsed across
+   *  refresh() rebuilds (same pattern as expandedCubes for cube nodes). */
+  private applyRootCollapse(node: HTMLElement, key: string) {
+    const children = (node as any)._children as HTMLElement;
+    const twisty = node.querySelector(":scope > .tree-row .tree-twisty") as HTMLElement;
+    if (this.collapsedRoots.has(key)) { children.style.display = "none"; twisty.textContent = "▸"; }
+    const sync = () => {
+      if (children.style.display === "none") this.collapsedRoots.add(key);
+      else this.collapsedRoots.delete(key);
+    };
+    twisty.addEventListener("click", sync);
+    (node.querySelector(":scope > .tree-row .tree-label") as HTMLElement).addEventListener("click", sync);
   }
 
   private makeTreeNode(label: string, icon: string | HTMLElement, expandable: boolean, onContext?: () => void): HTMLElement {
