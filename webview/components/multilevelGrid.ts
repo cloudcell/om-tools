@@ -776,6 +776,10 @@ export class MultilevelGrid {
     // Cell drag-select (rubberband): mousemove extends range from anchor, mouseup ends
     scroll.addEventListener("mousemove", (e) => {
       if (!this.cellDragActive) return;
+      // The mouseup can land on the scrollbar or outside the window — the
+      // scroll-level listeners never see it and the flag sticks, turning every
+      // subsequent hover into a drag-select. The buttons bitmask is the truth.
+      if (!(e.buttons & 1)) { this.cellDragActive = false; return; }
       const hit = this.cellAtPoint(e.clientX, e.clientY);
       if (hit) this.dragSelectCell(hit.r, hit.c, this.cellDragCtrl);
     });
