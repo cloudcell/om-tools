@@ -39,6 +39,15 @@ export class DockDrag {
       // A collapsed zone's strip is the splitter's resize handle, not a drag source.
       if (home.kind === "zone" && this.ctl.zones[home.zone].el.classList.contains("collapsed")) return;
       const start = { x: e.clientX, y: e.clientY };
+      // A press released inside the handle's bounds is a CLICK, no matter how
+      // jittery — tab/caption activation must survive hand drift. The drag
+      // begins only once the pointer leaves the rect (padded by DRAG_SLOP);
+      // that also keeps a tiny slip from hitting a drop cell of the source
+      // pane itself and tearing it off by accident.
+      const handleBox = handle.getBoundingClientRect();
+      const insideHandle = (ev: PointerEvent) =>
+        ev.clientX >= handleBox.x - DRAG_SLOP && ev.clientX <= handleBox.right + DRAG_SLOP
+        && ev.clientY >= handleBox.y - DRAG_SLOP && ev.clientY <= handleBox.bottom + DRAG_SLOP;
       const viewsUnit = !!unitGid(unit);   // views units never dock into zones
       let dragging = false;
       let ghost: HTMLElement | null = null;
@@ -73,11 +82,15 @@ export class DockDrag {
         // Populated zones get the same compass — centre merges into the zone's
         // pane (Info+Assistant); an edge cell converts the zone's pane into a
         // workspace leaf and splits it with the dragged unit ("land on this
-        // side of that pane"). Views units never dock into zones.
+        // side of that pane"). Views units never dock into zones. The drag's
+        // OWN zone is skipped when its pane is solo — the same rule as source
+        // leafs: centre there is a no-op and its edge cells only un-dock the
+        // unit back where it came from, so offering it reads as a self-drop.
         if (!viewsUnit) {
           for (const z of ZONES) {
             const zEl = this.ctl.zones[z].el;
             if (zEl.hidden || zEl.classList.contains("collapsed")) continue;
+            if (home.kind === "zone" && z === home.zone && (this.ctl.store.pane(home.tid)?.members.length ?? 0) < 2) continue;
             const ov = el("div", { class: "va-drop" });
             for (const s of SIDES) {
               ov.appendChild(el("div", {
@@ -137,7 +150,7 @@ export class DockDrag {
       };
 
       const onMove = (ev: PointerEvent) => {
-        if (!dragging && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) >= DRAG_SLOP) begin();
+        if (!dragging && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) >= DRAG_SLOP && !insideHandle(ev)) begin();
         if (!dragging || !ghost) return;
         ev.preventDefault();
         ghost.style.left = `${ev.clientX + 12}px`;

@@ -1426,6 +1426,14 @@ body.dock-dragging, body.dock-dragging * { cursor: grabbing !important; user-sel
   overflow: hidden;
 }
 .va-group.focused { border-color: var(--accent); }
+/* A hovered sash must read as one crisp line — an adjacent focused card's
+   accent border running 1px parallel would paint a second line. The divider
+   code tags the touching edge while hovered; suppress only that edge, the
+   rest of the accent frame stays. */
+.va-group.focused.edge-off-l { border-left-color: var(--border); }
+.va-group.focused.edge-off-r { border-right-color: var(--border); }
+.va-group.focused.edge-off-t { border-top-color: var(--border); }
+.va-group.focused.edge-off-b { border-bottom-color: var(--border); }
 .va-group > .center { flex: 1; min-height: 0; border: none; border-radius: 0; }
 .va-rules { flex: none; }
 .va-rules-hide { margin-left: auto; }

@@ -141,7 +141,29 @@ export class ViewArea {
       const s = Math.round(c) - c;
       d.style.backgroundPosition = horizontal ? `${s}px 0` : `0 ${s}px`;
     };
-    d.addEventListener("pointerenter", snapBand);
+    /** A hovered sash must read as ONE crisp line — a focused card's accent
+     *  border running 1px parallel paints a second line. Suppress only the
+     *  card edge that shares the seam (nested splits mean the touching card
+     *  is not always a sibling — find it by geometry). */
+    let suppressed: HTMLElement[] = [];
+    const suppressEdges = (on: boolean) => {
+      if (!on) {
+        for (const g of suppressed) { g.classList.remove("edge-off-l", "edge-off-r", "edge-off-t", "edge-off-b"); this.repaint(g); }
+        suppressed = [];
+        return;
+      }
+      const rc = d.getBoundingClientRect();
+      for (const g of this.root.querySelectorAll<HTMLElement>(".va-group")) {
+        const gr = g.getBoundingClientRect();
+        const spanX = gr.left < rc.right && gr.right > rc.left;
+        const spanY = gr.top < rc.bottom && gr.bottom > rc.top;
+        const cls = horizontal
+          ? (Math.abs(gr.right - rc.left) < 1.5 && spanY ? "edge-off-r" : Math.abs(gr.left - rc.right) < 1.5 && spanY ? "edge-off-l" : null)
+          : (Math.abs(gr.bottom - rc.top) < 1.5 && spanX ? "edge-off-b" : Math.abs(gr.top - rc.bottom) < 1.5 && spanX ? "edge-off-t" : null);
+        if (cls) { g.classList.add(cls); suppressed.push(g); }
+      }
+    };
+    d.addEventListener("pointerenter", () => { snapBand(); suppressEdges(true); });
     d.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
@@ -183,7 +205,7 @@ export class ViewArea {
       window.addEventListener("pointerup", done, true);
       window.addEventListener("pointercancel", done, true);
     });
-    d.addEventListener("pointerleave", () => { d.style.backgroundPosition = ""; this.repaint(d); });
+    d.addEventListener("pointerleave", () => { suppressEdges(false); d.style.backgroundPosition = ""; this.repaint(d); });
     return d;
   }
 
