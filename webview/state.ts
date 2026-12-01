@@ -263,6 +263,15 @@ export class Store {
     return unsub;
   }
   notify(reason?: string) {
+    if (this.notifyDepth > 0) {
+      // Suspended — heavy (full-render) notifies are recorded and coalesce
+      // into one emit at resume; a held transaction also re-arms the quiet
+      // timer so the suspension outlives the trailing engine-echo burst.
+      // Surgical reasons pass through: a click's selection paint must stay
+      // instant even mid-hold.
+      const soft = reason === "selection" || reason === "focus" || reason === "stats";
+      if (!soft) { this.pendingHeavy = { reason }; this.bumpQuiet(); return; }
+    }
     this.notifyReason = reason ?? null;
     // A throwing subscriber must not starve the rest — or unwind into a caller
     // mid-gesture (a drag's update→set→apply→notify chain dies with it).
@@ -270,6 +279,53 @@ export class Store {
       try { l(); } catch (e) { console.error("notify subscriber failed", e); }
     }
     this.notifyReason = null;
+  }
+
+  /** Notify coalescing for multi-step mutations. Without it every step's
+   *  notify() — and every asynchronously delivered engine echo of those
+   *  steps — triggers a full grid rebuild, so the user sees each
+   *  intermediate state as jitter (a column reorder paints the drag's
+   *  in-between layouts ~10x). Suspend around the ops, repaint the final
+   *  state directly, then resumeWhenQuiet(): the echo tail (refreshModel,
+   *  recalc → reloadOpenViews) arrives while still suspended and collapses
+   *  into one deferred emit once notifies go quiet. */
+  private notifyDepth = 0;
+  private pendingHeavy: { reason?: string } | null = null;
+  private quietTimer: ReturnType<typeof setTimeout> | null = null;
+  private quietCapTimer: ReturnType<typeof setTimeout> | null = null;
+  private quietMs = 0;
+  suspendNotify() { this.notifyDepth++; }
+  resumeNotify() {
+    if (--this.notifyDepth > 0) return;
+    this.clearQuiet();
+    const h = this.pendingHeavy;
+    this.pendingHeavy = null;
+    if (h) this.notify(h.reason);
+  }
+  /** End the current suspension only after heavy notifies go quiet for
+   *  `quietMs` — trailing engine echoes each re-arm the timer. `capMs`
+   *  bounds the hold so a sustained external command stream can't suspend
+   *  painting forever. */
+  resumeWhenQuiet(quietMs = 250, capMs = 2500) {
+    if (this.notifyDepth <= 0) return;
+    this.quietMs = quietMs;
+    this.clearQuiet();
+    this.quietTimer = setTimeout(() => this.finishQuiet(), quietMs);
+    this.quietCapTimer = setTimeout(() => this.finishQuiet(), capMs);
+  }
+  private bumpQuiet() {
+    if (this.quietTimer === null) return;
+    clearTimeout(this.quietTimer);
+    this.quietTimer = setTimeout(() => this.finishQuiet(), this.quietMs);
+  }
+  private finishQuiet() {
+    this.clearQuiet();
+    // Depth may be >0 only from this hold — resume emits the coalesced notify.
+    while (this.notifyDepth > 0) this.resumeNotify();
+  }
+  private clearQuiet() {
+    if (this.quietTimer !== null) { clearTimeout(this.quietTimer); this.quietTimer = null; }
+    if (this.quietCapTimer !== null) { clearTimeout(this.quietCapTimer); this.quietCapTimer = null; }
   }
 
   /** Typed UI-action events for app-level observers (T-tips onboarding): a GUI-local

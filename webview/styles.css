@@ -1269,6 +1269,7 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 .fn-doc-math { padding: 8px 0; text-align: center; font-size: 1.5em; }
 .fn-doc-details { padding: 4px 0; }
 .fn-doc-details p { margin: 4px 0; }
+.fn-doc-label { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); padding-top: 8px; }
 .fn-doc-see-also, .fn-doc-example { padding: 1px 0; }
 .fn-doc-empty { padding: 8px 0; }
 .fn-doc-hint { margin-top: auto; padding-top: 6px; font-size: 11px; border-top: 1px solid var(--border); }

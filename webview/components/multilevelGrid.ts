@@ -2002,24 +2002,33 @@ export class MultilevelGrid {
     const savedScrollTop = scrollEl?.scrollTop ?? 0;
     const savedSelection = this.saveSelection(axis);
 
+    // Hold notify() through the whole drop AND its trailing engine echoes:
+    // every op (place/move, prune rounds, loadView) emits bus echoes that
+    // re-run refreshModel/reloadOpenViews → full grid rebuilds on
+    // intermediate states = visible jitter. While suspended we repaint the
+    // final state directly; the held notifies emit once when the tail goes
+    // quiet (resumeWhenQuiet).
+    this.store.suspendNotify();
     try {
-      if (hasOutline) {
-        await this.executeOutlineDrop(axis, dimId, zoneDim, outline, p, zone);
-      } else {
-        await this.executeFlatDrop(axis, dimId, entries, p, zone);
+      try {
+        if (hasOutline) {
+          await this.executeOutlineDrop(axis, dimId, zoneDim, outline, p, zone);
+        } else {
+          await this.executeFlatDrop(axis, dimId, entries, p, zone);
+        }
+      } catch (e: any) {
+        await alertDialog("Move Failed", e?.message || String(e));
       }
-    } catch (e: any) {
-      await alertDialog("Move Failed", e?.message || String(e));
+      this.store.invalidateDimCache(dimId);
+      await this.store.loadView(v.viewId);
+    } finally {
+      this.restoreSelection(axis, savedSelection);
+      this.refresh(); // direct repaint of the final state — not via notify()
+      // Restore scroll on the new DOM element
+      const newScroll = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement;
+      if (newScroll) { newScroll.scrollLeft = savedScrollLeft; newScroll.scrollTop = savedScrollTop; }
+      this.store.resumeWhenQuiet();
     }
-
-    // Restore selection and scroll (loadView already triggered a render)
-    this.store.invalidateDimCache(dimId);
-    await this.store.loadView(v.viewId);
-    this.restoreSelection(axis, savedSelection);
-    this.refresh(); // re-render with restored selection
-    // Restore scroll on the new DOM element
-    const newScroll = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement;
-    if (newScroll) { newScroll.scrollLeft = savedScrollLeft; newScroll.scrollTop = savedScrollTop; }
   }
 
   private async executeOutlineDrop(axis: "row" | "col", dimId: string, dimIdx: number, outline: any[], payload: NonNullable<typeof this.dragPayload>, zone: DropZone) {
