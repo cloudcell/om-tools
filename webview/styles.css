@@ -1244,6 +1244,9 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 
 /* ---- Multilevel grid ---- */
 .ml-grid-scroll { font-family: var(--font-sans); background: var(--ml-cell-bg); }
+/* The UA focus ring around the whole scroll region is redundant — the current-
+   cell border already indicates where keyboard focus lives. */
+.ml-grid-scroll:focus, .ml-grid-scroll:focus-visible { outline: none; }
 .ml-grid-scroll.resize-hover, .ml-grid-scroll.resize-hover *,
 .ml-grid-scroll.resizing, .ml-grid-scroll.resizing * { cursor: col-resize !important; }
 body.ml-resizing, body.ml-resizing * { cursor: col-resize !important; }
