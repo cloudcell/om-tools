@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.42
+
+- Diagnostics report: guaranteed save path for embedded browsers.
+- Grid repaints coalesced during drag-drop reorder; functions pane
+  examples block labeled.
+- **Deps**: `ws` 8.21.3 → 8.23.0 (GHSA-37g9-w4hg-h9qr — memory-
+  exhaustion DoS via unbounded pong responses).
+
 ## 0.1.41
 
 - **Functions tool pane** (minimal Quantrix-style): category picker via
