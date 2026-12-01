@@ -24,7 +24,7 @@ returns:
   description: Internal rate of return per period.
 formula: '\sum_{t=0}^{n}\frac{CF_t}{(1+r)^t} = 0'
 examples:
-  - expression: IRR(Year0:Year5.NetCashFlow)
+  - expression: IRR(Metric.NetCashFlow:Year.Year0..Year5)
 see_also:
   - NPV
   - XIRR

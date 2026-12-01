@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "generated": {
-    "tool": "453230e",
+    "tool": "a9e00fc",
     "engine": "6d94e74",
     "engineFunctions": 102,
     "temml": "0.14.0"
@@ -1197,7 +1197,7 @@
       "formula_mathml": "<math><mrow><msubsup><mo movablelimits=\"false\">∑</mo><mrow><mi>t</mi><mo>=</mo><mn>0</mn></mrow><mi>n</mi></msubsup><mfrac><mrow><mi>C</mi><msub><mi>F</mi><mi>t</mi></msub></mrow><msup><mrow><mo fence=\"true\" form=\"prefix\" stretchy=\"false\">(</mo><mn>1</mn><mo>+</mo><mi>r</mi><mo fence=\"true\" form=\"postfix\" stretchy=\"false\">)</mo></mrow><mi>t</mi></msup></mfrac><mo>=</mo><mn>0</mn></mrow></math>",
       "examples": [
         {
-          "expression": "IRR(Year0:Year5.NetCashFlow)"
+          "expression": "IRR(Metric.NetCashFlow:Year.Year0..Year5)"
         }
       ],
       "see_also": [
@@ -1818,7 +1818,7 @@
           "result": 173.553719
         },
         {
-          "expression": "NPV(0.08, Year1:Year5.NetCashFlow) - InitialInvestment"
+          "expression": "NPV(0.08, Metric.NetCashFlow:Year.Year1..Year5) - InitialInvestment"
         }
       ],
       "see_also": [

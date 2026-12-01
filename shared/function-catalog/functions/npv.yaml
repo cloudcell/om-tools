@@ -31,7 +31,7 @@ formula: '\sum_{t=1}^{n}\frac{CF_t}{(1+r)^t}'
 examples:
   - expression: NPV(0.1, 100, 100)
     result: 173.553719
-  - expression: NPV(0.08, Year1:Year5.NetCashFlow) - InitialInvestment
+  - expression: NPV(0.08, Metric.NetCashFlow:Year.Year1..Year5) - InitialInvestment
 see_also:
   - IRR
   - XIRR
