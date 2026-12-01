@@ -193,6 +193,13 @@ export class ModelBrowser {
   }
 
   private dimMenu(dim: any) {
+    if (dim.name === "@" || this.store.isSystem(dim.name)) {
+      // System dims refuse every op (delete is engine-blocked; rename/add-item
+      // would corrupt channel/technical semantics) — a single disabled row
+      // says why nothing is offered, instead of a dead menu or silence.
+      this.popup([{ label: `'${dim.name}' is a system dimension`, disabled: true, title: "System dimensions cannot be renamed, deleted, or edited" }]);
+      return;
+    }
     this.popup([
       { label: `Add item to '${dim.name}'…`, fn: () => this.actions.newDimensionItem(dim.id) },
       { label: `Rename dimension '${dim.name}'…`, fn: () => this.rename("Rename Dimension", dim.name, (n) => this.store.api.renameDimension(dim.id, n)) },
@@ -298,13 +305,13 @@ export class ModelBrowser {
     ]);
   }
 
-  private popup(items: { label: string; fn: () => void }[]) {
+  private popup(items: { label: string; fn?: () => void; disabled?: boolean; title?: string }[]) {
     const existing = document.querySelector(".ctx-menu");
     if (existing) existing.remove();
     const menu = el("div", { class: "ctx-menu" });
     for (const it of items) {
-      const item = el("div", { class: "ctx-item" }, [it.label]);
-      item.addEventListener("click", () => { menu.remove(); it.fn(); });
+      const item = el("div", { class: "ctx-item" + (it.disabled ? " disabled" : ""), title: it.title }, [it.label]);
+      if (!it.disabled && it.fn) item.addEventListener("click", () => { menu.remove(); it.fn!(); });
       menu.appendChild(item);
     }
     document.body.appendChild(menu);

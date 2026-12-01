@@ -19,6 +19,7 @@ import { PerformanceWatch } from "./performanceWatch";
 import { inputDialog, confirmDialog, alertDialog, pickDialog, choiceDialog, optionsDialog, browseDialog, examplePickerDialog, shareSessionDialog, type ExampleEntry } from "./dialogs";
 import catalogData from "../../shared/catalog.json";
 import { Timeline } from "./timeline";
+import { CalcFlowPanel } from "./calcFlowPanel";
 import { ModelActions } from "./modelActions";
 import { Splitter } from "./splitter";
 import { DockController, DOCK_PANEL_TITLES, DOCK_ZONES, type DockPanelRef } from "./dockZone";
@@ -42,7 +43,7 @@ const LEFT_MIN = 160;
 const BOTTOM_MIN = 60;
 const GRID_MIN_HEIGHT = 120;
 
-const DOCK_PANEL_IDS: DockPanelId[] = ["browser", "info", "format", "perf", "timeline", "rules", "assistant"];
+const DOCK_PANEL_IDS: DockPanelId[] = ["browser", "info", "format", "perf", "timeline", "rules", "assistant", "flow"];
 const DOCK_ZONE_IDS: DockZoneId[] = ["left", "right", "bottom"];
 
 declare global {
@@ -325,7 +326,7 @@ export class AppShell {
     const layout = this.store.state.layout;
     const saveLayout = () => this.store.saveLayout();
 
-    const docks: Record<Exclude<DockName, "rules" | "assistant">, HTMLElement> & { assistant?: HTMLElement } = {
+    const docks: Record<Exclude<DockName, "rules" | "assistant" | "flow">, HTMLElement> & { assistant?: HTMLElement } = {
       browser: new ModelBrowser(this.store).render(),
       info: new InfoToolbox(this.store).render(),
       format: new FormatToolbox(this.store).render(),
@@ -376,20 +377,14 @@ export class AppShell {
     });
     const bottomSplit = new Splitter({
       axis: "y", grow: -1, min: BOTTOM_MIN, max: bottomMax, defaultSize: DEFAULT_LAYOUT.rulePanelHeight,
-      collapsedSize: 28, label: "the bottom panel",   // the collapsed panel is its 28px tab strip (--tabbar-height)
+      collapsedSize: 0, grip: true, label: "the bottom panel",   // collapsed reserves nothing — the sash grabber is the handle
       get: () => ({ size: layout.rulePanelCollapsed ? layout.rulePanelHeight : (rulePanelEl.offsetHeight || layout.rulePanelHeight), collapsed: layout.rulePanelCollapsed }),
       apply: applyBottom, commit: saveLayout,
     });
     applyLeft(layout.leftDockWidth, layout.leftCollapsed);
     bottomSplitEl = bottomSplit.el;
     applyBottom(layout.rulePanelHeight, layout.rulePanelCollapsed);
-    // Collapsed bottom panel = its tab row: a tab click opens the panel on that tab,
-    // the empty part of the row works like the splitter (drag, or click to open).
-    rulePanel.onExpand = () => bottomSplit.setCollapsed(false);
-    const tabRow = rulePanelEl.querySelector(".lower-tabs") as HTMLElement;
-    tabRow.addEventListener("pointerdown", (e) => {
-      if (layout.rulePanelCollapsed && !(e.target as HTMLElement).closest(".lower-tab")) bottomSplit.beginDrag(e, tabRow);
-    });
+    rulePanel.onCollapse = () => bottomSplit.setCollapsed(true);
 
     center.appendChild(this.buildEngineHint());
     this.matrixGrid = new MultilevelGrid(this.store);
@@ -456,6 +451,7 @@ export class AppShell {
       format: toolRef(new FormatToolbox(this.store).render(), DOCK_PANEL_TITLES.format),
       perf: toolRef(this.perf.render(), DOCK_PANEL_TITLES.perf),
       timeline: toolRef(new Timeline(this.store).render(), DOCK_PANEL_TITLES.timeline),
+      flow: toolRef(new CalcFlowPanel(this.store).render(), DOCK_PANEL_TITLES.flow),
     };
     if (window.omAssistantPanel) panels.assistant = toolRef(window.omAssistantPanel, "Assistant");
     const ctl = new DockController(this.store, panels);
@@ -896,6 +892,9 @@ export class AppShell {
       { label: "Format Toolbox", checked: s.dockVisible.format, fn: () => this.store.toggleDock("format"), ...NOT_IN_MVP },
       gated({ label: "Performance Watch", checked: s.dockVisible.perf && adv, fn: () => this.store.toggleDock("perf") }),
       gated({ label: "Timeline", checked: s.dockVisible.timeline && adv, fn: () => this.store.toggleDock("timeline") }),
+      // Docked layout only — in the legacy fixed layout Calculation Flow lives
+      // inside the bottom rule panel's tabs, so no menu toggle exists.
+      ...(s.options.docking ? [{ label: "Calculation Flow", checked: s.dockVisible.flow, fn: () => this.store.toggleDock("flow") } as MenuItem] : []),
       // Host-supplied tool pane (om-tools-web only) — absent hosts get no item.
       // Tools → Options gates the floating Assistant button, NOT this item.
       ...(window.omAssistantPanel ? [{ label: "Assistant", checked: s.dockVisible.assistant, fn: () => this.store.toggleDock("assistant") } as MenuItem] : []),

@@ -9,7 +9,7 @@ import type { DockDrag } from "./dockDrag";
  *  "Rules" right next to them reads as a bug, not a hierarchy. */
 export const DOCK_PANEL_TITLES: Record<DockPanelId, string> = {
   browser: "Model Browser", info: "Info", format: "Format",
-  perf: "Performance", timeline: "Timeline", rules: "Rule Panel", assistant: "Assistant",
+  perf: "Performance", timeline: "Timeline", rules: "Rule Panel", assistant: "Assistant", flow: "Flow",
 };
 
 /** A views unit's tab caption — the pane-level identity the conditional "Views"

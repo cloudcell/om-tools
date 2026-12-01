@@ -83,9 +83,9 @@
   /* Pivot: frame, zones, dimension chips, drop targets (T-039 D5). */
   --pv-bg: #d8dce4;
   --pv-frame-border: #a0a8b8;
-  --pv-bar-bg: #eef0f6;
+  --pv-bar-bg: #eef0f4;
   --pv-bottom-bg: #eef0f4;
-  --pv-side-bg: #f4f5f8;
+  --pv-side-bg: #eef0f4;
   --pv-line: #c8ccd8;
   --pv-placeholder: #a0a8b8;
   --chip-bg: #2a7ab0;
@@ -208,7 +208,7 @@
   --pv-frame-border: #3a404c;
   --pv-bar-bg: #20242c;
   --pv-bottom-bg: #20242c;
-  --pv-side-bg: #1d2027;
+  --pv-side-bg: #20242c;
   --pv-line: #343a46;
   --pv-placeholder: #8a93a6;
   --chip-bg: #8ea2ff;
@@ -504,9 +504,18 @@ body {
 .splitter-x:hover, .splitter-x.dragging, .splitter-x:focus-visible {
   background: linear-gradient(to right, transparent calc(50% - 1px), var(--accent) calc(50% - 1px), var(--accent) calc(50% + 1px), transparent calc(50% + 1px));
 }
-.splitter-y:hover, .splitter-y.dragging, .splitter-y:focus-visible {
+/* A grip sash never paints the full-width line — not on hover (:hover still
+   reaches the sash through the grip, it matches ancestors), not on focus,
+   not mid-drag. The stretched darkened pill is the entire affordance. */
+.splitter-y:not(.has-grip):hover, .splitter-y:not(.has-grip).dragging {
   background: linear-gradient(to bottom, transparent calc(50% - 1px), var(--accent) calc(50% - 1px), var(--accent) calc(50% + 1px), transparent calc(50% + 1px));
 }
+/* A grip sash never paints the full-width line at rest — it slashes through
+   the pill. Keyboard focus gets the local rail + accent pill instead. */
+.splitter-y:not(.has-grip):focus-visible {
+  background: linear-gradient(to bottom, transparent calc(50% - 1px), var(--accent) calc(50% - 1px), var(--accent) calc(50% + 1px), transparent calc(50% + 1px));
+}
+.splitter.has-grip:focus-visible .splitter-grip::after { width: 120px; background: var(--accent); }
 /* Collapsed left column: an 8 px strip with a three-dot grip */
 .left-docks.collapsed { display: none; }
 .splitter-x.collapsed {
@@ -522,12 +531,38 @@ body {
   transform: translate(-50%, -50%);
   background: radial-gradient(circle, var(--grip) 1.2px, transparent 1.5px) 0 0 / 3px 5px repeat-y;
 }
-/* Collapsed bottom panel: only its tab row, no active tab; the empty part of the row drags like the splitter */
-.rule-panel.collapsed { height: auto; max-height: none; }
-.rule-panel.collapsed .lower-content { display: none; }
-.rule-panel.collapsed .lower-tabs { border-bottom: none; cursor: row-resize; }
-.rule-panel.collapsed .lower-tab.active { background: transparent; border-bottom-color: transparent; font-weight: normal; color: var(--text-muted); }
-.rule-panel.collapsed .lower-tab.active:hover { background: var(--hover-bg); }
+/* Collapsed rules panel renders nothing at all — no box, no border sliver
+   (a 2px bordered stub at height:0 overflowed .dock-body and drew a scrollbar
+   gutter + a grey line under the grabber). The sash's grabber is the only handle. */
+.rule-panel.collapsed { display: none; }
+/* A grip sash is inert off the grabber: pointer events pass through it, so the
+   pane's bottom edge can't masquerade as a full-width separator (it collided
+   with the pane's own resize affordance). The grabber alone is the handle. */
+.splitter.has-grip { pointer-events: none; }
+.splitter-grip { pointer-events: auto; touch-action: none; }
+.splitter-y > .splitter-grip { cursor: row-resize; }
+.splitter-x > .splitter-grip { cursor: col-resize; }
+/* Centered grabber pill on a sash (Splitter option grip): one shape only — a
+   32×3 pill that itself elongates to ~120px on hover (the sheet-grabber
+   idiom), so nothing can render off-centre. The hit area grows with it —
+   every pixel of the stretched pill is actually draggable — and reaches above
+   the sash only: reaching below would overflow the pane's scroll container
+   (dock-body is overflow:auto) once the panel is display:none. */
+.splitter-grip { position: absolute; left: 50%; bottom: 0; width: 44px; height: 12px;
+  transform: translateX(-50%); cursor: inherit; z-index: 1; transition: width .15s; }
+.splitter-grip:hover { width: 132px; }
+/* Collapsed the sash sits at the pane's bottom edge where the focused pane's
+   accent border runs — lift the grabber so the pill floats clear of that line. */
+.splitter-grip::after { content: ""; position: absolute; left: 50%; bottom: 1.5px;
+  width: 32px; height: 3px; border-radius: 2px; transform: translateX(-50%);
+  background: var(--grip); transition: width .15s, background .12s; }
+.splitter-grip:hover::after { width: 120px; }
+.splitter.dragging .splitter-grip::after { background: var(--text-muted); }
+/* ⌄ collapse button at the rules header's right edge */
+.rules-collapse { height: 18px; width: 18px; min-width: 0; padding: 0; border: none; border-radius: 3px;
+  background: transparent; color: var(--text-muted); display: inline-flex; align-items: center;
+  justify-content: center; align-self: center; cursor: pointer; flex-shrink: 0; }
+.rules-collapse:hover { background: var(--hover-bg); color: var(--text); }
 /* While dragging: one cursor everywhere, no text selection */
 body.splitter-dragging-x, body.splitter-dragging-x * { cursor: col-resize !important; user-select: none !important; }
 body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !important; user-select: none !important; }
@@ -652,12 +687,17 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 .pivot-canvas .pc-frame {
   grid-column: 1 / 3;
   grid-row: 1 / 4;
-  background: var(--panel-bg);
+  /* Zone-grey surround: the left padding strip reads as tinted chrome, not a
+     white gap (children cover the rest of the frame area). */
+  background: var(--pv-bar-bg);
   border: 0;
   display: grid;
   grid-template-columns: 1fr auto;
   grid-template-rows: auto 1fr auto;
   min-height: 0;
+  /* Left inset so the grid's outline doesn't sit flush on the pane's edge —
+     all zones shift together, keeping their alignment. */
+  padding-left: 6px;
 }
 .pc-topleft {
   grid-column: 1 / 3;
@@ -667,7 +707,6 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   gap: 4px;
   padding: 4px 8px;
   background: var(--pv-bar-bg);
-  border-bottom: 1px solid var(--pv-line);
   min-height: 32px;
   flex-wrap: wrap;
 }
@@ -677,6 +716,9 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   overflow: hidden;  /* .ml-grid-scroll inside is the single scroll container;
                         pinned headers are position:sticky within it */
   background: var(--ml-cell-bg);
+  /* The grid is the hero: one continuous subtle outline around the box where
+     cells are drawn; zone backgrounds carry the separation, no T-junctions. */
+  border: 1px solid var(--pv-frame-border);
   min-width: 0;
   min-height: 0;
 }
@@ -689,7 +731,6 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   gap: 4px;
   padding: 4px;
   background: var(--pv-side-bg);
-  border-left: 1px solid var(--pv-line);
   min-width: 120px;
   justify-content: flex-start;
 }
@@ -701,7 +742,6 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   gap: 4px;
   padding: 4px 8px;
   background: var(--pv-bottom-bg);
-  border-top: 1px solid var(--pv-line);
   min-height: 32px;
   flex-wrap: wrap;
 }
@@ -1087,16 +1127,42 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 .calc-flow-entry.cf-section { font-style: italic; }
 .calc-flow-entry.cf-upstream { color: var(--cf-up); }
 .calc-flow-entry.cf-downstream { color: var(--cf-down); }
-.calc-flow-header { padding: 4px 8px; font-weight: 600; font-size: 11px; color: var(--text-label); }
+.calc-flow-header { padding: 4px 8px; font-size: 11px; color: var(--text-label); }
 .calc-flow-header .cf-warning { color: var(--error); }
 /* Graph mode: cards and arrows as in Qt `_render_graph` */
 .cf-graph { position: relative; flex: 1; min-height: 120px; overflow: hidden; background: var(--cf-graph-bg); border-top: 1px solid var(--border); cursor: grab; user-select: none; }
 .cf-graph.panning { cursor: grabbing; }
 .cf-graph-canvas { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .cf-graph-edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
-.cf-graph-tools { position: absolute; right: 6px; top: 6px; display: flex; gap: 4px; z-index: 2; }
-.cf-graph-tools .tb-btn { font-size: 11px; padding: 1px 8px; background: var(--btn-bg); border: 1px solid var(--border-strong); border-radius: 3px; cursor: pointer; }
+.cf-graph-tools { position: absolute; left: 6px; bottom: 6px; display: flex; align-items: center; gap: 2px; padding: 2px; z-index: 2; background: var(--panel-bg); border: 1px solid var(--border); border-radius: 6px; }
+.cf-graph-tools .tb-btn { font-size: 12px; padding: 0 9px; height: 26px; background: transparent; border: none; border-radius: 4px; cursor: pointer; display: flex; align-items: center; justify-content: center; color: var(--text); }
 .cf-graph-tools .tb-btn:hover { background: var(--hover-bg); }
+.cf-graph-tools .cf-zoom { min-width: 44px; font-variant-numeric: tabular-nums; }
+.cf-graph-tools .cf-step { width: 28px; padding: 0; font-size: 16px; font-weight: 500; }
+
+/* Calculation Flow control strip — a compact .toolbar instance sharing the
+   panel header line. Control primitives stay (ghost tb-btn, field chrome) at
+   panel scale, not menubar scale. */
+.cf-head { display: flex; align-items: center; gap: 10px; }
+.cf-controls { margin-left: 0; padding-left: 0; border-left: 0; gap: 8px; overflow-x: visible; }
+.cf-controls .tb-btn { min-width: 0; height: 18px; padding: 0 6px; font-size: 11px; }
+.cf-controls .seg { display: flex; border: 1px solid var(--border); border-radius: 5px; background: var(--panel-bg); padding: 2px; gap: 2px; }
+.cf-controls .seg button { font-size: 11px; height: 16px; line-height: 16px; padding: 0 8px; border-radius: 3px; background: transparent; border: none; color: var(--text-muted); cursor: pointer; }
+.cf-controls .seg button.on { background: var(--selection); color: var(--text); }
+.cf-depth { display: flex; align-items: center; gap: 2px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel-bg); padding: 2px 4px 2px 6px; }
+.cf-depth > svg { color: var(--text-muted); flex-shrink: 0; }
+.cf-depth .tb-btn { border: none; background: transparent; height: 16px; min-width: 0; padding: 0 3px; }
+/* Standalone p:flow panel: the control strip lives in the dock-header next to
+   the caption (Assistant-style), and .dock-content is a padding-free flex
+   column so .cf-graph truly fills the pane — the zoom capsule then sits at the
+   pane's bottom-left with the same 6px inset as the subpane. */
+.cf-dock-header { justify-content: flex-start; gap: 10px; }
+.cf-dock-header .cf-header-controls { display: flex; align-items: center; min-width: 0;
+  text-transform: none; letter-spacing: normal; font-weight: normal; font-size: 11px; }
+.cf-panel-content { display: flex; flex-direction: column; padding: 0; }
+.cf-panel-content .cf-graph { border-top: none; }   /* the dock-header's bottom border already separates */
+.cf-depth .tb-btn:disabled { color: var(--text-muted); opacity: 0.4; cursor: default; }
+.cf-depth-val { min-width: 14px; text-align: center; font-size: 11px; font-variant-numeric: tabular-nums; }
 .cf-gnode {
   position: absolute; box-sizing: border-box; padding: 6px 8px;
   border: 1px solid var(--cf-node-border); border-radius: 8px; background: var(--cf-node-bg);
@@ -1177,6 +1243,9 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 
 /* ---- Multilevel grid ---- */
 .ml-grid-scroll { font-family: var(--font-sans); background: var(--ml-cell-bg); }
+/* The UA focus ring around the whole scroll region is redundant — the current-
+   cell border already indicates where keyboard focus lives. */
+.ml-grid-scroll:focus, .ml-grid-scroll:focus-visible { outline: none; }
 .ml-grid-scroll.resize-hover, .ml-grid-scroll.resize-hover *,
 .ml-grid-scroll.resizing, .ml-grid-scroll.resizing * { cursor: col-resize !important; }
 body.ml-resizing, body.ml-resizing * { cursor: col-resize !important; }
@@ -1253,6 +1322,9 @@ table.matrix td.cell.rule-marker::before { content: ""; }
   align-items: stretch;
   min-height: var(--tabbar-height);
 }
+/* Single-tab rule panel: the strip hides while expanded (the collapsed
+   28px state keeps it as the expand handle). */
+.lower-tabs[hidden] { display: none; }
 .lower-tab, .format-section-item {
   display: flex;
   align-items: center;

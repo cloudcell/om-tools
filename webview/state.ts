@@ -149,7 +149,7 @@ export interface AppState {
   calcModeFlipSeq: number;
   mtEnabled: boolean;
   isRemote: boolean;
-  dockVisible: { browser: boolean; info: boolean; format: boolean; perf: boolean; timeline: boolean; rules: boolean; assistant: boolean };
+  dockVisible: { browser: boolean; info: boolean; format: boolean; perf: boolean; timeline: boolean; rules: boolean; assistant: boolean; flow: boolean };
   /** Shared lower panel's active tab ("rules" | "calcflow" | "circrefs") — session-restored. */
   rulesTab: string;
   /** Aggregate panes (Quantrix editor groups): each group owns a tab list, an active
@@ -216,7 +216,7 @@ export class Store {
     mtEnabled: false,
     isRemote: false,
     // perf/timeline are outside the MVP (their View menu items are disabled), so start hidden.
-    dockVisible: { browser: true, info: false, format: false, perf: false, timeline: false, rules: true, assistant: false },
+    dockVisible: { browser: true, info: false, format: false, perf: false, timeline: false, rules: true, assistant: false, flow: true },
     rulesTab: "rules",
     viewGroups: [{ id: "g0", tabs: [], activeTab: null, rulesOpen: true, rulesCollapsed: false }],
     viewStates: {},
@@ -466,6 +466,18 @@ export class Store {
         : c.items.length === s.items;
       if (c.name !== s.name || !sameItems) this.dimCache.delete(s.id);
     }
+    // cubeCache: evict deleted cubes and cubes whose attached-dim list changed.
+    // cube_list carries only the count, but attach/detach always moves it —
+    // evicting by count keeps every other cube's `↳` children rendered
+    // (a blanket clear made all expanded cube nodes flash empty for seconds).
+    const freshCubeIds = new Set(cubes.cubes.map((c) => c.id));
+    for (const id of [...this.cubeCache.keys()]) if (!freshCubeIds.has(id)) this.cubeCache.delete(id);
+    for (const c of cubes.cubes) {
+      const cached = this.cubeCache.get(c.id);
+      if (!cached) continue;
+      const ids = cached.dimension_ids;
+      if (!Array.isArray(ids) || ids.length !== c.dimensions) this.cubeCache.delete(c.id);
+    }
     // dimension_list has no dim_type, so the Model Browser knew "sequential" only for dimensions of an opened view.
     // Fetch the missing details once (the cache lives until the next model load), then redraw (issue #2).
     const missing = dims.dimensions.some((d) => !this.dimCache.has(d.id));
@@ -502,7 +514,8 @@ export class Store {
    *  model browser, rules and the active view are reloaded; `focus` opens a new view (New Cube, New View). */
   async afterStructureChange(focus?: { viewId: string; viewName: string }) {
     this.markDirty();
-    this.invalidateDimCache();
+    // No blanket dim/cube cache clear here — refreshModel prunes surgically,
+    // so expanded cube nodes keep their children instead of flashing empty.
     try { await this.refreshModel(); await this.refreshRules(); }
     catch (e: any) { await alertDialog("Refresh failed", e?.message || String(e)); return; }
     if (focus) await this.openView(focus.viewId, focus.viewName);
@@ -1577,7 +1590,7 @@ export class Store {
     // Dock zones mirror DockLayout; dockVisible derives from pane placement.
     const dock = session.dock;
     if (dock) {
-      const valid = new Set<DockPanelId>(["browser", "info", "format", "perf", "timeline", "rules", "assistant"]);
+      const valid = new Set<DockPanelId>(["browser", "info", "format", "perf", "timeline", "rules", "assistant", "flow"]);
       const zones: DockZoneId[] = ["left", "right", "bottom"];
       const d = this.state.layout.dock;
       for (const z of zones) {
@@ -1600,7 +1613,7 @@ export class Store {
         if (valid.has(k as DockPanelId) && zones.includes(z as DockZoneId)) d.lastZone[k as DockPanelId] = z as DockZoneId;
       }
       this.sweepOrphanPanes();
-      for (const p of ["browser", "info", "format", "perf", "timeline", "assistant"] as const)
+      for (const p of ["browser", "info", "format", "perf", "timeline", "assistant", "flow"] as const)
         this.state.dockVisible[p] = this.toolPaneLocation(p) !== null;
       const szs = dock.sizes ?? {};
       if (typeof szs.leftDockWidth === "number" && szs.leftDockWidth > 0) this.state.layout.leftDockWidth = szs.leftDockWidth;
