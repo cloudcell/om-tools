@@ -135,7 +135,11 @@ export class Splitter {
       }
       if (!moved) return;
       const raw = visibleStart + delta;
-      const collapsed = raw < minPx / 2;
+      // Push-to-dismiss: dragging below the minimum collapses — requiring a deeper
+      // pull than min/2 left the panel visibly "stuck" near the window edge with no
+      // pointer room left. From collapsed, a modest snap distance re-opens it so the
+      // gesture out doesn't feel glued.
+      const collapsed = lastCollapsed ? raw < this.o.collapsedSize + 24 : raw < minPx;
       const size = Math.round(collapsed ? start.size : Math.max(minPx, Math.min(maxPx, raw)));
       if (size === lastSize && collapsed === lastCollapsed) return;   // pinned — nothing to write
       const wasCollapsed = lastCollapsed;
