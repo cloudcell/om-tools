@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.41
+
+- **Functions tool pane** (minimal Quantrix-style): category picker via
+  chip-dropdown, MathML display formulas centered and enlarged (1.5em),
+  selectable doc text, list/doc sash with a slim floor — the hairline is
+  the handle.
+- Function catalog: math-block class for display paragraphs, details
+  newlines folded, NPV second formula as display math, example range
+  syntax fixed to OM grammar.
+
 ## 0.1.40
 
 - Splitter collapse/reopen hysteresis fixed — the re-open threshold sat
