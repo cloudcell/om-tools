@@ -61,7 +61,7 @@ export class FunctionsPanel {
   }
 
   /** List/doc split bounds — exported so sanitizeLayout applies the same floor. */
-  static LIST_MIN = 110;
+  static LIST_MIN = 55;
   static DOC_MIN = 160;
 
   /** Excel-familiar buckets that have ≥1 record, in the catalog's canonical order,
