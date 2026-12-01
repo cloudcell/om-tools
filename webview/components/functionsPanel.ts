@@ -278,11 +278,14 @@ export class FunctionsPanel {
         else if (f.details) doc.appendChild(el("div", { class: "fn-doc-details" }, [f.details]));
         if (f.see_also?.length)
           doc.appendChild(el("div", { class: "fn-doc-see-also muted" }, [`See also: ${f.see_also.join(", ")}`]));
-        for (const ex of f.examples ?? [])
-          doc.appendChild(el("div", { class: "fn-doc-example" }, [
-            el("code", {}, [ex.expression]),
-            ex.result !== undefined ? el("span", { class: "muted" }, [` → ${ex.result}`]) : "",
-          ]));
+        if (f.examples?.length) {
+          doc.appendChild(el("div", { class: "fn-doc-label" }, ["Examples:"]));
+          for (const ex of f.examples)
+            doc.appendChild(el("div", { class: "fn-doc-example" }, [
+              el("code", {}, [ex.expression]),
+              ex.result !== undefined ? el("span", { class: "muted" }, [` → ${ex.result}`]) : "",
+            ]));
+        }
       }
       doc.appendChild(el("div", { class: "fn-doc-hint muted" }, ["Enter or double-click to insert at the rule-bar caret"]));
     };
