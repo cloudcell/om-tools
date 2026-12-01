@@ -1261,7 +1261,7 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 .fn-row.selected { background: var(--selection); color: #fff; }
 .fn-empty { padding: 8px; font-size: 12px; }
 .fn-doc { flex: 1; overflow: auto; padding: 6px 10px; font-size: 13px; line-height: 1.4; display: flex; flex-direction: column; user-select: text; cursor: text; }
-.fn-doc-details p:has(> math:only-child) { text-align: center; font-size: 1.5em; padding: 4px 0; }
+.fn-doc-details p.math-block { text-align: center; font-size: 1.5em; padding: 4px 0; }
 .fn-doc-syntax { font-weight: 600; font-family: var(--font-mono); }
 .fn-doc-summary { padding: 4px 0; }
 .fn-doc-arg, .fn-doc-returns { display: flex; padding: 1px 0; }
