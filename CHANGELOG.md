@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.40
+
+- Splitter collapse/reopen hysteresis fixed — the re-open threshold sat
+  below the dismiss point; gap on the view side of the collapsed right
+  dock strip.
+- **Engine**: vendored wasm @`4a87fa0` — dep-graph bootstrap on
+  DependencyTrackingDisabled; provenance verified.
+- CI: `cross-spawn` advisory (Windows-only batch-spawn injection,
+  unreachable code path) waived until the fix ages past min-release-age.
+
 ## 0.1.39
 
 - Pivot chip dropdown toggles closed on a second chip click; sash
