@@ -20,6 +20,7 @@ import { inputDialog, confirmDialog, alertDialog, pickDialog, choiceDialog, opti
 import catalogData from "../../shared/catalog.json";
 import { Timeline } from "./timeline";
 import { CalcFlowPanel } from "./calcFlowPanel";
+import { FunctionsPanel } from "./functionsPanel";
 import { ModelActions } from "./modelActions";
 import { Splitter } from "./splitter";
 import { DockController, DOCK_PANEL_TITLES, DOCK_ZONES, type DockPanelRef } from "./dockZone";
@@ -43,7 +44,7 @@ const LEFT_MIN = 160;
 const BOTTOM_MIN = 60;
 const GRID_MIN_HEIGHT = 120;
 
-const DOCK_PANEL_IDS: DockPanelId[] = ["browser", "info", "format", "perf", "timeline", "rules", "assistant", "flow"];
+const DOCK_PANEL_IDS: DockPanelId[] = ["browser", "info", "format", "perf", "timeline", "rules", "assistant", "flow", "functions"];
 const DOCK_ZONE_IDS: DockZoneId[] = ["left", "right", "bottom"];
 
 declare global {
@@ -332,10 +333,11 @@ export class AppShell {
       format: new FormatToolbox(this.store).render(),
       perf: (this.perf = new PerformanceWatch(this.store)).render(),
       timeline: new Timeline(this.store).render(),
+      functions: new FunctionsPanel(this.store).render(),
     };
 
     const left = el("div", { class: "left-docks" });
-    left.append(docks.browser, docks.info, docks.format);
+    left.append(docks.browser, docks.info, docks.format, docks.functions);
 
     const center = el("div", { class: "center" });
     const rulePanel = new RulePanel(this.store);
@@ -404,12 +406,12 @@ export class AppShell {
         docks[name].hidden = !vis[name] || ((name === "perf" || name === "timeline") && !adv);
       }
       rulePanelEl.hidden = bottomSplit.el.hidden = !vis.rules;
-      left.hidden = !(vis.browser || vis.info || vis.format);
+      left.hidden = !(vis.browser || vis.info || vis.format || vis.functions);
       leftSplit.el.hidden = left.hidden;
       if (docks.assistant) docks.assistant.hidden = !vis.assistant;
       right.hidden = !(vis.perf || vis.timeline || (docks.assistant && !docks.assistant.hidden));
       window.dispatchEvent(new Event("om-assistant-sync"));
-      const turnedOn = (["browser", "info", "format"] as const).some((n) => vis[n] && !prevVis[n]);
+      const turnedOn = (["browser", "info", "format", "functions"] as const).some((n) => vis[n] && !prevVis[n]);
       Object.assign(prevVis, vis);
       if (turnedOn && layout.leftCollapsed) leftSplit.setCollapsed(false);
     };
@@ -452,6 +454,7 @@ export class AppShell {
       perf: toolRef(this.perf.render(), DOCK_PANEL_TITLES.perf),
       timeline: toolRef(new Timeline(this.store).render(), DOCK_PANEL_TITLES.timeline),
       flow: toolRef(new CalcFlowPanel(this.store).render(), DOCK_PANEL_TITLES.flow),
+      functions: toolRef(new FunctionsPanel(this.store).render(), DOCK_PANEL_TITLES.functions),
     };
     if (window.omAssistantPanel) panels.assistant = toolRef(window.omAssistantPanel, "Assistant");
     const ctl = new DockController(this.store, panels);
@@ -891,6 +894,7 @@ export class AppShell {
     const gated = (item: MenuItem): MenuItem => adv ? item : { ...item, disabled: true, title: "Enable via Tools → Options → Performance & Timeline panels" };
     return [
       { label: "Model Browser", checked: s.dockVisible.browser, fn: () => this.store.toggleDock("browser") },
+      { label: "Functions", checked: s.dockVisible.functions, fn: () => this.store.toggleDock("functions") },
       { label: "Info Toolbox", checked: s.dockVisible.info, fn: () => this.store.toggleDock("info") },
       { label: "Format Toolbox", checked: s.dockVisible.format, fn: () => this.store.toggleDock("format"), ...NOT_IN_MVP },
       gated({ label: "Performance Watch", checked: s.dockVisible.perf && adv, fn: () => this.store.toggleDock("perf") }),
@@ -1085,6 +1089,19 @@ export class AppShell {
     const nameBox = el("div", { class: "name-box" }, ["—"]);
     const input = el("input", { type: "text", placeholder: "Rule: Dim.Item = expr  •  Cell: =expr or value" }) as HTMLInputElement;
     this.ruleBarInput = input;
+    // Insert seam for the functions pane: splice at the caret when the bar is
+    // focused; unfocused inputs report selectionStart 0 (not null), so append
+    // at end instead — else "ACOS(" would prepend to dead mirrored text. The
+    // focus() also keeps the mirror sync() from overwriting the insert.
+    this.store.insertIntoRuleBar = (text) => {
+      const focused = document.activeElement === input;
+      const [s, e] = focused
+        ? [input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length]
+        : [input.value.length, input.value.length];
+      input.value = input.value.slice(0, s) + text + input.value.slice(e);
+      input.focus();
+      input.setSelectionRange(s + text.length, s + text.length);
+    };
     // The bar mirrors the active cell (ruleBarText) whenever the user is not typing in it.
     let shown = "";
     const sync = () => {

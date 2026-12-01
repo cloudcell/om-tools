@@ -10,6 +10,7 @@ import type { DockDrag } from "./dockDrag";
 export const DOCK_PANEL_TITLES: Record<DockPanelId, string> = {
   browser: "Model Browser", info: "Info", format: "Format",
   perf: "Performance", timeline: "Timeline", rules: "Rule Panel", assistant: "Assistant", flow: "Flow",
+  functions: "Functions",
 };
 
 /** A views unit's tab caption — the pane-level identity the conditional "Views"

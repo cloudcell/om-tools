@@ -1243,6 +1243,33 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 .info-row .info-label { min-width: 80px; color: var(--text-label); font-weight: 600; }
 .info-row .info-value { flex: 1; word-break: break-all; }
 
+/* ---- Functions pane ---- */
+.fn-panel { display: flex; flex-direction: column; gap: 4px; overflow: hidden; }
+.fn-cat { flex: none; font-size: 12px; height: var(--field-h); border: 1px solid var(--border-strong); border-radius: 6px; background: var(--input-bg); }
+.fn-filter-row { flex: none; position: relative; }
+.fn-filter { width: 100%; font-size: 12px; height: var(--field-h); padding: 0 26px 0 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--input-bg); box-sizing: border-box; }
+.fn-filter:focus { outline: none; border-color: var(--selection-border); }
+.fn-clear { position: absolute; right: 2px; top: 2px; width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; border: none; border-radius: 4px; background: transparent; color: var(--text-muted); cursor: pointer; padding: 0; }
+.fn-clear:hover { background: var(--hover-bg); }
+.fn-body { flex: 1; display: flex; min-height: 0; gap: 0; }
+.fn-list { flex: 0 0 45%; overflow: auto; border-right: 1px solid var(--border); font-size: 12px; }
+.fn-list:focus { outline: none; }
+.fn-row { height: 22px; padding: 0 8px; display: flex; align-items: center; border-radius: 6px; cursor: default; white-space: nowrap; }
+.fn-row:hover { background: var(--hover-bg); }
+.fn-row.selected { background: var(--selection); color: #fff; }
+.fn-empty { padding: 8px; font-size: 12px; }
+.fn-doc { flex: 1; overflow: auto; padding: 6px 10px; font-size: 12px; display: flex; flex-direction: column; }
+.fn-doc-syntax { font-weight: 600; font-family: var(--font-mono); }
+.fn-doc-summary { padding: 4px 0; }
+.fn-doc-arg, .fn-doc-returns { display: flex; padding: 1px 0; }
+.fn-arg-name { font-family: var(--font-mono); flex-shrink: 0; }
+.fn-doc-math { padding: 6px 0; }
+.fn-doc-details { padding: 4px 0; }
+.fn-doc-details p { margin: 4px 0; }
+.fn-doc-see-also, .fn-doc-example { padding: 1px 0; }
+.fn-doc-empty { padding: 8px 0; }
+.fn-doc-hint { margin-top: auto; padding-top: 6px; font-size: 11px; border-top: 1px solid var(--border); }
+
 /* ---- Status bar ---- */
 .statusbar .sb-section { white-space: nowrap; }
 .statusbar .sb-sep { color: var(--border-strong); }

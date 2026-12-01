@@ -123,7 +123,7 @@ export interface PickFileParams {
 
 /** Dockable tool-window ids. `"rules"` is the bottom Rule Panel; the others match the
  *  `dockVisible` keys in AppState. */
-export type DockPanelId = "browser" | "info" | "format" | "perf" | "timeline" | "rules" | "assistant" | "flow";
+export type DockPanelId = "browser" | "info" | "format" | "perf" | "timeline" | "rules" | "assistant" | "flow" | "functions";
 
 /** Edge dock zones (Quantrix-style): panels tab-stack inside a zone, one visible at a time. */
 export type DockZoneId = "left" | "right" | "bottom";
@@ -183,7 +183,7 @@ export const DEFAULT_DOCK: DockLayout = {
     // The solo views pane — leaf `t_v_g0` in the default workspace tree.
     t_v_g0: { id: "t_v_g0", members: ["v:g0"], active: "v:g0" },
   },
-  lastZone: { browser: "left", info: "left", format: "left", perf: "right", timeline: "right", assistant: "right", rules: "bottom", flow: "bottom" },
+  lastZone: { browser: "left", info: "left", format: "left", perf: "right", timeline: "right", assistant: "right", rules: "bottom", flow: "bottom", functions: "left" },
 };
 
 /** The workspace split tree (UiLayout.area / viewArea): every leaf is a pane —

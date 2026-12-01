@@ -149,7 +149,7 @@ export interface AppState {
   calcModeFlipSeq: number;
   mtEnabled: boolean;
   isRemote: boolean;
-  dockVisible: { browser: boolean; info: boolean; format: boolean; perf: boolean; timeline: boolean; rules: boolean; assistant: boolean; flow: boolean };
+  dockVisible: { browser: boolean; info: boolean; format: boolean; perf: boolean; timeline: boolean; rules: boolean; assistant: boolean; flow: boolean; functions: boolean };
   /** Shared lower panel's active tab ("rules" | "calcflow" | "circrefs") — session-restored. */
   rulesTab: string;
   /** Aggregate panes (Quantrix editor groups): each group owns a tab list, an active
@@ -216,7 +216,7 @@ export class Store {
     mtEnabled: false,
     isRemote: false,
     // perf/timeline are outside the MVP (their View menu items are disabled), so start hidden.
-    dockVisible: { browser: true, info: false, format: false, perf: false, timeline: false, rules: true, assistant: false, flow: true },
+    dockVisible: { browser: true, info: false, format: false, perf: false, timeline: false, rules: true, assistant: false, flow: true, functions: false },
     rulesTab: "rules",
     viewGroups: [{ id: "g0", tabs: [], activeTab: null, rulesOpen: true, rulesCollapsed: false }],
     viewStates: {},
@@ -1416,6 +1416,12 @@ export class Store {
    *  view is not any group's rendered tab (inactive tabs have no live scroll). */
   scrollProbe: ((viewId: string) => { left: number; top: number } | null) | null = null;
 
+  /** Insert text into the rule-editing field — set by appShell's ruleBar() at build,
+   *  null-safe everywhere else (functions pane's Enter/dblclick insert). The contract
+   *  is "the active rule-edit field", so a future in-cell editor routes through the
+   *  same slot without changing callers. */
+  insertIntoRuleBar?: (text: string) => void;
+
   takePendingScroll(viewId: string | null | undefined): { left: number; top: number } | null {
     if (!viewId) return null;
     const p = this.pendingScrollByView.get(viewId) ?? null;
@@ -1590,7 +1596,7 @@ export class Store {
     // Dock zones mirror DockLayout; dockVisible derives from pane placement.
     const dock = session.dock;
     if (dock) {
-      const valid = new Set<DockPanelId>(["browser", "info", "format", "perf", "timeline", "rules", "assistant", "flow"]);
+      const valid = new Set<DockPanelId>(["browser", "info", "format", "perf", "timeline", "rules", "assistant", "flow", "functions"]);
       const zones: DockZoneId[] = ["left", "right", "bottom"];
       const d = this.state.layout.dock;
       for (const z of zones) {
@@ -1613,7 +1619,7 @@ export class Store {
         if (valid.has(k as DockPanelId) && zones.includes(z as DockZoneId)) d.lastZone[k as DockPanelId] = z as DockZoneId;
       }
       this.sweepOrphanPanes();
-      for (const p of ["browser", "info", "format", "perf", "timeline", "assistant", "flow"] as const)
+      for (const p of ["browser", "info", "format", "perf", "timeline", "assistant", "flow", "functions"] as const)
         this.state.dockVisible[p] = this.toolPaneLocation(p) !== null;
       const szs = dock.sizes ?? {};
       if (typeof szs.leftDockWidth === "number" && szs.leftDockWidth > 0) this.state.layout.leftDockWidth = szs.leftDockWidth;
