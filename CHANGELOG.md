@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.39
+
+- Pivot chip dropdown toggles closed on a second chip click; sash
+  push-to-dismiss (collapse at panel min, snap-back to reopen); pivot
+  column sizes to content, chip padding + seq-link alignment.
+- **Engine**: vendored wasm @`60bdc37` — `normalizeAddrKey` +1-arity
+  heuristic gated on channel presence (zig `6d94e74`, provenance
+  verified).
+
 ## 0.1.38
 
 - **Calculation Flow becomes a dockable `p:flow` panel**: `CalcFlowView`
