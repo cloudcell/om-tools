@@ -217,6 +217,76 @@ export function alertDialog(title: string, message: string, image?: string, link
   });
 }
 
+/** Last-resort text export: the full text in a readonly textarea plus
+ *  Download and Copy buttons — for environments where no save path worked
+ *  (embedded browsers that block file writes, transports without saveTextFile).
+ *  `note` overrides the explanatory line (e.g. when a download already fired
+ *  but may have been swallowed by the embedder). */
+export function textExportDialog(title: string, text: string, fileName: string, note?: string): Promise<void> {
+  return new Promise((resolve) => {
+    const ov = ensureOverlay();
+    clear(ov);
+
+    const dlg = el("div", { class: "dlg", style: {
+      background: "var(--popup-bg)", borderRadius: "10px", padding: "20px",
+      minWidth: "480px", maxWidth: "720px", maxHeight: "80vh", display: "flex", flexDirection: "column",
+      boxShadow: "var(--dlg-shadow)", fontFamily: "-apple-system, system-ui, sans-serif",
+    } }) as HTMLElement;
+    dlg.appendChild(el("div", { style: { fontSize: "13px", fontWeight: "600", marginBottom: "6px", color: "var(--dlg-title)" } }, [title]));
+    dlg.appendChild(el("div", { class: "muted", style: { fontSize: "12px", marginBottom: "10px", lineHeight: "1.45" } },
+      [note ?? `No save location is available here — copy the text below, or try Download to save it as ${fileName}.`]));
+
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.readOnly = true;
+    Object.assign(ta.style, {
+      width: "100%", boxSizing: "border-box", height: "220px", resize: "vertical",
+      padding: "8px 10px", background: "var(--input-bg)", border: "1px solid var(--dlg-border)",
+      borderRadius: "6px", fontSize: "11px", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+      color: "var(--dlg-text)", marginBottom: "12px",
+    });
+    dlg.appendChild(ta);
+
+    const btn = (label: string, primary = false): HTMLButtonElement => el("button", { style: {
+      padding: "6px 14px", borderRadius: "6px", fontSize: "13px", cursor: "pointer", fontFamily: "inherit", fontWeight: "500",
+      ...(primary
+        ? { border: "none", background: "var(--dlg-primary)", color: "var(--on-accent)" }
+        : { border: "1px solid var(--dlg-border)", background: "var(--dlg-btn-bg)", color: "var(--dlg-text)" }),
+    } }, [label]) as HTMLButtonElement;
+
+    const btnRow = el("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px" } });
+    const dlBtn = btn("Download");
+    const copyBtn = btn("Copy to Clipboard");
+    const closeBtn = btn("Close", true);
+    btnRow.appendChild(dlBtn);
+    btnRow.appendChild(copyBtn);
+    btnRow.appendChild(closeBtn);
+    dlg.appendChild(btnRow);
+    ov.appendChild(dlg);
+
+    dlBtn.addEventListener("click", () => {
+      const url = URL.createObjectURL(new Blob([text], { type: "application/octet-stream" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    });
+    copyBtn.addEventListener("click", () => {
+      const didCopy = () => { copyBtn.textContent = "Copied"; setTimeout(() => { copyBtn.textContent = "Copy to Clipboard"; }, 1500); };
+      if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(text).then(didCopy, () => { ta.select(); document.execCommand("copy"); didCopy(); });
+      else { ta.select(); document.execCommand("copy"); didCopy(); }
+    });
+    const done = () => { closeOverlay(); resolve(); };
+    closeBtn.addEventListener("click", done);
+    dlg.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); done(); }
+    });
+    ov.addEventListener("click", (e) => { if (e.target === ov) done(); });
+    closeBtn.focus();
+  });
+}
+
 /** Show a dropdown/picker dialog. Returns the selected item or null if cancelled. */
 export function pickDialog(title: string, options: string[], defaultIndex = 0): Promise<string | null> {
   return new Promise((resolve) => {

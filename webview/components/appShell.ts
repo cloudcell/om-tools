@@ -16,7 +16,7 @@ import { StatusBar } from "./statusBar";
 import { InfoToolbox } from "./infoToolbox";
 import { FormatToolbox } from "./formatToolbox";
 import { PerformanceWatch } from "./performanceWatch";
-import { inputDialog, confirmDialog, alertDialog, pickDialog, choiceDialog, optionsDialog, browseDialog, examplePickerDialog, shareSessionDialog, type ExampleEntry } from "./dialogs";
+import { inputDialog, confirmDialog, alertDialog, pickDialog, choiceDialog, optionsDialog, browseDialog, examplePickerDialog, shareSessionDialog, textExportDialog, type ExampleEntry } from "./dialogs";
 import catalogData from "../../shared/catalog.json";
 import { Timeline } from "./timeline";
 import { CalcFlowPanel } from "./calcFlowPanel";
@@ -972,11 +972,20 @@ export class AppShell {
       await alertDialog("Diagnostics Report", "This host does not offer diagnostics reports.");
       return;
     }
+    const name = rep.suggestedName || `OM_Diagnostics_${timestamp()}.log`;
     const res = await this.store.api.saveTextFile(
-      rep.suggestedName || `OM_Diagnostics_${timestamp()}.log`, rep.text,
+      name, rep.text,
       { "Diagnostics log": ["log", "txt"] }).catch(() => null);
     if (res?.downloaded)
-      await alertDialog("Saved to Downloads", "Your browser doesn't support choosing a save location — the report was downloaded to your default Downloads folder.");
+      // An embedder can swallow anchor downloads silently — land the user in
+      // the export dialog so a guaranteed path (copy/download) is on screen.
+      await textExportDialog("Diagnostics Report", rep.text, name,
+        "The report was sent to your browser's Downloads — if it didn't appear, copy it or Download it below.");
+    else if (res == null)
+      // The host can't save at all (embedded browser without file writes, or a
+      // transport with no saveTextFile) — the textarea export always works.
+      await textExportDialog("Diagnostics Report", rep.text, name);
+    // res?.path → host saved it; res?.path === null → the user cancelled.
   }
 
   private helpMenuItems(): MenuItem[] {
