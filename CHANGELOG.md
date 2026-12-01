@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.38
+
+- **Calculation Flow becomes a dockable `p:flow` panel**: `CalcFlowView`
+  extracted into a shared component bound to the focused view pane,
+  controls in the dock header; docked bottom by default (persisted
+  layouts opt in via View → Calculation Flow). Rules panes collapse via
+  a sash grabber.
+- Calc-flow toolbar: seg Graph/List + chevron depth stepper; system dims
+  get a disabled context-menu row; dim cache invalidates surgically on
+  `dimension.*` events (outline/group edits still drop it fully).
+- Pivot canvas zone styling; redundant grid focus outline and
+  collapsed-sash grip offset removed.
+- Marketplace: discovery keywords added to the listing.
+
 ## 0.1.37
 
 - **Engine**: vendored wasm @`facd8c6` — build-counter refresh, no
