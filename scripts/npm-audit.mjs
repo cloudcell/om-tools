@@ -10,6 +10,14 @@ const WAIVED = new Map([
   // vsix (extension is bundled, packaged --no-dependencies). Downgrading vsce is not an option:
   // OIDC marketplace publishing (--oidc) exists only in vsce 4.x.
   ["GHSA-fc5q-39xc-vjpf", "dev-only packaging tool; patterns come from our own .vscodeignore; nothing shipped"],
+
+  // cross-spawn Windows batch-file command injection (<= 7.0.6). Reached only via
+  // @modelcontextprotocol/sdk's stdio client transport, which we never use — our MCP
+  // server is in-process HTTP inside the extension host, and no code path spawns
+  // .bat/.cmd (Linux/macOS unaffected regardless). The 7.1.x fix was published
+  // 2026-11-28/29 and is held back by .npmrc min-release-age=7 — unwaive once the
+  // fix ages past the guard and `npm update cross-spawn` takes it (~2026-12-05).
+  ["GHSA-ghv9-86vm-4v8m", "Windows-only batch-spawn injection; our MCP usage is in-process HTTP — the vulnerable code path is never exercised; fix pending min-release-age"],
 ]);
 
 // npm audit exits nonzero when anything is flagged: the JSON is still on stdout either way.

@@ -2,8 +2,9 @@ import { el } from "../dom";
 
 /** Draggable border between a panel and the grid (T-045), like the sashes in VS Code.
  *
- *  - Drag: resize within [min, max()]. Past half the minimum the panel collapses at once (before the
- *    mouse is released); dragging back opens it again. Escape during a drag restores size and state.
+ *  - Drag: resize within [min, max()]. Below the minimum the panel collapses at once (before the
+ *    mouse is released); dragging back past min + REOPEN_SNAP opens it again. Escape during a drag
+ *    restores size and state.
  *  - Collapsed: `collapsed` class on the element (the left column turns it into a strip with a grip).
  *    Click opens the panel at its previous size, drag opens it under the mouse.
  *  - Double-click on an open splitter: default size.
@@ -35,6 +36,11 @@ export interface SplitterOptions {
 
 /** Pointer movement below this counts as a click, not a drag. */
 const CLICK_SLOP = 3;
+/** How far above the dismiss point the pull must reach to re-open a collapsed
+ *  panel — the deadband between the two thresholds. Without it, any position
+ *  that satisfies both "expanded collapses" and "collapsed re-opens" flips the
+ *  panel on every frame (the jitter seen near the collapsed size). */
+const REOPEN_SNAP = 24;
 
 export class Splitter {
   readonly el: HTMLElement;
@@ -137,9 +143,11 @@ export class Splitter {
       const raw = visibleStart + delta;
       // Push-to-dismiss: dragging below the minimum collapses — requiring a deeper
       // pull than min/2 left the panel visibly "stuck" near the window edge with no
-      // pointer room left. From collapsed, a modest snap distance re-opens it so the
-      // gesture out doesn't feel glued.
-      const collapsed = lastCollapsed ? raw < this.o.collapsedSize + 24 : raw < minPx;
+      // pointer room left. The re-open threshold must sit strictly ABOVE the dismiss
+      // point (minPx + REOPEN_SNAP): a threshold below it makes every raw in the gap
+      // satisfy both "expanded collapses" and "collapsed re-opens", toggling the
+      // panel on every frame — the jitter seen near the collapsed size.
+      const collapsed = lastCollapsed ? raw < minPx + REOPEN_SNAP : raw < minPx;
       const size = Math.round(collapsed ? start.size : Math.max(minPx, Math.min(maxPx, raw)));
       if (size === lastSize && collapsed === lastCollapsed) return;   // pinned — nothing to write
       const wasCollapsed = lastCollapsed;

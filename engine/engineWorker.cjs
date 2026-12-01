@@ -450,8 +450,12 @@ function createEngineSession(om, hooks) {
   }
   const afterMutation = async () => {
     wsCache = null;
-    await zrpc("recompute_dirty", { trigger: "auto" }, null, true).catch(() => {
-    });
+    const r = await zrpc("recompute_dirty", { trigger: "auto" }, null, true).catch(() => null);
+    if (r && String(r.error).includes("DependencyTrackingDisabled")) {
+      const b = await zrpc("bootstrap_dep_graph").catch(() => null);
+      if (b && !b.error) await zrpc("recompute_dirty", { trigger: "auto" }, null, true).catch(() => {
+      });
+    }
   };
   function itemsOf(dim) {
     const arr = dim?.items ?? [];

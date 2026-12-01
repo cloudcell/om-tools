@@ -510,6 +510,9 @@ export class AppShell {
       get: () => ({ size: layout.rightCollapsed ? layout.rightDockWidth : (zones.right.el.offsetWidth || layout.rightDockWidth), collapsed: layout.rightCollapsed }),
       apply: applyRight, commit: saveLayout,
     });
+    // Collapsed strip needs its gap on the view side — margin-LEFT here, where the
+    // left splitter's margin-right is already correct (see .splitter-x.collapsed).
+    rightSplit.el.classList.add("splitter-right");
     const bottomSplit = new Splitter({
       axis: "y", grow: -1, min: BOTTOM_MIN, max: bottomMax, defaultSize: DEFAULT_LAYOUT.rulePanelHeight,
       collapsedSize: 28, label: "the bottom panel",   // collapsed = the zone's own tab strip
