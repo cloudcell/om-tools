@@ -173,8 +173,9 @@ export class FunctionsPanel {
     content.append(catBtn, filterRow, body);
 
     // List/doc sash — same Splitter machinery as the shell sashes: drag to
-    // resize, below min collapses (grip or drag re-opens), dblclick resets,
-    // arrows work from keyboard. Size + collapse persist via layout state.
+    // resize, below min collapses (click/drag the line re-opens), dblclick
+    // resets, arrows work from keyboard. No grip pill — the hairline itself
+    // is the handle. Size + collapse persist via layout state.
     const layout = this.store.state.layout;
     const applySplit = (size: number, collapsed: boolean) => {
       layout.fnListWidth = size;
@@ -186,7 +187,7 @@ export class FunctionsPanel {
     const split = new Splitter({
       axis: "x", grow: 1, min: FunctionsPanel.LIST_MIN, defaultSize: layout.fnListWidth,
       max: () => Math.max(FunctionsPanel.LIST_MIN, body.clientWidth - FunctionsPanel.DOC_MIN - (splitEl?.offsetWidth ?? 0)),
-      collapsedSize: 0, grip: true, label: "the function list",
+      collapsedSize: 0, label: "the function list",
       get: () => ({ size: layout.fnListCollapsed ? layout.fnListWidth : (list.offsetWidth || layout.fnListWidth), collapsed: layout.fnListCollapsed }),
       apply: applySplit,
       commit: () => this.store.saveLayout(),
