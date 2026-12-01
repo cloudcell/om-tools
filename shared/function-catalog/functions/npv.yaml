@@ -7,7 +7,8 @@ details: |
 
   The first cash flow is discounted by one period, so a time-0 outlay
   (initial investment) is conventionally added outside the function:
-  $-C_0 + \mathrm{NPV}(r, cf_1\ldots cf_n)$.
+
+  $-C_0 + \mathrm{NPV}(r, cf_1\ldots cf_n).$
 
   Order is semantic — cash flows are discounted by position — which is
   why NPV classifies `compute`, not `aggregate` (the fold is not
