@@ -731,7 +731,9 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   gap: 4px;
   padding: 4px;
   background: var(--pv-side-bg);
-  min-width: 120px;
+  /* No artificial floor: the widest chip (or the caption+plus row when empty)
+     sets the column width — parsimonious by construction. */
+  min-width: fit-content;
   justify-content: flex-start;
 }
 .pc-bottom {
@@ -758,11 +760,11 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 .dim-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   background: var(--chip-bg);
   border: 1px solid var(--chip-border);
   border-radius: 99px;
-  padding: 0 10px;
+  padding: 0 8px;
   font-size: 12px;
   font-weight: 500;
   color: var(--chip-fg);
@@ -787,7 +789,10 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 .dim-chip-ghost .chip-grip, .dim-chip-ghost .chip-seq, .dim-chip-ghost .chip-arrow { color: var(--chip-accent); }
 .dim-chip-ghost .chip-arrow::before { border-top-color: var(--chip-accent); }
 .dim-chip .chip-grip { color: var(--chip-grip); font-size: 12px; }
-.dim-chip .chip-seq { color: var(--chip-grip); }
+.dim-chip .chip-seq { color: var(--chip-grip); display: inline-flex; align-items: center; }
+/* Inline SVGs align to the text baseline, which leaves descender space and
+   pushes the link mark high — a flex box makes the icon's own box the unit. */
+.dim-chip .chip-seq .seq-link { display: inline-flex; }
 .dim-chip-page { padding-right: 22px; }
 /* The dropdown triangle is a click target (opens the item picker), not a drag
    handle — a real 24px hit zone at the chip's right edge so its cursor can

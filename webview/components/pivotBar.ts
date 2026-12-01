@@ -190,7 +190,13 @@ export class PivotBar {
     const curId = this.store.viewOf(this.gid)?.pageSelections[dimId];
     const dd = el("div", { class: "chip-dropdown" });
     const close = (e: MouseEvent) => {
-      if (!dd.contains(e.target as Node)) { teardown(); dd.remove(); }
+      if (dd.contains(e.target as Node)) return;
+      teardown();
+      dd.remove();
+      // A second click on the owning chip toggles the menu closed: swallow the
+      // event in capture so the chip's own click can't reopen the dropdown it
+      // just dismissed.
+      if (chip.contains(e.target as Node)) e.stopPropagation();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") { e.stopPropagation(); teardown(); dd.remove(); }
