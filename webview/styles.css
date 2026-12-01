@@ -531,6 +531,10 @@ body {
   transform: translate(-50%, -50%);
   background: radial-gradient(circle, var(--grip) 1.2px, transparent 1.5px) 0 0 / 3px 5px repeat-y;
 }
+/* Collapsed right column: the same 8px strip, but its gap faces the view —
+   margin-LEFT. margin-right would only stack with .body's right padding and
+   leave the strip flush against the center column. */
+.splitter-x.collapsed.splitter-right { margin: 0 0 0 var(--gap); }
 /* Collapsed rules panel renders nothing at all — no box, no border sliver
    (a 2px bordered stub at height:0 overflowed .dock-body and drew a scrollbar
    gutter + a grey line under the grabber). The sash's grabber is the only handle. */
