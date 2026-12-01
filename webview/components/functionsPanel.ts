@@ -1,6 +1,7 @@
-import { Store } from "../state";
+import { DEFAULT_LAYOUT, Store } from "../state";
 import { el, clear, attachTooltip } from "../dom";
 import { materialIconSvg as msym } from "../menuIcons";
+import { Splitter } from "./splitter";
 import catalogData from "../../shared/function-catalog/generated/function-catalog.json";
 
 /** The fields the pane reads — the generated JSON's inferred type is a union
@@ -58,6 +59,10 @@ export class FunctionsPanel {
       if (target === fn.name) parts.push(knownAs);
     return parts.join("\u0000").toLowerCase();
   }
+
+  /** List/doc split bounds — exported so sanitizeLayout applies the same floor. */
+  static LIST_MIN = 110;
+  static DOC_MIN = 160;
 
   /** Excel-familiar buckets that have ≥1 record, in the catalog's canonical order,
    *  plus "Uncategorized" when records lack a bucket. */
@@ -164,8 +169,31 @@ export class FunctionsPanel {
     attachTooltip(list, "Enter or double-click to insert at the rule-bar caret");
 
     const doc = el("div", { class: "fn-doc" });
-    const body = el("div", { class: "fn-body" }, [list, doc]);
+    const body = el("div", { class: "fn-body" });
     content.append(catBtn, filterRow, body);
+
+    // List/doc sash — same Splitter machinery as the shell sashes: drag to
+    // resize, below min collapses (grip or drag re-opens), dblclick resets,
+    // arrows work from keyboard. Size + collapse persist via layout state.
+    const layout = this.store.state.layout;
+    const applySplit = (size: number, collapsed: boolean) => {
+      layout.fnListWidth = size;
+      layout.fnListCollapsed = collapsed;
+      list.hidden = collapsed;
+      list.style.flexBasis = `${size}px`;
+    };
+    let splitEl: HTMLElement | null = null;
+    const split = new Splitter({
+      axis: "x", grow: 1, min: FunctionsPanel.LIST_MIN, defaultSize: layout.fnListWidth,
+      max: () => Math.max(FunctionsPanel.LIST_MIN, body.clientWidth - FunctionsPanel.DOC_MIN - (splitEl?.offsetWidth ?? 0)),
+      collapsedSize: 0, grip: true, label: "the function list",
+      get: () => ({ size: layout.fnListCollapsed ? layout.fnListWidth : (list.offsetWidth || layout.fnListWidth), collapsed: layout.fnListCollapsed }),
+      apply: applySplit,
+      commit: () => this.store.saveLayout(),
+    });
+    splitEl = split.el;
+    body.append(list, split.el, doc);
+    applySplit(layout.fnListWidth, layout.fnListCollapsed);
     panel.appendChild(content);
 
     const applyFilter = () => {

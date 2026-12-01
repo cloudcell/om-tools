@@ -1,9 +1,9 @@
 name: IRR
 summary: Internal rate of return of a series of cash flows.
 details: |
-  The rate r that makes the cash flows' net present value zero:
+  The rate $r$ that makes the cash flows' net present value zero:
 
-  Σ_i cf_i / (1 + r)^i = 0    for i = 0…n−1
+  $\sum_{i=0}^{n-1} \frac{cf_i}{(1+r)^i} = 0$
 
   Solved iteratively; `guess` seeds the search. Requires at least one
   negative and one positive cash flow — a sign-changing series can have

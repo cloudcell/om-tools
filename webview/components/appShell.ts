@@ -63,13 +63,15 @@ function sanitizeLayout(raw: unknown): Partial<Required<UiLayout>> {
   if (!raw || typeof raw !== "object") return out;
   const r = raw as Record<string, unknown>;
   const px = (v: unknown, min: number) => typeof v === "number" && Number.isFinite(v) && v >= min && v < 10000 ? Math.round(v) : undefined;
-  const w = px(r.leftDockWidth, LEFT_MIN), rw = px(r.rightDockWidth, LEFT_MIN), h = px(r.rulePanelHeight, BOTTOM_MIN);
+  const w = px(r.leftDockWidth, LEFT_MIN), rw = px(r.rightDockWidth, LEFT_MIN), h = px(r.rulePanelHeight, BOTTOM_MIN), flw = px(r.fnListWidth, FunctionsPanel.LIST_MIN);
   if (w !== undefined) out.leftDockWidth = w;
   if (rw !== undefined) out.rightDockWidth = rw;
   if (h !== undefined) out.rulePanelHeight = h;
+  if (flw !== undefined) out.fnListWidth = flw;
   if (typeof r.leftCollapsed === "boolean") out.leftCollapsed = r.leftCollapsed;
   if (typeof r.rightCollapsed === "boolean") out.rightCollapsed = r.rightCollapsed;
   if (typeof r.rulePanelCollapsed === "boolean") out.rulePanelCollapsed = r.rulePanelCollapsed;
+  if (typeof r.fnListCollapsed === "boolean") out.fnListCollapsed = r.fnListCollapsed;
   // Live view gids at boot: only the fresh g0 — persisted "group" leaves migrate
   // to solo views panes; v: members with other gids are dropped as dead.
   const liveGids = new Set(["g0"]);

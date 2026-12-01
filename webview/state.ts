@@ -8,7 +8,8 @@ import { SESSION_SCHEMA, sessionModelKind, type SessionAreaNode, type SessionDes
 /** Default panel sizes, px (T-045); same as the CSS variables in styles.css. */
 export const DEFAULT_LAYOUT: Required<UiLayout> = {
   leftDockWidth: 250, leftCollapsed: false, rightDockWidth: 280, rightCollapsed: false,
-  rulePanelHeight: 200, rulePanelCollapsed: false, dock: DEFAULT_DOCK,
+  rulePanelHeight: 200, rulePanelCollapsed: false,
+  fnListWidth: 140, fnListCollapsed: false, dock: DEFAULT_DOCK,
   area: { kind: "pane", tid: "t_v_g0" },
 };
 

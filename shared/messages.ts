@@ -204,6 +204,9 @@ export interface UiLayout {
   rightCollapsed?: boolean;
   rulePanelHeight?: number;
   rulePanelCollapsed?: boolean;
+  /** Functions pane list/doc split (px the list column takes, and its collapsed state). */
+  fnListWidth?: number;
+  fnListCollapsed?: boolean;
   dock?: DockLayout;
   /** Persisted workspace split tree — tool-pane leaves survive reloads; view
    *  leaves prune to live gids (view membership is session state). */

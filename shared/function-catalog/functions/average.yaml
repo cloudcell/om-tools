@@ -3,7 +3,7 @@ aliases:
   - AVG
 summary: Arithmetic mean of the given values.
 details: |
-  x̄ = (Σ_i x_i) / n
+  $\bar{x} = \frac{\sum_i x_i}{n}$
 
   Order-invariant: any permutation of the inputs gives the same mean —
   the defining property of `aggregate`. Text and empty values are
