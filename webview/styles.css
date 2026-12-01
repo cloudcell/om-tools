@@ -1245,7 +1245,9 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 
 /* ---- Functions pane ---- */
 .fn-panel { display: flex; flex-direction: column; gap: 4px; overflow: hidden; }
-.fn-cat { flex: none; font-size: 12px; height: var(--field-h); border: 1px solid var(--border-strong); border-radius: 6px; background: var(--input-bg); }
+.fn-cat { flex: none; font-size: 12px; height: var(--field-h); border: 1px solid var(--border-strong); border-radius: 6px; background: var(--input-bg); display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 6px 0 8px; color: var(--text); font-family: inherit; text-align: left; cursor: pointer; }
+.fn-cat-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fn-cat-chevron { flex: none; display: flex; color: var(--text-muted); }
 .fn-filter-row { flex: none; position: relative; }
 .fn-filter { width: 100%; font-size: 12px; height: var(--field-h); padding: 0 26px 0 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--input-bg); box-sizing: border-box; }
 .fn-filter:focus { outline: none; border-color: var(--selection-border); }

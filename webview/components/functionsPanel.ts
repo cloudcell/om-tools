@@ -82,9 +82,71 @@ export class FunctionsPanel {
     panel.appendChild(el("div", { class: "dock-header" }, ["Functions"]));
     const content = el("div", { class: "dock-content fn-panel" });
 
-    const catSel = el("select", { class: "fn-cat", "aria-label": "Category" }) as HTMLSelectElement;
-    for (const c of FunctionsPanel.categories())
-      catSel.appendChild(el("option", { value: c.value }, [c.label]));
+    // Category picker: button + .chip-dropdown popup (the page-chip pattern) —
+    // a native <select>'s popup renders in the OS accent colour, foreign to the
+    // app's own menu palette (--selection hover, --accent checkmark).
+    const cats = FunctionsPanel.categories();
+    let cat = "";
+    const catLabel = () => cats.find((c) => c.value === cat)?.label ?? "All Functions";
+    const catBtn = el("button", {
+      class: "fn-cat", type: "button", "aria-haspopup": "listbox",
+      "aria-expanded": "false", "aria-label": "Category",
+    }, [
+      el("span", { class: "fn-cat-label" }, [catLabel()]),
+      el("span", { class: "fn-cat-chevron", html: msym("keyboard_arrow_down", 14) }),
+    ]) as HTMLButtonElement;
+    const setCat = (v: string) => {
+      cat = v;
+      (catBtn.querySelector(".fn-cat-label") as HTMLElement).textContent = catLabel();
+      applyFilter();
+    };
+    const openCatDropdown = () => {
+      document.querySelector(".chip-dropdown")?.remove();
+      const dd = el("div", { class: "chip-dropdown", role: "listbox", "aria-label": "Category" });
+      const items: HTMLElement[] = [];
+      const close = (e: MouseEvent) => {
+        if (dd.contains(e.target as Node)) return;
+        teardown(); dd.remove(); catBtn.setAttribute("aria-expanded", "false");
+        if (catBtn.contains(e.target as Node)) e.stopPropagation();
+      };
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === "Escape") { e.stopPropagation(); teardown(); dd.remove(); catBtn.setAttribute("aria-expanded", "false"); catBtn.focus(); }
+      };
+      const teardown = () => {
+        document.removeEventListener("click", close, true);
+        document.removeEventListener("keydown", onKey, true);
+      };
+      for (const c of cats) {
+        const item = el("div", {
+          class: "cd-item" + (c.value === cat ? " checked" : ""),
+          role: "option", "aria-selected": String(c.value === cat), tabindex: "-1",
+        }, [c.label]);
+        item.addEventListener("click", () => { teardown(); dd.remove(); catBtn.setAttribute("aria-expanded", "false"); setCat(c.value); });
+        dd.appendChild(item); items.push(item);
+      }
+      dd.addEventListener("keydown", (e) => {
+        const i = items.indexOf(document.activeElement as HTMLElement);
+        if (e.key === "ArrowDown") { e.preventDefault(); items[Math.min(items.length - 1, i + 1)]?.focus(); }
+        else if (e.key === "ArrowUp") { e.preventDefault(); items[Math.max(0, i - 1)]?.focus(); }
+        else if (e.key === "Home") { e.preventDefault(); items[0]?.focus(); }
+        else if (e.key === "End") { e.preventDefault(); items[items.length - 1]?.focus(); }
+      });
+      const r = catBtn.getBoundingClientRect();
+      dd.style.left = r.left + "px";
+      dd.style.top = (r.bottom + 2) + "px";
+      dd.style.minWidth = r.width + "px";
+      document.body.appendChild(dd);
+      catBtn.setAttribute("aria-expanded", "true");
+      items[Math.max(0, cats.findIndex((c) => c.value === cat))]?.focus();
+      setTimeout(() => {
+        document.addEventListener("click", close, true);
+        document.addEventListener("keydown", onKey, true);
+      }, 0);
+    };
+    catBtn.addEventListener("click", openCatDropdown);
+    catBtn.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); openCatDropdown(); }
+    });
 
     const filter = el("input", {
       class: "fn-filter", type: "text", placeholder: "Search/Filter",
@@ -103,12 +165,11 @@ export class FunctionsPanel {
 
     const doc = el("div", { class: "fn-doc" });
     const body = el("div", { class: "fn-body" }, [list, doc]);
-    content.append(catSel, filterRow, body);
+    content.append(catBtn, filterRow, body);
     panel.appendChild(content);
 
     const applyFilter = () => {
       const q = filter.value.trim().toLowerCase();
-      const cat = catSel.value;
       filtered = fns.filter((f) =>
         (cat === "" || (cat === "\u0000uncat" ? !f.familiar?.excel : f.familiar?.excel === cat)) &&
         (q === "" || hay.get(f.name)!.includes(q)));
@@ -159,7 +220,6 @@ export class FunctionsPanel {
       else if (e.key === "Escape") { e.preventDefault(); filter.value = ""; clearBtn.hidden = true; applyFilter(); }
     });
     filter.addEventListener("input", () => { clearBtn.hidden = filter.value === ""; applyFilter(); });
-    catSel.addEventListener("change", applyFilter);
     list.addEventListener("keydown", (e) => {
       if (e.key === "ArrowDown") { e.preventDefault(); move(1); }
       else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
