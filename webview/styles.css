@@ -553,7 +553,6 @@ body {
 .splitter-grip:hover { width: 132px; }
 /* Collapsed the sash sits at the pane's bottom edge where the focused pane's
    accent border runs — lift the grabber so the pill floats clear of that line. */
-.splitter-y.has-grip.collapsed > .splitter-grip { bottom: 3px; }
 .splitter-grip::after { content: ""; position: absolute; left: 50%; bottom: 1.5px;
   width: 32px; height: 3px; border-radius: 2px; transform: translateX(-50%);
   background: var(--grip); transition: width .15s, background .12s; }
