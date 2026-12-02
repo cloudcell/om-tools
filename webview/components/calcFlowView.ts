@@ -80,7 +80,7 @@ export class CalcFlowView {
       else if (!cached.flow.length) body.appendChild(el("div", { class: "muted" }, ["No flow information available."]));
       else {
         const root = cached.flow.find((n) => (n.depth || 0) === 0) || cached.flow[0];
-        if (root.dependents_truncated) header.appendChild(el("span", { class: "cf-warning" }, [` — WARNING: TRUNCATED TO ${root.dependents_limit ?? "?"}`]));
+        if (root.dependents_truncated) header.appendChild(el("span", { class: "cf-warning" }, [" — WARNING: DEPENDENT TRACE MAY BE INCOMPLETE"]));
         if (graph) this.renderFlowGraph(body, cached);
         else this.renderFlowList(body, cached.flow);
       }
