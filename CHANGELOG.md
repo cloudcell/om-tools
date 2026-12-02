@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.43
 
 - **Engine**: refreshed the bundled WASM from the local Zig `ReleaseSmall`
   build (1.52 MB). Fixes the DEMO-05 wildcard-rule key lifetime trap —
