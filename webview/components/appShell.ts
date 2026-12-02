@@ -245,6 +245,17 @@ const NOT_IN_MVP: Pick<MenuItem, "disabled" | "title"> = { disabled: true, title
 export class AppShell {
   constructor(private store: Store) {
     this.actions = new ModelActions(store);
+    const showDebugDump = (event: Event) => {
+      event.preventDefault();
+      const loadingOverlay = document.querySelector<HTMLElement>(".om-loading-overlay");
+      loadingOverlay?.classList.add("is-debug-dump-open");
+      void this.showDebugDump().finally(() => {
+        loadingOverlay?.classList.remove("is-debug-dump-open");
+        loadingOverlay?.querySelector<HTMLButtonElement>(".om-loading-debug")?.focus();
+      });
+    };
+    window.addEventListener("om-show-debug-dump", showDebugDump);
+    store.onDispose(() => window.removeEventListener("om-show-debug-dump", showDebugDump));
     // captureSession reads live scroll only for views that are a group's rendered tab.
     store.scrollProbe = (viewId) => {
       const s = store.state;
@@ -986,6 +997,22 @@ export class AppShell {
       // transport with no saveTextFile) — the textarea export always works.
       await textExportDialog("Diagnostics Report", rep.text, name);
     // res?.path → host saved it; res?.path === null → the user cancelled.
+  }
+
+  private async showDebugDump() {
+    try {
+      const rep = await this.store.api.getDiagnosticsReport(guiVersion);
+      if (!rep?.text) throw new Error("The host returned an empty diagnostics report.");
+      const name = rep.suggestedName || `OM_Diagnostics_${timestamp()}.log`;
+      await textExportDialog(
+        "Diagnostics Report",
+        rep.text,
+        name,
+        "This is the in-memory diagnostics backup. Review it, then Copy or Download the report.",
+      );
+    } catch (e: any) {
+      await alertDialog("Diagnostics dump unavailable", e?.message || String(e));
+    }
   }
 
   private helpMenuItems(): MenuItem[] {

@@ -3,12 +3,14 @@
 ## Unreleased
 
 - **Engine**: refreshed the bundled WASM from the local Zig `ReleaseSmall`
-  build (1.52 MB). Fixes the DEMO-05 wildcard-rule key lifetime trap,
-  keeps view-layout mutations from changing computational schema revision,
-  and synchronizes evaluation state for `recalculate_all`. The rule-edit
-  regression and 20-round DEMO-05 chip-permutation smoke pass. Source
-  provenance is not yet attested to a committed engine source tree; this
-  build is not release-ready.
+  build (1.52 MB). Fixes the DEMO-05 wildcard-rule key lifetime trap —
+  `findDependents` fallback candidates are budgeted so wildcards can't
+  monopolize the RPC loop — keeps view-layout mutations from changing
+  computational schema revision, and synchronizes evaluation state for
+  `recalculate_all` (zig `d2cd635`, provenance verified). The rule-edit
+  regression and 20-round DEMO-05 chip-permutation smoke pass.
+- Diagnostics dump reachable from the loading overlay via a
+  `om-show-debug-dump` event; dependent-trace warning reworded.
 
 ## 0.1.42
 
