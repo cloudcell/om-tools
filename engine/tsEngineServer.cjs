@@ -179,7 +179,7 @@ function encode(v, out = []) {
   } else if (v === true) {
     out.push(195);
   } else if (typeof v === "number") {
-    if (Number.isInteger(v)) {
+    if (Number.isSafeInteger(v)) {
       if (v >= 0 && v < 128) {
         out.push(v);
       } else if (v >= -32 && v < 0) {
@@ -319,6 +319,9 @@ function decode(buf, pos = { i: 0 }) {
       pos.i += 4;
       return v;
     }
+    // Int tags decode to the nearest double — exact only within ±(2^53-1)
+    // (same domain boundary as the encode-side isSafeInteger gate). Beyond
+    // that the value rounds, mirroring the engine's own @floatFromInt.
     case 207: {
       const v = Number(dv.getBigUint64(pos.i));
       pos.i += 8;
