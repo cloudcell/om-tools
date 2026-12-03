@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.44
+
+- **Engine**: vendored wasm @`69d6f29` — msgpack `isSafeInteger` gate +
+  `requireInt` hardening + decode comments; plan-06/plan-07 A-bounds
+  test build; `ReleaseSmall` regen (11.8 MB → 1.5 MB). Provenance
+  verified, freshness @`aa7ecef`.
+
 ## 0.1.43
 
 - **Engine**: refreshed the bundled WASM from the local Zig `ReleaseSmall`
