@@ -9,7 +9,7 @@
   "engine_commit": null,
   "engine_commit_verified": false,
   "source_provenance": "NOT VERIFIED: rebuild the matching Zig source to verify",
-  "ts_runtime_version": "ts_runtime 0.1.0 @ 182eeb7 (synced 2026-12-03T00:03:21Z)",
+  "ts_runtime_version": "ts_runtime 0.1.0 @ 5787acb (synced 2026-12-03T00:48:42Z)",
   "binary_license": "legal/ENGINE-BINARY-LICENSE.md",
   "third_party_notices": [
     "legal/CORE-MATH-MIT.txt"

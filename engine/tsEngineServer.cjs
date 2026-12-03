@@ -319,6 +319,9 @@ function decode(buf, pos = { i: 0 }) {
       pos.i += 4;
       return v;
     }
+    // Int tags decode to the nearest double — exact only within ±(2^53-1)
+    // (same domain boundary as the encode-side isSafeInteger gate). Beyond
+    // that the value rounds, mirroring the engine's own @floatFromInt.
     case 207: {
       const v = Number(dv.getBigUint64(pos.i));
       pos.i += 8;
