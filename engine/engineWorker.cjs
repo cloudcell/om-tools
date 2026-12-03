@@ -177,7 +177,7 @@ function encode(v, out = []) {
   } else if (v === true) {
     out.push(195);
   } else if (typeof v === "number") {
-    if (Number.isInteger(v)) {
+    if (Number.isSafeInteger(v)) {
       if (v >= 0 && v < 128) {
         out.push(v);
       } else if (v >= -32 && v < 0) {
