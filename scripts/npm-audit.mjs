@@ -18,6 +18,9 @@ const WAIVED = new Map([
   // 2026-11-28/29 and is held back by .npmrc min-release-age=7 — unwaive once the
   // fix ages past the guard and `npm update cross-spawn` takes it (~2026-12-05).
   ["GHSA-ghv9-86vm-4v8m", "Windows-only batch-spawn injection; our MCP usage is in-process HTTP — the vulnerable code path is never exercised; fix pending min-release-age"],
+  // Second advisory on the same vulnerable range (argument injection via backslashes
+  // before a quote) — same code path, same justification, same fix (>= 7.1.0).
+  ["GHSA-m6qr-m48x-3xhh", "same Windows-only vector as GHSA-ghv9-86vm-4v8m — stdio-transport spawn path never exercised; fix pending min-release-age"],
 ]);
 
 // npm audit exits nonzero when anything is flagged: the JSON is still on stdout either way.
