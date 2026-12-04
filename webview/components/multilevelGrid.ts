@@ -2615,7 +2615,7 @@ export class MultilevelGrid {
       const mod = e.ctrlKey || e.shiftKey || e.altKey || e.metaKey;
       if (key === "Enter" || key === "Return") {
         e.preventDefault(); e.stopPropagation();
-        this.commitHeaderEdit(true, false);
+        this.commitHeaderEdit(true, false, true);
       } else if (key === "Escape") {
         e.preventDefault(); e.stopPropagation();
         this.cancelHeaderEdit();
@@ -2704,7 +2704,7 @@ export class MultilevelGrid {
     this.bindHeaderEditorKeys(input);
   }
 
-  private async commitHeaderEdit(moveNext: boolean, movePrev: boolean) {
+  private async commitHeaderEdit(moveNext: boolean, movePrev: boolean, extendAtEnd = false) {
     const he = this.headerEdit;
     if (!he || he.committing) return;
     he.committing = true;
@@ -2760,10 +2760,39 @@ export class MultilevelGrid {
       if (navTarget.type === "leaf") this.startHeaderLeafEdit(he.axis, navTarget.ref as number);
       else this.startGroupHeaderEdit(he.axis, navTarget.ref as number[], navTarget.dim ?? 0);
     } else if (moveNext && he.type === "leaf" && he.index !== undefined) {
-      // Native: Enter on the last leaf sibling enters cell edit mode there
-      if (he.axis === "row") this.startEdit(he.index, Math.max(0, this.selCol));
-      else this.startEdit(Math.max(0, this.selRow), he.index);
+      if (extendAtEnd) {
+        // Enter on the last leaf: append a new item and edit it — the
+        // spreadsheet-style "keep typing the list" flow.
+        void this.createItemAndEdit(he);
+      } else {
+        // Native: advancing past the last leaf enters cell edit mode there
+        if (he.axis === "row") this.startEdit(he.index, Math.max(0, this.selCol));
+        else this.startEdit(Math.max(0, this.selRow), he.index);
+      }
     }
+  }
+
+  // Enter-on-last-leaf: create a following item (unique placeholder name,
+  // same outline placement as Insert After) and open its header editor.
+  private async createItemAndEdit(he: NonNullable<MultilevelGrid["headerEdit"]>) {
+    const v = this.store.viewOf(this.gid);
+    if (!v || !he.dimId || !he.itemId) return;
+    try {
+      const existing = new Set(this.store.dimItems(he.dimId).map((it) => it.name));
+      const name = this.uniqueItemName(existing);
+      const r: any = await this.store.api.createDimensionItem(he.dimId, name);
+      const newId = typeof r === "string" ? r : (r?.data?.id ?? r?.data?.item_id ?? r?.id ?? r?.item_id ?? (typeof r?.data === "string" ? r.data : null));
+      if (!newId) return;
+      await this.placeCreatedAfter(he.axis, he.dimId, he.itemId, [newId]);
+      this.store.markDirty();
+      this.store.invalidateDimCache(he.dimId);
+      await this.store.ensureDimCache([he.dimId]);
+      await this.store.loadView(v.viewId);
+      this.store.refreshModel();
+      this.refresh();
+      const idx = this.entriesFor(he.axis).findIndex((e) => e.item_id === newId);
+      if (idx >= 0) this.startHeaderLeafEdit(he.axis, idx);
+    } catch (e: any) { await alertDialog("Add Item", e?.message || String(e)); }
   }
 
   private cancelHeaderEdit() {
@@ -3265,41 +3294,49 @@ export class MultilevelGrid {
       await this.store.api.setDimensionItemOrder(dimId, newOrder);
 
       // If the anchor is in the outline graph, place the new items there too
-      const outline = this.dimOutlineFor(axis);
-      const anchorInfo = this.findItemNodeId(outline, anchorEntry.item_id);
-      if (anchorInfo.nodeId) {
-        const inGroup = anchorInfo.parentPath.length > 0;
-        const anchorNode = this.getNodeAtPath(outline, [...anchorInfo.parentPath, anchorInfo.indexInParent]);
-        const parentNode = inGroup ? this.getNodeAtPath(outline, anchorInfo.parentPath) : null;
-        const grandPath = this.parentPath(anchorInfo.parentPath);
-        const grandNode = grandPath.length ? this.getNodeAtPath(outline, grandPath) : null;
-        let parentNodeId: string | null;
-        let anchorNodeId: string | null;
-        let position: string;
-        if (after && anchorNode?.is_aggregate && inGroup) {
-          // After an aggregate inside a group → outside, after the group
-          parentNodeId = grandNode?.node_id ?? null;
-          anchorNodeId = parentNode?.node_id ?? null;
-          position = "after";
-        } else if (!after && inGroup && anchorInfo.indexInParent === 0) {
-          // Before the first child of a group → outside, before the group
-          parentNodeId = grandNode?.node_id ?? null;
-          anchorNodeId = parentNode?.node_id ?? null;
-          position = "before";
-        } else {
-          parentNodeId = parentNode?.node_id ?? null;
-          anchorNodeId = anchorInfo.nodeId;
-          position = after ? "after" : "before";
-        }
-        if (!anchorNodeId) position = "last"; // before/after require an anchor
-        await this.store.api.placeItemNodes(dimId, createdIds, parentNodeId, anchorNodeId, position);
-      }
+      await this.placeCreatedAfter(axis, dimId, anchorEntry.item_id!, createdIds, after);
 
       this.store.markDirty();
       this.store.invalidateDimCache(dimId);
       this.store.loadView(v.viewId);
       this.store.refreshModel();
     } catch (e: any) { await alertDialog("Insert Failed", e?.message || String(e)); }
+  }
+
+  // Shared placement for freshly created items into the outline graph right
+  // before/after the anchor item (native Insert rules — after an aggregate
+  // inside a group lands outside it; before the first child lands before the
+  // group). No-op when the anchor isn't graphed — ungraphed items display in
+  // item order, where the create already appended them.
+  private async placeCreatedAfter(axis: "row" | "col", dimId: string, anchorItemId: string, createdIds: string[], after = true) {
+    const outline = this.dimOutlineFor(axis);
+    const anchorInfo = this.findItemNodeId(outline, anchorItemId);
+    if (!anchorInfo.nodeId) return;
+    const inGroup = anchorInfo.parentPath.length > 0;
+    const anchorNode = this.getNodeAtPath(outline, [...anchorInfo.parentPath, anchorInfo.indexInParent]);
+    const parentNode = inGroup ? this.getNodeAtPath(outline, anchorInfo.parentPath) : null;
+    const grandPath = this.parentPath(anchorInfo.parentPath);
+    const grandNode = grandPath.length ? this.getNodeAtPath(outline, grandPath) : null;
+    let parentNodeId: string | null;
+    let anchorNodeId: string | null;
+    let position: string;
+    if (after && anchorNode?.is_aggregate && inGroup) {
+      // After an aggregate inside a group → outside, after the group
+      parentNodeId = grandNode?.node_id ?? null;
+      anchorNodeId = parentNode?.node_id ?? null;
+      position = "after";
+    } else if (!after && inGroup && anchorInfo.indexInParent === 0) {
+      // Before the first child of a group → outside, before the group
+      parentNodeId = grandNode?.node_id ?? null;
+      anchorNodeId = parentNode?.node_id ?? null;
+      position = "before";
+    } else {
+      parentNodeId = parentNode?.node_id ?? null;
+      anchorNodeId = anchorInfo.nodeId;
+      position = after ? "after" : "before";
+    }
+    if (!anchorNodeId) position = "last"; // before/after require an anchor
+    await this.store.api.placeItemNodes(dimId, createdIds, parentNodeId, anchorNodeId, position);
   }
 
   private getNodeAtPath(nodes: any[], path: number[]): any {
