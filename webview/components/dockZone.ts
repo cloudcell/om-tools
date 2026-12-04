@@ -59,6 +59,7 @@ function reconcilePaneStrip(
       "aria-selected": String(active),
       title: `${title} — drag to move, right-click for options`,
     }, [title]);
+    tab.dataset.unit = u;
     tab.addEventListener("click", () => ctl.activate(tid ?? "", u));
     tab.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); ctl.activate(tid ?? "", u); }
@@ -74,6 +75,7 @@ function reconcilePaneStrip(
     const elForUnit = p ? ctl.panels[p]!.el : ctl.resolveGroupEl(unitGid(u)!);
     if (!elForUnit) continue;
     elForUnit.hidden = u !== pane?.active;
+    elForUnit.dataset.dockUnit = u;
     memberEls.add(elForUnit);
     ordered.push(elForUnit);
   }

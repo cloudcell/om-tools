@@ -544,7 +544,11 @@ export class AppShell {
 
     // Collapsed bottom zone shows only its tab strip: a tab click re-opens the zone on that
     // tab (the activate hook), and the strip's empty part drags like the splitter.
-    ctl.onActivate = (zone) => { if (zone === "bottom" && layout.rulePanelCollapsed) bottomSplit.setCollapsed(false); };
+    ctl.onActivate = (zone) => {
+      if (zone === "bottom" && layout.rulePanelCollapsed) bottomSplit.setCollapsed(false);
+      if (zone === "left" && layout.leftCollapsed) leftSplit.setCollapsed(false);
+      if (zone === "right" && layout.rightCollapsed) rightSplit.setCollapsed(false);
+    };
     zones.bottom.tabsEl.addEventListener("pointerdown", (e) => {
       if (layout.rulePanelCollapsed && !(e.target as HTMLElement).closest(".lower-tab")) bottomSplit.beginDrag(e, zones.bottom.tabsEl);
     });
