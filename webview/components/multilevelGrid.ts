@@ -107,6 +107,7 @@ export class MultilevelGrid {
   // Grid state
   private rows: AxisEntry[] = [];
   private cols: AxisEntry[] = [];
+  private entriesViewId: string | null = null;
   private rowKeys: string[][] = [];
   private colKeys: string[][] = [];
   private cells: CellDTO[] = [];
@@ -210,15 +211,18 @@ export class MultilevelGrid {
    *  views whose visual rows/cols diverge from v.cells (group/placeholder entries). */
   private editorTarget: CellDTO | null = null;
 
-  // Header label editor (native: inline QLineEdit over leaf header / group band)
+  // Header label editor (native: inline QLineEdit over leaf header / group band / item band)
   private headerEdit: {
     input: HTMLInputElement;
-    type: "leaf" | "group";
+    type: "leaf" | "group" | "band";
     axis: "row" | "col";
     index?: number;        // leaf entry index
+    blockPrefix?: string | null; // stacked-axis block key (stable across rebuilds)
     groupPath?: number[];  // group band outline path
-    dimIdx?: number;       // dim index of the group (stacked mode)
-    itemId?: string;       // leaf item id
+    dimIdx?: number;       // dim index of the band/item (stacked mode)
+    bandLevel?: number;    // band level (item bands)
+    bandStart?: number;    // first entry index of the band's span
+    itemId?: string;       // leaf/item-band item id
     dimId: string;
     origName: string;
     committing: boolean;
@@ -327,9 +331,18 @@ export class MultilevelGrid {
     this.anchorRow = v.anchorRow;
     this.anchorCol = v.anchorCol;
 
-    // Build row entries
+    // Build row entries. Selection is positional — remap it onto the same
+    // entries when this view's axis changed under it (drop reorder, regroup,
+    // engine/API reorder, undo). Entries persist across tab switches, so only
+    // remap when prev entries belong to this same view.
+    const sameView = this.entriesViewId === v.viewId;
+    const prevRows = sameView ? this.rows : [];
+    const prevCols = sameView ? this.cols : [];
     this.rows = this.buildAxisEntries(v.rowDimIds, v.rowKeys, v.rowHeaders, "row");
     this.cols = this.buildAxisEntries(v.colDimIds, v.colKeys, v.colHeaders, "col");
+    this.entriesViewId = v.viewId;
+    this.remapMovedSelection("row", prevRows, v);
+    this.remapMovedSelection("col", prevCols, v);
 
     // Header levels = max label depth (uniform for flat/outlined/stacked axes)
     const rowDepth = this.rows.reduce((mx, e) => Math.max(mx, e.labels.length), 1);
@@ -986,6 +999,27 @@ export class MultilevelGrid {
           if (e.dataTransfer) { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", band.label); }
         });
         cell.addEventListener("dragend", () => { this.dragPayload = null; this.clearDropIndicator(); this.clearDropHighlight(); });
+      } else if (band.label) {
+        // Item band (stacked-axis outer item): click selects the span,
+        // dblclick opens the inline item editor — same UX as leaf headers.
+        const dimIdx = band.dim ?? 0;
+        const itemId = this.cols[band.start]?.key?.[dimIdx];
+        if (itemId) {
+          cell.style.cursor = "pointer";
+          cell.addEventListener("click", (e) => {
+            e.preventDefault();
+            if (!e.shiftKey && !e.ctrlKey && !e.metaKey && this.headerDblClick("col", `band:${dimIdx}:${itemId}`)) {
+              this.startBandItemEdit("col", band);
+              return;
+            }
+            this.selectGroup("col", band.start, band.end, [], e.ctrlKey || e.metaKey);
+          });
+          cell.addEventListener("dblclick", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            this.startBandItemEdit("col", band);
+          });
+        }
       }
 
       cell.addEventListener("contextmenu", (e) => {
@@ -1182,6 +1216,27 @@ export class MultilevelGrid {
           if (e.dataTransfer) { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", band.label); }
         });
         cell.addEventListener("dragend", () => { this.dragPayload = null; this.clearDropIndicator(); this.clearDropHighlight(); });
+      } else if (band.label) {
+        // Item band (stacked-axis outer item, e.g. y2024): click selects the
+        // span, dblclick opens the inline item editor — same UX as leaf headers.
+        const dimIdx = band.dim ?? 0;
+        const itemId = this.rows[band.start]?.key?.[dimIdx];
+        if (itemId) {
+          cell.style.cursor = "pointer";
+          cell.addEventListener("click", (e) => {
+            e.preventDefault();
+            if (!e.shiftKey && !e.ctrlKey && !e.metaKey && this.headerDblClick("row", `band:${dimIdx}:${itemId}`)) {
+              this.startBandItemEdit("row", band);
+              return;
+            }
+            this.selectGroup("row", band.start, band.end, [], e.ctrlKey || e.metaKey);
+          });
+          cell.addEventListener("dblclick", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            this.startBandItemEdit("row", band);
+          });
+        }
       }
 
       cell.addEventListener("contextmenu", (e) => {
@@ -1985,22 +2040,16 @@ export class MultilevelGrid {
     const dimId = this.dimIdFor(axis, zoneDim);
     if (!dimId) return;
 
-    // Check sequential dim
-    if (this.store.dimIsSeq(dimId)) {
-      await alertDialog("Sequential Dimension", "Items in sequential dimensions cannot be reordered.");
-      return;
-    }
-
     const outline = this.dimOutlineFor(axis, zoneDim);
     const hasOutline = outline.length > 0;
     const entries = this.entriesFor(axis);
     console.log("[executeDrop]", { axis, zone, payload: p, hasOutline, dimId });
 
-    // Save scroll position and selection
+    // Save scroll position (selection follows items via buildGrid's
+    // remapMovedSelection on the next repaint).
     const scrollEl = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement;
     const savedScrollLeft = scrollEl?.scrollLeft ?? 0;
     const savedScrollTop = scrollEl?.scrollTop ?? 0;
-    const savedSelection = this.saveSelection(axis);
 
     // Hold notify() through the whole drop AND its trailing engine echoes:
     // every op (place/move, prune rounds, loadView) emits bus echoes that
@@ -2022,7 +2071,6 @@ export class MultilevelGrid {
       this.store.invalidateDimCache(dimId);
       await this.store.loadView(v.viewId);
     } finally {
-      this.restoreSelection(axis, savedSelection);
       this.refresh(); // direct repaint of the final state — not via notify()
       // Restore scroll on the new DOM element
       const newScroll = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement;
@@ -2293,39 +2341,55 @@ export class MultilevelGrid {
     return JSON.stringify(e.key ?? (e.item_id ? [e.item_id] : null));
   }
 
-  private saveSelection(axis: "row" | "col"): { keys: string[]; groupPaths: string[] } {
-    const entries = this.entriesFor(axis);
-    const keys: string[] = [];
-    const groupPaths: string[] = [];
-    if (this.selMode === axis && this.selIndices.size > 0) {
-      for (const idx of this.selIndices) {
-        const entry = entries[idx];
-        if (entry?.item_id) keys.push(this.entryKey(entry));
-        else if (entry?.path?.length) groupPaths.push(`${entry.dim ?? 0}:${entry.path.join(",")}`);
+  // Selection state is positional; after an axis rebuild whose entries moved
+  // (drag reorder, regroup, remote/API reorder, undo), translate it onto the
+  // same entries at their new positions — a dragged item stays selected where
+  // it lands. Leaves match by axis key (stable across regrouping, unique on
+  // stacked axes); group pseudo-entries by node_id — their path changes on
+  // every move. Runs inside buildGrid: prev is last render's entry list.
+  private remapMovedSelection(axis: "row" | "col", prev: AxisEntry[], v: any) {
+    if (!prev?.length) return;
+    const next = this.entriesFor(axis);
+    const keyOf = (e: AxisEntry): string | null =>
+      e.item_id ? "k" + this.entryKey(e) : e.node_id ? "n" + e.node_id : null;
+    // Fast path: identical order — nothing to do.
+    if (prev.length === next.length && prev.every((e, i) => keyOf(e) === keyOf(next[i]))) return;
+    const pos = new Map<string, number>();
+    next.forEach((e, i) => { const k = keyOf(e); if (k !== null && !pos.has(k)) pos.set(k, i); });
+    const moved = (i: number): number => {
+      const k = i >= 0 && i < prev.length ? keyOf(prev[i]) : null;
+      return k !== null ? pos.get(k) ?? -1 : -1;
+    };
+    // Cursor/anchor follow their entry; if it vanished keep the position (clamped).
+    const keep = (i: number): number => {
+      const j = moved(i);
+      return j >= 0 ? j : next.length ? Math.min(i, next.length - 1) : -1;
+    };
+    const cur = axis === "row" ? "selectedRow" : "selectedCol";
+    const anch = axis === "row" ? "anchorRow" : "anchorCol";
+    if (v[cur] >= 0) v[cur] = keep(v[cur]);
+    if (v[anch] >= 0) v[anch] = keep(v[anch]);
+    if (v.selMode === axis) {
+      const idx2 = new Set<number>();
+      for (const i of v.selIndices as Set<number>) { const j = moved(i); if (j >= 0) idx2.add(j); }
+      if (idx2.size) v.selIndices = idx2;
+      else { v.selMode = "cell"; v.selIndices = new Set(); }
+    } else if (v.selMode === "cell" && (v.selIndices as Set<string>).size) {
+      const ri = axis === "row" ? 0 : 1;
+      const cells = new Set<string>();
+      for (const k of v.selIndices as Set<string>) {
+        const parts = k.split(",");
+        const j = moved(+parts[ri]);
+        if (j < 0) continue;
+        parts[ri] = String(j);
+        cells.add(parts.join(","));
       }
+      v.selIndices = cells;
     }
-    return { keys, groupPaths };
-  }
-
-  private restoreSelection(axis: "row" | "col", saved: { keys: string[]; groupPaths: string[] }) {
-    if (!saved.keys.length && !saved.groupPaths.length) return;
-    const entries = this.entriesFor(axis);
-    const newIndices = new Set<number>();
-    for (let i = 0; i < entries.length; i++) {
-      const e = entries[i];
-      if (e.item_id && saved.keys.includes(this.entryKey(e))) newIndices.add(i);
-      else if (e.path?.length && saved.groupPaths.includes(`${e.dim ?? 0}:${e.path.join(",")}`)) newIndices.add(i);
-    }
-    // Write through the store — buildGrid re-syncs selMode/selIndices from view
-    // state on every render, so assigning the local fields here would be lost.
-    const first = newIndices.size ? Math.min(...newIndices) : 0;
-    if (newIndices.size === 0) {
-      this.store.setSelectionFull(this.selRow, this.selCol, "cell", new Set(), this.anchorRow, this.anchorCol, this.gid);
-    } else if (axis === "col") {
-      this.store.setSelectionFull(this.selRow, first, "col", newIndices, this.anchorRow, first, this.gid);
-    } else {
-      this.store.setSelectionFull(first, this.selCol, "row", newIndices, first, this.anchorCol, this.gid);
-    }
+    // Mirror back — buildGrid seeded the render fields from v before the remap.
+    this.selRow = v.selectedRow; this.selCol = v.selectedCol;
+    this.selMode = v.selMode; this.selIndices = v.selIndices;
+    this.anchorRow = v.anchorRow; this.anchorCol = v.anchorCol;
   }
 
   // ---- Keyboard navigation ----
@@ -2481,6 +2545,16 @@ export class MultilevelGrid {
     this.editorCell = { r, c };
     this.editorTarget = cell ?? null;
 
+    const cellRectAt = () => {
+      const sc = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement | null;
+      if (!sc) return null;
+      const srr = sc.getBoundingClientRect();
+      const rhw = this.rowHeaderWTotal(), chh = METRICS.colHeaderH * this.colHeaderLevels;
+      return { x: rhw + (this.colOffsets[c] ?? 0) - sc.scrollLeft + srr.left, y: chh + r * METRICS.rowH - sc.scrollTop + srr.top, w: this.colW(c), h: METRICS.rowH };
+    };
+    this.trackEditorRect(input, cellRectAt, 0);
+    this.ensureEditorVisible(cellRectAt, "xy");
+
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === "Return") { e.preventDefault(); this.commitEdit(); this.moveSel(1, 0); }
       else if (e.key === "Escape") { e.preventDefault(); this.cancelEdit(); }
@@ -2590,13 +2664,57 @@ export class MultilevelGrid {
     return input;
   }
 
+  // Keep a fixed-position editor glued to its target rect while the grid
+  // scrolls — smooth scroll-into-view, wheel scrolls, layout shifts.
+  // Self-terminates once the input leaves the DOM.
+  private trackEditorRect(input: HTMLInputElement, getRect: () => { x: number; y: number; w: number; h: number } | null, pad = 1) {
+    const tick = () => {
+      if (!input.isConnected) return;
+      const r = getRect();
+      if (r) {
+        input.style.left = r.x + pad + "px";
+        input.style.top = r.y + pad + "px";
+        input.style.width = Math.max(20, r.w - 2 * pad) + "px";
+        input.style.height = Math.max(10, r.h - 2 * pad) + "px";
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
+
+  // Smooth-scroll the grid so an editor's target rect is fully visible —
+  // e.g. when nav opens an editor on a header/cell outside the viewport.
+  // `axes` limits the scroll direction: row headers only move vertically
+  // (pinned horizontally), col headers only horizontally, cells both —
+  // and clipping is measured against the scrollable viewport, i.e. the
+  // scroll rect minus the pinned header zones.
+  private ensureEditorVisible(getRect: () => { x: number; y: number; w: number; h: number } | null, axes: "x" | "y" | "xy") {
+    const scroll = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement | null;
+    const r = getRect();
+    if (!scroll || !r) return;
+    const sr = scroll.getBoundingClientRect();
+    const vx0 = sr.left + this.rowHeaderWTotal(), vx1 = sr.right;
+    const vy0 = sr.top + METRICS.colHeaderH * this.colHeaderLevels, vy1 = sr.bottom;
+    const m = 8;
+    let dx = 0, dy = 0;
+    if (axes.includes("x")) {
+      if (r.x < vx0 + m) dx = r.x - vx0 - m;
+      else if (r.x + r.w > vx1 - m) dx = r.x + r.w - vx1 + m;
+    }
+    if (axes.includes("y")) {
+      if (r.y < vy0 + m) dy = r.y - vy0 - m;
+      else if (r.y + r.h > vy1 - m) dy = r.y + r.h - vy1 + m;
+    }
+    if (dx || dy) scroll.scrollBy({ left: dx, top: dy, behavior: "smooth" });
+  }
+
   private bindHeaderEditorKeys(input: HTMLInputElement) {
     input.addEventListener("keydown", (e) => {
       const key = e.key;
       const mod = e.ctrlKey || e.shiftKey || e.altKey || e.metaKey;
       if (key === "Enter" || key === "Return") {
         e.preventDefault(); e.stopPropagation();
-        this.commitHeaderEdit(true, false);
+        this.commitHeaderEdit(true, false, true);
       } else if (key === "Escape") {
         e.preventDefault(); e.stopPropagation();
         this.cancelHeaderEdit();
@@ -2610,13 +2728,13 @@ export class MultilevelGrid {
         e.preventDefault(); e.stopPropagation();
         const axis = he.axis;
         if (axis === "row") {
-          if (key === "ArrowUp") this.commitHeaderEdit(false, true);
-          else if (key === "ArrowDown") this.commitHeaderEdit(true, false);
+          if (key === "ArrowUp") this.commitHeaderEdit(false, true, false, true);
+          else if (key === "ArrowDown") this.commitHeaderEdit(true, false, false, true);
           else if (key === "ArrowLeft") this.headerNavTo("parent");
           else if (key === "ArrowRight") this.headerNavTo("child");
         } else {
-          if (key === "ArrowLeft") this.commitHeaderEdit(false, true);
-          else if (key === "ArrowRight") this.commitHeaderEdit(true, false);
+          if (key === "ArrowLeft") this.commitHeaderEdit(false, true, false, true);
+          else if (key === "ArrowRight") this.commitHeaderEdit(true, false, false, true);
           else if (key === "ArrowUp") this.headerNavTo("parent");
           else if (key === "ArrowDown") this.headerNavTo("child");
         }
@@ -2649,9 +2767,11 @@ export class MultilevelGrid {
     // Already editing this leaf (e.g. real dblclick firing after manual detection)
     if (this.headerEdit?.type === "leaf" && this.headerEdit.axis === axis && this.headerEdit.index === index) return;
 
-    // Stacked dims → popup dialog (native: inline editor disabled in stacked mode)
-    if (dimIds.length !== 1) { this.editHeaderDialog(axis, index); return; }
-    const dimId = dimIds[0];
+    if (!dimIds.length) return;
+    // Leaf headers always carry the last (innermost) dim's item, so inline
+    // edit works on stacked axes too — native only routes them to a dialog
+    // because band-level hits are ambiguous there.
+    const dimId = dimIds[dimIds.length - 1];
     const curName = entry.labels[entry.labels.length - 1] || "";
 
     if (this.editor) this.commitEdit();
@@ -2659,8 +2779,11 @@ export class MultilevelGrid {
     const rect = this.headerCellRect(axis, "leaf", index, 0, 0, 0);
     if (!rect) return;
     const input = this.headerEditInput(rect, curName);
-    this.headerEdit = { input, type: "leaf", axis, index, itemId: entry.item_id, dimId, origName: curName, committing: false };
+    this.headerEdit = { input, type: "leaf", axis, index, blockPrefix: this.entryBlockPrefix(entry), itemId: entry.item_id, dimId, origName: curName, committing: false };
     this.bindHeaderEditorKeys(input);
+    const leafRect = () => this.headerCellRect(axis, "leaf", index, 0, 0, 0);
+    this.trackEditorRect(input, leafRect);
+    this.ensureEditorVisible(leafRect, axis === "row" ? "y" : "x");
   }
 
   private startGroupHeaderEdit(axis: "row" | "col", groupPath: number[], dimIdx = 0) {
@@ -2683,9 +2806,62 @@ export class MultilevelGrid {
     const input = this.headerEditInput(rect, band.label);
     this.headerEdit = { input, type: "group", axis, groupPath: [...groupPath], dimIdx, dimId, origName: band.label, committing: false };
     this.bindHeaderEditorKeys(input);
+    const bandRect = () => this.headerCellRect(axis, "band", 0, band.level, band.start, band.end);
+    this.trackEditorRect(input, bandRect);
+    this.ensureEditorVisible(bandRect, axis === "row" ? "y" : "x");
   }
 
-  private async commitHeaderEdit(moveNext: boolean, movePrev: boolean) {
+  // Inline edit of an outer-dim item band (e.g. y2024 on a stacked Year axis).
+  // Same UX as leaf edit: rename hits every block (it's one item), Enter/Tab/
+  // arrows step through the dim's item sequence at band level.
+  private startBandItemEdit(axis: "row" | "col", band: Band) {
+    const v = this.store.viewOf(this.gid);
+    if (!v || band.is_group || !band.label) return;
+    const dimIdx = band.dim ?? 0;
+    const dimId = this.dimIdFor(axis, dimIdx);
+    const entries = this.entriesFor(axis);
+    const itemId = entries[band.start]?.key?.[dimIdx] ?? null;
+    if (!dimId || !itemId) return;
+    if (this.headerEdit?.type === "band" && this.headerEdit.axis === axis && this.headerEdit.itemId === itemId) return;
+
+    if (this.editor) this.commitEdit();
+    this.cancelHeaderEdit();
+    const rect = this.headerCellRect(axis, "band", 0, band.level, band.start, band.end);
+    if (!rect) return;
+    const input = this.headerEditInput(rect, band.label);
+    this.headerEdit = { input, type: "band", axis, itemId, dimId, dimIdx, bandLevel: band.level, bandStart: band.start, origName: band.label, committing: false };
+    this.bindHeaderEditorKeys(input);
+    const bandRect = () => this.headerCellRect(axis, "band", 0, band.level, band.start, band.end);
+    this.trackEditorRect(input, bandRect);
+    this.ensureEditorVisible(bandRect, axis === "row" ? "y" : "x");
+  }
+
+  // Locate an item band by (level, dim, item id) on the current entries.
+  private bandForItem(axis: "row" | "col", level: number, dimIdx: number, itemId: string): Band | null {
+    const bands = axis === "row" ? this.rowBands : this.colBands;
+    const entries = this.entriesFor(axis);
+    return bands.find((b) => b.level === level && (b.dim ?? 0) === dimIdx && !b.is_group && entries[b.start]?.key?.[dimIdx] === itemId) ?? null;
+  }
+
+  // Next/prev item id in the dim's item sequence at band level — group and
+  // empty placeholder bands don't belong to the sequence.
+  private siblingBandItemId(axis: "row" | "col", he: NonNullable<MultilevelGrid["headerEdit"]>, dir: 1 | -1): string | null {
+    const bands = axis === "row" ? this.rowBands : this.colBands;
+    const entries = this.entriesFor(axis);
+    const dimIdx = he.dimIdx ?? 0;
+    const keyOf = (b: Band) => (b.is_group || !b.label ? null : entries[b.start]?.key?.[dimIdx] ?? null);
+    const peers = bands
+      .filter((b) => b.level === he.bandLevel && (b.dim ?? 0) === dimIdx)
+      .sort((a, b) => a.start - b.start);
+    const cur = peers.findIndex((b) => keyOf(b) === he.itemId);
+    for (let i = cur + dir; i >= 0 && i < peers.length; i += dir) {
+      const iid = keyOf(peers[i]);
+      if (iid) return iid;
+    }
+    return null;
+  }
+
+  private async commitHeaderEdit(moveNext: boolean, movePrev: boolean, extendAtEnd = false, crossBlock = false) {
     const he = this.headerEdit;
     if (!he || he.committing) return;
     he.committing = true;
@@ -2694,57 +2870,189 @@ export class MultilevelGrid {
 
     const close = () => { input.remove(); this.headerEdit = null; };
 
-    if (!newName) { close(); return; }
+    if (!newName) { close(); if (moveNext || movePrev) this.landCursorAfterHeaderEdit(he); return; }
     const renamed = newName !== he.origName;
 
-    if (renamed) {
-      try {
-        if (he.type === "group") {
-          const outline = this.dimOutlineFor(he.axis, he.dimIdx ?? 0);
-          const node = he.groupPath ? this.getNodeAtPath(outline, he.groupPath) : null;
-          if (node?.node_id) {
-            await this.store.api.renameGroupNode(he.dimId, node.node_id, newName);
-          } else { he.committing = false; close(); return; }
-        } else if (he.itemId) {
-          await this.store.api.renameDimensionItem(he.dimId, he.itemId, newName);
-        } else { he.committing = false; close(); return; }
-      } catch (e: any) {
-        // Native: warning dialog, editor stays open with text selected
-        he.committing = false;
-        await alertDialog("Duplicate Name", `'${newName}' already exists in this ${he.axis} dimension.`);
-        if (input.isConnected && this.headerEdit === he) { input.focus(); input.select(); }
-        return;
+    // Hold notify() through the rename + reload: every step's notify() —
+    // and the engine's async command echoes — repaints a half-applied
+    // state otherwise. On failure no repaint happens so the editor input
+    // survives for refocus.
+    let navTarget: { type: "leaf" | "group" | "band"; ref: number | number[] | string; dim?: number; level?: number } | null = null;
+    this.store.suspendNotify();
+    let failed: "no" | "closed" | "rejected" = "no";
+    try {
+      if (renamed) {
+        try {
+          if (he.type === "group") {
+            const outline = this.dimOutlineFor(he.axis, he.dimIdx ?? 0);
+            const node = he.groupPath ? this.getNodeAtPath(outline, he.groupPath) : null;
+            if (node?.node_id) {
+              await this.store.api.renameGroupNode(he.dimId, node.node_id, newName);
+            } else { failed = "closed"; }
+          } else if (he.itemId) {
+            await this.store.api.renameDimensionItem(he.dimId, he.itemId, newName);
+          } else { failed = "closed"; }
+        } catch (e: any) { failed = "rejected"; }
+        if (failed === "closed") { he.committing = false; close(); if (moveNext || movePrev) this.landCursorAfterHeaderEdit(he); return; }
+        if (failed === "rejected") {
+          // Native: warning dialog, editor stays open with text selected
+          he.committing = false;
+          await alertDialog("Duplicate Name", `'${newName}' already exists in this ${he.axis} dimension.`);
+          if (input.isConnected && this.headerEdit === he) { input.focus(); input.select(); }
+          return;
+        }
+        this.store.invalidateDimCache(he.dimId);
+        this.store.markDirty();
+        this.store.refreshModel();
       }
-      this.store.invalidateDimCache(he.dimId);
-      this.store.markDirty();
-      this.store.refreshModel();
-    }
 
-    // Resolve navigation target before reload (paths/indices are stable under rename)
-    let navTarget: { type: "leaf" | "group"; ref: number | number[]; dim?: number } | null = null;
-    if (moveNext || movePrev) {
-      if (he.type === "leaf" && he.index !== undefined) {
-        const nextIdx = moveNext ? this.nextLeafIndex(he.axis, he.index) : this.prevLeafIndex(he.axis, he.index);
-        if (nextIdx !== null) navTarget = { type: "leaf", ref: nextIdx };
-      } else if (he.type === "group" && he.groupPath) {
-        navTarget = this.groupSiblingTarget(he.axis, he.groupPath, moveNext ? 1 : -1, he.dimIdx ?? 0);
+      // Resolve navigation target before reload (paths/indices are stable under rename)
+      if (moveNext || movePrev) {
+        if (he.type === "leaf" && he.index !== undefined) {
+          const nextIdx = moveNext ? this.nextLeafIndex(he.axis, he.index, crossBlock) : this.prevLeafIndex(he.axis, he.index, crossBlock);
+          if (nextIdx !== null) navTarget = { type: "leaf", ref: nextIdx };
+        } else if (he.type === "group" && he.groupPath) {
+          navTarget = this.groupSiblingTarget(he.axis, he.groupPath, moveNext ? 1 : -1, he.dimIdx ?? 0);
+        } else if (he.type === "band" && he.itemId) {
+          const sibId = this.siblingBandItemId(he.axis, he, moveNext ? 1 : -1);
+          if (sibId) navTarget = { type: "band", ref: sibId, dim: he.dimIdx ?? 0, level: he.bandLevel ?? 0 };
+        }
       }
-    }
 
-    close();
-    if (renamed) {
-      const v = this.store.viewOf(this.gid);
-      if (v) await this.store.loadView(v.viewId);
+      close();
+      if (renamed) {
+        const v = this.store.viewOf(this.gid);
+        if (v) await this.store.loadView(v.viewId);
+      }
+    } finally {
+      if (failed === "no" && renamed) this.refresh();
+      this.store.resumeWhenQuiet();
     }
 
     if (navTarget) {
       if (navTarget.type === "leaf") this.startHeaderLeafEdit(he.axis, navTarget.ref as number);
-      else this.startGroupHeaderEdit(he.axis, navTarget.ref as number[], navTarget.dim ?? 0);
-    } else if (moveNext && he.type === "leaf" && he.index !== undefined) {
-      // Native: Enter on the last leaf sibling enters cell edit mode there
-      if (he.axis === "row") this.startEdit(he.index, Math.max(0, this.selCol));
-      else this.startEdit(Math.max(0, this.selRow), he.index);
+      else if (navTarget.type === "group") this.startGroupHeaderEdit(he.axis, navTarget.ref as number[], navTarget.dim ?? 0);
+      else if (navTarget.type === "band") {
+        const b = this.bandForItem(he.axis, navTarget.level ?? 0, navTarget.dim ?? 0, navTarget.ref as string);
+        if (b) this.startBandItemEdit(he.axis, b);
+        else this.landCursorAfterHeaderEdit(he);
+      }
+    } else if (moveNext && ((he.type === "leaf" && he.index !== undefined) || he.type === "band")) {
+      if (extendAtEnd) {
+        // Enter on the last leaf/item band: append a new item and edit it — the
+        // spreadsheet-style "keep typing the list" flow.
+        void this.createItemAndEdit(he);
+      } else {
+        // Native: advancing past the last leaf enters cell edit mode there
+        const anchor = he.type === "band" ? (he.bandStart ?? 0) : he.index!;
+        if (he.axis === "row") this.startEdit(anchor, Math.max(0, this.selCol));
+        else this.startEdit(Math.max(0, this.selRow), anchor);
+      }
+    } else if (moveNext || movePrev) {
+      // Keyboard-driven close that opened nothing (e.g. Up on the first
+      // leaf): land the cursor on the just-edited item and give the grid
+      // focus back — removing the input left it on document.body, where
+      // arrow keys no longer reach onKeyDown.
+      this.landCursorAfterHeaderEdit(he);
     }
+  }
+
+  // After a header edit ends with no successor editor, put the grid cursor
+  // on the just-edited item (its whole span for bands/groups) and hand
+  // focus back to the grid, so arrow keys keep navigating from where the
+  // user was. Positions are re-resolved by identity — a rename triggered a
+  // rebuild that may have shifted indices.
+  private landCursorAfterHeaderEdit(he: NonNullable<MultilevelGrid["headerEdit"]>) {
+    const entries = this.entriesFor(he.axis);
+    let start = -1, end = -1;
+    if (he.type === "leaf") {
+      const prefix = he.blockPrefix ?? null;
+      start = he.itemId ? entries.findIndex((e) => e.item_id === he.itemId && this.entryBlockPrefix(e) === prefix) : -1;
+      if (start < 0 && he.itemId) start = entries.findIndex((e) => e.item_id === he.itemId);
+      if (start < 0 && he.index !== undefined && he.index < entries.length) start = he.index;
+      end = start;
+    } else if (he.type === "band" && he.itemId) {
+      const b = this.bandForItem(he.axis, he.bandLevel ?? 0, he.dimIdx ?? 0, he.itemId);
+      if (b) { start = b.start; end = b.end; }
+      else if (he.bandStart !== undefined && he.bandStart < entries.length) { start = he.bandStart; end = he.bandStart; }
+    } else if (he.type === "group" && he.groupPath) {
+      const bands = he.axis === "row" ? this.rowBands : this.colBands;
+      const b = bands.find((bb) => bb.is_group && (bb.dim ?? 0) === (he.dimIdx ?? 0) && JSON.stringify(bb.path) === JSON.stringify(he.groupPath));
+      if (b) { start = b.start; end = b.end; }
+    }
+    this.focusGrid();
+    if (start < 0 || start >= entries.length) return;
+    const idx = new Set<number>();
+    for (let i = start; i <= Math.min(end, entries.length - 1); i++) if (entries[i].is_leaf) idx.add(i);
+    if (!idx.size) idx.add(start);
+    if (he.axis === "row") this.setSelectionFull(start, this.selCol, "row", idx, start, this.selCol);
+    else this.setSelectionFull(this.selRow, start, "col", idx, this.selRow, start);
+    this.scrollEntryIntoView(he.axis, start);
+  }
+
+  // Like scrollToSelection but confined to one axis — landing the cursor
+  // after a header edit must not drag the other axis to a stale position.
+  private scrollEntryIntoView(axis: "row" | "col", index: number) {
+    const scroll = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement;
+    if (!scroll) return;
+    if (axis === "row") {
+      const colHeaderH = METRICS.colHeaderH * this.colHeaderLevels;
+      const y0 = colHeaderH + index * METRICS.rowH;
+      if (y0 < scroll.scrollTop + colHeaderH) scroll.scrollTop = y0 - colHeaderH;
+      else if (y0 + METRICS.rowH > scroll.scrollTop + scroll.clientHeight) scroll.scrollTop = y0 + METRICS.rowH - scroll.clientHeight;
+    } else {
+      const rowHeaderW = this.rowHeaderWTotal();
+      const x0 = rowHeaderW + (this.colOffsets[index] ?? 0);
+      const w = this.colW(index);
+      if (x0 < scroll.scrollLeft + rowHeaderW) scroll.scrollLeft = x0 - rowHeaderW;
+      else if (x0 + w > scroll.scrollLeft + scroll.clientWidth) scroll.scrollLeft = x0 + w - scroll.clientWidth;
+    }
+  }
+
+  // Enter-on-last-leaf: create a following item (unique placeholder name,
+  // same outline placement as Insert After) and open its header editor.
+  private async createItemAndEdit(he: NonNullable<MultilevelGrid["headerEdit"]>) {
+    const v = this.store.viewOf(this.gid);
+    if (!v || !he.dimId || !he.itemId) { this.landCursorAfterHeaderEdit(he); return; }
+    let newId: string | null = null;
+    let err: any = null;
+    this.store.suspendNotify();
+    try {
+      const existing = new Set(this.store.dimItems(he.dimId).map((it) => it.name));
+      const name = this.uniqueItemName(existing);
+      const r: any = await this.store.api.createDimensionItem(he.dimId, name);
+      newId = typeof r === "string" ? r : (r?.data?.id ?? r?.data?.item_id ?? r?.id ?? r?.item_id ?? (typeof r?.data === "string" ? r.data : null));
+      if (!newId) return;
+      await this.placeCreatedAfter(he.axis, he.dimId, he.itemId, [newId]);
+      this.store.markDirty();
+      this.store.invalidateDimCache(he.dimId);
+      await this.store.ensureDimCache([he.dimId]);
+      await this.store.loadView(v.viewId);
+      this.store.refreshModel();
+    } catch (e: any) { err = e; }
+    finally {
+      this.refresh();
+      this.store.resumeWhenQuiet();
+    }
+    if (err) { await alertDialog("Add Item", err?.message || String(err)); this.landCursorAfterHeaderEdit(he); return; }
+    if (!newId) { this.landCursorAfterHeaderEdit(he); return; }
+    if (he.type === "band") {
+      const b = this.bandForItem(he.axis, he.bandLevel ?? 0, he.dimIdx ?? 0, newId);
+      if (b) this.startBandItemEdit(he.axis, b);
+      else this.landCursorAfterHeaderEdit(he);
+      return;
+    }
+    // The new item appears in every block on stacked axes — prefer the
+    // occurrence in the block the user was editing. Use the prefix
+    // captured at edit start: he.index is stale after the rebuild
+    // (appended items widen every block that precedes the edited one).
+    const prefix = he.blockPrefix ?? this.leafBlockPrefix(he.axis, he.index!);
+    const entries = this.entriesFor(he.axis);
+    let idx = prefix === null ? -1
+      : entries.findIndex((e) => e.item_id === newId && this.entryBlockPrefix(e) === prefix);
+    if (idx < 0) idx = entries.findIndex((e) => e.item_id === newId);
+    if (idx >= 0) this.startHeaderLeafEdit(he.axis, idx);
+    else this.landCursorAfterHeaderEdit(he);
   }
 
   private cancelHeaderEdit() {
@@ -2752,6 +3060,9 @@ export class MultilevelGrid {
     if (!he) return;
     this.headerEdit = null;
     he.input.remove();
+    // Native _hide_editor(restore_grid_focus=True) — same as cancelEdit(),
+    // plus the cursor lands on the item whose label was being edited.
+    this.landCursorAfterHeaderEdit(he);
   }
 
   // Manual dblclick detection: selecting a header re-renders the grid, so the
@@ -2764,15 +3075,43 @@ export class MultilevelGrid {
     return !!(last && last.axis === axis && last.key === key && now - last.time < 500);
   }
 
-  private nextLeafIndex(axis: "row" | "col", index: number): number | null {
+  // The leaf dim's block prefix for an entry — all key elements except the
+  // leaf item. Null on single-dim axes (key is [itemId]) — no block boundary.
+  private leafBlockPrefix(axis: "row" | "col", index: number): string | null {
+    const e = this.entriesFor(axis)[index];
+    const key = e?.key ?? (e?.item_id ? [e.item_id] : null);
+    return key && key.length > 1 ? JSON.stringify(key.slice(0, -1)) : null;
+  }
+
+  private entryBlockPrefix(e: AxisEntry): string | null {
+    const key = e.key ?? (e.item_id ? [e.item_id] : null);
+    return key && key.length > 1 ? JSON.stringify(key.slice(0, -1)) : null;
+  }
+
+  // Leaf nav: Enter/Tab step through the leaf dim's item list, so they stay
+  // inside the same block on stacked axes (crossing to the next outer item's
+  // first leaf jumps the editor to a different item). Arrow keys are spatial
+  // cursor movement — crossBlock lets them move to the adjacent leaf across
+  // block boundaries.
+  private nextLeafIndex(axis: "row" | "col", index: number, crossBlock = false): number | null {
     const entries = axis === "row" ? this.rows : this.cols;
-    for (let i = index + 1; i < entries.length; i++) if (entries[i].is_leaf && entries[i].item_id) return i;
+    const prefix = crossBlock ? null : this.leafBlockPrefix(axis, index);
+    for (let i = index + 1; i < entries.length; i++) {
+      if (!entries[i].is_leaf || !entries[i].item_id) continue;
+      if (prefix !== null && this.entryBlockPrefix(entries[i]) !== prefix) return null;
+      return i;
+    }
     return null;
   }
 
-  private prevLeafIndex(axis: "row" | "col", index: number): number | null {
+  private prevLeafIndex(axis: "row" | "col", index: number, crossBlock = false): number | null {
     const entries = axis === "row" ? this.rows : this.cols;
-    for (let i = index - 1; i >= 0; i--) if (entries[i].is_leaf && entries[i].item_id) return i;
+    const prefix = crossBlock ? null : this.leafBlockPrefix(axis, index);
+    for (let i = index - 1; i >= 0; i--) {
+      if (!entries[i].is_leaf || !entries[i].item_id) continue;
+      if (prefix !== null && this.entryBlockPrefix(entries[i]) !== prefix) return null;
+      return i;
+    }
     return null;
   }
 
@@ -2805,11 +3144,22 @@ export class MultilevelGrid {
     let target: { type: "leaf" | "group"; ref: number | number[]; dim?: number } | null = null;
 
     if (dir === "parent") {
-      const path = he.type === "group" ? he.groupPath : this.leafOutlinePath(he.axis, he.index!);
-      if (path && path.length > 1) target = { type: "group", ref: path.slice(0, -1), dim: he.dimIdx ?? 0 };
+      if (he.type === "band") {
+        // Innermost group band of the same dim enclosing this item band
+        const bands = he.axis === "row" ? this.rowBands : this.colBands;
+        const parentBand = bands
+          .filter((b) => b.is_group && (b.dim ?? 0) === (he.dimIdx ?? 0) && b.level < (he.bandLevel ?? 0) && b.start <= (he.bandStart ?? -1) && (he.bandStart ?? -1) <= b.end)
+          .sort((a, b) => b.level - a.level)[0];
+        if (parentBand?.path) target = { type: "group", ref: parentBand.path, dim: he.dimIdx ?? 0 };
+      } else {
+        const path = he.type === "group" ? he.groupPath : this.leafOutlinePath(he.axis, he.index!);
+        if (path && path.length > 1) target = { type: "group", ref: path.slice(0, -1), dim: he.dimIdx ?? 0 };
+      }
     } else {
-      // child: only groups have children
-      if (he.type === "group" && he.groupPath) {
+      // child: bands step into their first leaf; only groups have outline children
+      if (he.type === "band" && he.bandStart !== undefined) {
+        target = { type: "leaf", ref: he.bandStart };
+      } else if (he.type === "group" && he.groupPath) {
         const node = this.getNodeAtPath(outline, he.groupPath);
         const first = node?.children?.[0];
         if (first) {
@@ -2830,21 +3180,30 @@ export class MultilevelGrid {
     const newName = this.sanitizeLabelText(he.input.value);
     const doRename = newName && newName !== he.origName;
     const finish = async () => {
+      this.store.suspendNotify();
+      let failed = false;
       try {
         if (doRename) {
-          if (heRef.type === "group") {
-            const node = this.getNodeAtPath(outline, heRef.groupPath!);
-            if (node?.node_id) await this.store.api.renameGroupNode(heRef.dimId, node.node_id, newName);
-          } else if (heRef.itemId) {
-            await this.store.api.renameDimensionItem(heRef.dimId, heRef.itemId, newName);
-          }
-          this.store.invalidateDimCache(heRef.dimId);
-          this.store.markDirty();
-          this.store.refreshModel();
-          const v = this.store.viewOf(this.gid);
-          if (v) await this.store.loadView(v.viewId);
+          try {
+            if (heRef.type === "group") {
+              const node = this.getNodeAtPath(outline, heRef.groupPath!);
+              if (node?.node_id) await this.store.api.renameGroupNode(heRef.dimId, node.node_id, newName);
+            } else if (heRef.itemId) {
+              await this.store.api.renameDimensionItem(heRef.dimId, heRef.itemId, newName);
+            }
+            this.store.invalidateDimCache(heRef.dimId);
+            this.store.markDirty();
+            this.store.refreshModel();
+            const v = this.store.viewOf(this.gid);
+            if (v) await this.store.loadView(v.viewId);
+          } catch (e: any) { failed = true; }
         }
-      } catch (e: any) {
+      } finally {
+        // No repaint on failure — the editor input must survive for refocus.
+        if (!failed && doRename) this.refresh();
+        this.store.resumeWhenQuiet();
+      }
+      if (failed) {
         await alertDialog("Duplicate Name", `'${newName}' already exists in this ${heRef.axis} dimension.`);
         if (heRef.input.isConnected && this.headerEdit === heRef) { heRef.committing = false; heRef.input.focus(); heRef.input.select(); }
         return;
@@ -2867,32 +3226,6 @@ export class MultilevelGrid {
   }
 
   // Stacked-mode fallback: popup rename dialog (native rename_header_hit)
-  private async editHeaderDialog(axis: "row" | "col", index: number) {
-    const v = this.store.viewOf(this.gid);
-    if (!v) return;
-    const dimIds = axis === "row" ? v.rowDimIds : v.colDimIds;
-    const entries = axis === "row" ? this.rows : this.cols;
-    const entry = entries[index];
-    if (!entry?.item_id) return;
-    // Find which dimension this item belongs to
-    let dimId: string | null = null;
-    let item: { id: string; name: string } | null = null;
-    for (const id of dimIds) {
-      const it = this.store.dimItems(id).find((x) => x.id === entry.item_id);
-      if (it) { dimId = id; item = it; break; }
-    }
-    if (!dimId || !item) return;
-    const newName = await inputDialog(axis === "row" ? "Rename Row" : "Rename Column", item.name, "Name");
-    if (!newName || !newName.trim() || newName.trim() === item.name) return;
-    try {
-      await this.store.api.renameDimensionItem(dimId, item.id, newName.trim());
-      this.store.invalidateDimCache(dimId);
-      this.store.markDirty();
-      this.store.loadView(v.viewId);
-      this.store.refreshModel();
-    } catch (e: any) { await alertDialog("Rename Failed", e?.message || String(e)); }
-  }
-
   private async renameGroupDialog(axis: "row" | "col", groupPath: number[], dimIdx = 0) {
     const v = this.store.viewOf(this.gid);
     if (!v) return;
@@ -2905,11 +3238,7 @@ export class MultilevelGrid {
     if (!newName || !newName.trim() || newName.trim() === cur) return;
     if (!node?.node_id) return;
     try {
-      await this.store.api.renameGroupNode(dimIds[dimIdx], node.node_id, newName.trim());
-      this.store.invalidateDimCache(dimIds[dimIdx]);
-      this.store.markDirty();
-      this.store.loadView(v.viewId);
-      this.store.refreshModel();
+      await this.mutateAndReload(dimIds[dimIdx], () => this.store.api.renameGroupNode(dimIds[dimIdx], node.node_id, newName.trim()));
     } catch (e: any) { await alertDialog("Duplicate Group Label", e?.message || String(e)); }
   }
 
@@ -3105,11 +3434,7 @@ export class MultilevelGrid {
     const name = await inputDialog("Add Aggregate Item", "Total", "Aggregate item name");
     if (!name || !name.trim()) return;
     try {
-      await this.store.api.createAggregateItem(dimId, groupNodeId, name.trim());
-      this.store.markDirty();
-      this.store.invalidateDimCache(dimId);
-      this.store.loadView(v.viewId);
-      this.store.refreshModel();
+      await this.mutateAndReload(dimId, () => this.store.api.createAggregateItem(dimId, groupNodeId, name.trim()));
     } catch (e: any) { await alertDialog("Add Aggregate Failed", e?.message || String(e)); }
   }
 
@@ -3142,11 +3467,7 @@ export class MultilevelGrid {
     const ok = await confirmDialog("Ungroup", `Ungroup "${groupNode.label}"? This will move ${itemIds.length} item(s) to root.`, "Ungroup", true);
     if (!ok) return;
     try {
-      await this.store.api.ungroupItems(dimId, itemIds);
-      this.store.markDirty();
-      this.store.invalidateDimCache(dimId);
-      this.store.loadView(v.viewId);
-      this.store.refreshModel();
+      await this.mutateAndReload(dimId, () => this.store.api.ungroupItems(dimId, itemIds));
     } catch (e: any) { await alertDialog("Ungroup Failed", e?.message || String(e)); }
   }
 
@@ -3170,11 +3491,7 @@ export class MultilevelGrid {
     const ok = await confirmDialog("Delete Group", `Delete group "${groupNode.label}" and all its children?`, "Delete", true);
     if (!ok) return;
     try {
-      await this.store.api.deleteGroup(dimId, groupNode.node_id);
-      this.store.markDirty();
-      this.store.invalidateDimCache(dimId);
-      this.store.loadView(v.viewId);
-      this.store.refreshModel();
+      await this.mutateAndReload(dimId, () => this.store.api.deleteGroup(dimId, groupNode.node_id));
     } catch (e: any) { await alertDialog("Delete Failed", e?.message || String(e)); }
   }
 
@@ -3209,6 +3526,27 @@ export class MultilevelGrid {
     }
   }
 
+  /** Run a dimension mutation under suspended notify(), then the standard
+   *  markDirty → cache invalidate → view reload → model refresh tail: every
+   *  step's notify() — and the async engine echoes it schedules — would
+   *  otherwise repaint a half-applied intermediate state. Suspension paints
+   *  the final state once; the echo tail coalesces until quiet (same
+   *  contract as executeDrop). */
+  private async mutateAndReload(dimId: string, op: () => Promise<unknown>) {
+    this.store.suspendNotify();
+    try {
+      await op();
+      this.store.markDirty();
+      this.store.invalidateDimCache(dimId);
+      const v = this.store.viewOf(this.gid);
+      if (v) await this.store.loadView(v.viewId);
+      void this.store.refreshModel();
+    } finally {
+      this.refresh();
+      this.store.resumeWhenQuiet();
+    }
+  }
+
   private async insertRelative(axis: "row" | "col", after: boolean) {
     const v = this.store.viewOf(this.gid)!;
     const dimIds = axis === "row" ? v.rowDimIds : v.colDimIds;
@@ -3224,63 +3562,70 @@ export class MultilevelGrid {
     if (!anchorEntry?.item_id) { await alertDialog("No Selection", "Select a leaf item first."); return; }
 
     try {
-      const existingNames = new Set(this.store.dimItems(dimId).map((it) => it.name));
-      const createdIds: string[] = [];
-      for (let i = 0; i < indices.length; i++) {
-        const name = this.uniqueItemName(existingNames);
-        existingNames.add(name);
-        const r: any = await this.store.api.createDimensionItem(dimId, name);
-        const id = typeof r === "string" ? r : (r?.data?.id ?? r?.data?.item_id ?? r?.id ?? r?.item_id ?? (typeof r?.data === "string" ? r.data : null));
-        if (id) createdIds.push(id);
-      }
-      if (!createdIds.length) { this.store.invalidateDimCache(dimId); this.store.loadView(v.viewId); return; }
-
-      // Rebuild the flat item order: created items land right before/after the anchor
-      this.store.invalidateDimCache(dimId);
-      await this.store.ensureDimCache([dimId]);
-      const items = this.store.dimItems(dimId);
-      const remaining = items.filter((it) => !createdIds.includes(it.id));
-      const anchorPos = remaining.findIndex((it) => it.id === anchorEntry.item_id);
-      const insertPos = anchorPos >= 0 ? anchorPos + (after ? 1 : 0) : remaining.length;
-      const newOrder = [...remaining.slice(0, insertPos).map((it) => it.id), ...createdIds, ...remaining.slice(insertPos).map((it) => it.id)];
-      await this.store.api.setDimensionItemOrder(dimId, newOrder);
-
-      // If the anchor is in the outline graph, place the new items there too
-      const outline = this.dimOutlineFor(axis);
-      const anchorInfo = this.findItemNodeId(outline, anchorEntry.item_id);
-      if (anchorInfo.nodeId) {
-        const inGroup = anchorInfo.parentPath.length > 0;
-        const anchorNode = this.getNodeAtPath(outline, [...anchorInfo.parentPath, anchorInfo.indexInParent]);
-        const parentNode = inGroup ? this.getNodeAtPath(outline, anchorInfo.parentPath) : null;
-        const grandPath = this.parentPath(anchorInfo.parentPath);
-        const grandNode = grandPath.length ? this.getNodeAtPath(outline, grandPath) : null;
-        let parentNodeId: string | null;
-        let anchorNodeId: string | null;
-        let position: string;
-        if (after && anchorNode?.is_aggregate && inGroup) {
-          // After an aggregate inside a group → outside, after the group
-          parentNodeId = grandNode?.node_id ?? null;
-          anchorNodeId = parentNode?.node_id ?? null;
-          position = "after";
-        } else if (!after && inGroup && anchorInfo.indexInParent === 0) {
-          // Before the first child of a group → outside, before the group
-          parentNodeId = grandNode?.node_id ?? null;
-          anchorNodeId = parentNode?.node_id ?? null;
-          position = "before";
-        } else {
-          parentNodeId = parentNode?.node_id ?? null;
-          anchorNodeId = anchorInfo.nodeId;
-          position = after ? "after" : "before";
+      await this.mutateAndReload(dimId, async () => {
+        const existingNames = new Set(this.store.dimItems(dimId).map((it) => it.name));
+        const createdIds: string[] = [];
+        for (let i = 0; i < indices.length; i++) {
+          const name = this.uniqueItemName(existingNames);
+          existingNames.add(name);
+          const r: any = await this.store.api.createDimensionItem(dimId, name);
+          const id = typeof r === "string" ? r : (r?.data?.id ?? r?.data?.item_id ?? r?.id ?? r?.item_id ?? (typeof r?.data === "string" ? r.data : null));
+          if (id) createdIds.push(id);
         }
-        if (!anchorNodeId) position = "last"; // before/after require an anchor
-        await this.store.api.placeItemNodes(dimId, createdIds, parentNodeId, anchorNodeId, position);
-      }
+        if (!createdIds.length) return;
 
-      this.store.markDirty();
-      this.store.invalidateDimCache(dimId);
-      this.store.loadView(v.viewId);
-      this.store.refreshModel();
+        // Rebuild the flat item order: created items land right before/after the anchor
+        this.store.invalidateDimCache(dimId);
+        await this.store.ensureDimCache([dimId]);
+        const items = this.store.dimItems(dimId);
+        const remaining = items.filter((it) => !createdIds.includes(it.id));
+        const anchorPos = remaining.findIndex((it) => it.id === anchorEntry.item_id);
+        const insertPos = anchorPos >= 0 ? anchorPos + (after ? 1 : 0) : remaining.length;
+        const newOrder = [...remaining.slice(0, insertPos).map((it) => it.id), ...createdIds, ...remaining.slice(insertPos).map((it) => it.id)];
+        await this.store.api.setDimensionItemOrder(dimId, newOrder);
+
+        // If the anchor is in the outline graph, place the new items there too
+        await this.placeCreatedAfter(axis, dimId, anchorEntry.item_id!, createdIds, after);
+      });
     } catch (e: any) { await alertDialog("Insert Failed", e?.message || String(e)); }
+  }
+
+  // Shared placement for freshly created items into the outline graph right
+  // before/after the anchor item (native Insert rules — after an aggregate
+  // inside a group lands outside it; before the first child lands before the
+  // group). No-op when the anchor isn't graphed — ungraphed items display in
+  // item order, where the create already appended them.
+  private async placeCreatedAfter(axis: "row" | "col", dimId: string, anchorItemId: string, createdIds: string[], after = true) {
+    const v = this.store.viewOf(this.gid);
+    const dimIds = axis === "row" ? (v?.rowDimIds ?? []) : (v?.colDimIds ?? []);
+    const outline = this.dimOutlineFor(axis, Math.max(0, dimIds.indexOf(dimId)));
+    const anchorInfo = this.findItemNodeId(outline, anchorItemId);
+    if (!anchorInfo.nodeId) return;
+    const inGroup = anchorInfo.parentPath.length > 0;
+    const anchorNode = this.getNodeAtPath(outline, [...anchorInfo.parentPath, anchorInfo.indexInParent]);
+    const parentNode = inGroup ? this.getNodeAtPath(outline, anchorInfo.parentPath) : null;
+    const grandPath = this.parentPath(anchorInfo.parentPath);
+    const grandNode = grandPath.length ? this.getNodeAtPath(outline, grandPath) : null;
+    let parentNodeId: string | null;
+    let anchorNodeId: string | null;
+    let position: string;
+    if (after && anchorNode?.is_aggregate && inGroup) {
+      // After an aggregate inside a group → outside, after the group
+      parentNodeId = grandNode?.node_id ?? null;
+      anchorNodeId = parentNode?.node_id ?? null;
+      position = "after";
+    } else if (!after && inGroup && anchorInfo.indexInParent === 0) {
+      // Before the first child of a group → outside, before the group
+      parentNodeId = grandNode?.node_id ?? null;
+      anchorNodeId = parentNode?.node_id ?? null;
+      position = "before";
+    } else {
+      parentNodeId = parentNode?.node_id ?? null;
+      anchorNodeId = anchorInfo.nodeId;
+      position = after ? "after" : "before";
+    }
+    if (!anchorNodeId) position = "last"; // before/after require an anchor
+    await this.store.api.placeItemNodes(dimId, createdIds, parentNodeId, anchorNodeId, position);
   }
 
   private getNodeAtPath(nodes: any[], path: number[]): any {
@@ -3362,11 +3707,7 @@ export class MultilevelGrid {
       }
     }
     try {
-      await this.store.api.createGroup(dimId, label.trim(), parentGroupId, itemIds.length ? itemIds : undefined);
-      this.store.markDirty();
-      this.store.invalidateDimCache(dimId);
-      await this.store.loadView(v.viewId);
-      this.store.refreshModel();
+      await this.mutateAndReload(dimId, () => this.store.api.createGroup(dimId, label.trim(), parentGroupId, itemIds.length ? itemIds : undefined));
     } catch (e: any) {
       await alertDialog("Create Group Failed", e?.message || String(e));
     }
@@ -3407,11 +3748,7 @@ export class MultilevelGrid {
     }
     if (!selectedItemIds.length) { await alertDialog("No Selection", "No items selected."); return; }
     try {
-      await this.store.api.moveItemsToGroup(dimId, selectedItemIds, group.node_id);
-      this.store.markDirty();
-      this.store.invalidateDimCache(dimId);
-      this.store.loadView(v.viewId);
-      this.store.refreshModel();
+      await this.mutateAndReload(dimId, () => this.store.api.moveItemsToGroup(dimId, selectedItemIds, group.node_id));
     } catch (e: any) { await alertDialog("Move Failed", e?.message || String(e)); }
   }
 
@@ -3441,11 +3778,7 @@ export class MultilevelGrid {
     }
     if (!selectedItemIds.length) { await alertDialog("No Selection", "No items selected."); return; }
     try {
-      await this.store.api.ungroupItems(dimId, selectedItemIds);
-      this.store.markDirty();
-      this.store.invalidateDimCache(dimId);
-      this.store.loadView(v.viewId);
-      this.store.refreshModel();
+      await this.mutateAndReload(dimId, () => this.store.api.ungroupItems(dimId, selectedItemIds));
     } catch (e: any) { await alertDialog("Ungroup Failed", e?.message || String(e)); }
   }
 

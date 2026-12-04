@@ -44,7 +44,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   { id: "dim-set", anchor: "dim-set", fallbackAnchor: "view-area", place: "right", fallbackPlace: "inside", title: "Set dimensions",
     text: "An unordered set dimension — you can drag its items into any order." },
   { id: "dim-seq", anchor: "dim-seq", fallbackAnchor: "view-area", place: "right", fallbackPlace: "inside", title: "Sequence dimensions",
-    text: "An ordered sequence — rules reach items by index (FIRST, LAST, THIS, PREV, NEXT); the order can't be dragged." },
+    text: "An ordered sequence — rules reference items by position (FIRST, LAST, THIS, PREV, NEXT), so keeping the right order matters." },
   { id: "browser-cubes", anchor: "cubes", fallbackAnchor: "view-area", place: "right", fallbackPlace: "inside", title: "Cubes",
     text: "A cube stores the data — cells addressed by items of its dimensions — and the rules that compute them." },
   { id: "browser-views", anchor: "views", fallbackAnchor: "view-area", place: "right", fallbackPlace: "inside", title: "Views",
@@ -258,9 +258,31 @@ export class TourManager {
     return el("button", { class: "om-tour-link", type: "button", onClick: () => { void this.store.api.openExternal(link.url); } }, [link.label]);
   }
 
+  /** Anchors can live inside a dock member that isn't its pane's active tab —
+   *  hidden members keep their [data-tour] nodes mounted at zero size, so the
+   *  callout would fall back to the view area and describe invisible UI.
+   *  Clicking the member's dock tab is the same activation a user does; run it
+   *  for every hidden member containing a candidate before resolving. */
+  private revealAnchors(step: TourStep) {
+    for (const name of [step.anchor, step.fallbackAnchor]) {
+      if (!name) continue;
+      for (const cand of document.querySelectorAll<HTMLElement>(`[data-tour="${name}"]`)) {
+        const member = cand.closest<HTMLElement>("[data-dock-unit]");
+        if (!member) continue;
+        // Hidden member (inactive tab) or zero-size member (collapsed zone)
+        // — activating the tab fixes both via ctl.activate → onActivate.
+        const r = member.getBoundingClientRect();
+        if (!member.hidden && r.width > 0 && r.height > 0) continue;
+        const u = member.dataset.dockUnit;
+        if (u) document.querySelector<HTMLElement>(`.dock-tab[data-unit="${CSS.escape(u)}"]`)?.click();
+      }
+    }
+  }
+
   private render() {
     this.teardownDom();
     const step = TOUR_STEPS[this.stepIndex];
+    this.revealAnchors(step);
     const found = this.anchorEl(step);
     const anchor = found?.el ?? null;
     const place = found?.fallback ? (step.fallbackPlace ?? step.place) : step.place;

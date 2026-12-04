@@ -36,10 +36,9 @@ export class ModelActions {
     const v = await formDialog("Add Dimension Item", [
       { kind: "select", key: "dim", label: "Dimension", options: this.dimOptions(dims), value: dimId },
       { kind: "text", key: "name", label: "Item name", placeholder: "Item name" },
-      { kind: "check", key: "prepend", label: "Prepend (only for sequence dims)" },
     ], { validate: (v) => (v.name.trim() ? null : "Item name is required.") });
     if (!v) return;
-    try { await this.store.api.createDimensionItem(v.dim, v.name.trim(), v.prepend ? "prepend" : "append"); }
+    try { await this.store.api.createDimensionItem(v.dim, v.name.trim(), "append"); }
     catch (e: any) { await alertDialog("Add Item", e?.message || String(e)); return; }
     await this.store.afterStructureChange();
   }
@@ -155,26 +154,27 @@ export class ModelActions {
       { kind: "text", key: "newName", label: "New name", placeholder: "Dimension name", visibleIf: isNew },
       { kind: "select", key: "newType", label: "Type", options: TYPE_OPTIONS, visibleIf: isNew },
       { kind: "text", key: "newItems", label: "Items", placeholder: "Item names, comma-separated (e.g. Jan,Feb,Mar)", visibleIf: isNew },
-      { kind: "select", key: "defaultItem", label: "Default item", visibleIf: (v) => !isNew(v),
-        options: (v) => { const items = isNew(v) ? [] : this.itemsOf(v.dim); return items.length ? items.map((i) => ({ value: i.id, label: i.name })) : [{ value: "", label: "— no items —" }]; } },
+      { kind: "note", text: "The cube's existing data, overrides, and anchored rules are assigned to the new dimension's first item." },
     ], { validate: (v) => {
       if (isNew(v)) return v.newName.trim() ? null : "Dimension name is required.";
-      return v.defaultItem ? null : "The selected dimension has no items. Please add items to the dimension before attaching it to a cube.";
+      return this.itemsOf(v.dim).length ? null : "The selected dimension has no items. Please add items to the dimension before attaching it to a cube.";
     } });
     if (!v) return;
     try {
-      let dimId: string = v.dim, defaultItem: string = v.defaultItem;
+      let dimId: string = v.dim;
       if (isNew(v)) {
         dimId = (await this.store.api.createDimension(v.newName.trim(), v.newType))?.id;
         if (!dimId) throw new Error("create_dimension returned no dimension id");
         const names = String(v.newItems).split(",").map((s) => s.trim()).filter(Boolean);
+        let any = false;
         for (const n of names.length ? names : ["Item 1"]) {
-          const id = (await this.store.api.createDimensionItem(dimId, n))?.id;
-          if (!defaultItem && id) defaultItem = id;
+          any = (await this.store.api.createDimensionItem(dimId, n))?.id ? true : any;
         }
-        if (!defaultItem) throw new Error("No items were created");
+        if (!any) throw new Error("No items were created");
       }
-      await this.store.api.attachDimensionToCube(cube.id, dimId, defaultItem);
+      // default_item_id omitted — the engine assigns existing data to the
+      // dimension's first item (the note in the dialog states this).
+      await this.store.api.attachDimensionToCube(cube.id, dimId);
       await this.store.api.moveViewDimension(av.viewId, dimId, axis);
     } catch (e: any) { await alertDialog("Add Dimension", e?.message || String(e)); }
     await this.store.afterStructureChange();

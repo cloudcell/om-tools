@@ -328,6 +328,23 @@ export class Store {
     if (this.quietCapTimer !== null) { clearTimeout(this.quietCapTimer); this.quietCapTimer = null; }
   }
 
+  /** Run a mutation chain under suspended notify(): every step's notify() —
+   *  and the async engine echoes it schedules (command.*.succeeded →
+   *  recalc → reloadOpenViews behind a 200ms debounce) — would otherwise
+   *  repaint a half-applied intermediate state. fn() runs to completion;
+   *  the held notifies emit once for the final state, then a second hold
+   *  absorbs the trailing echo burst until quiet. Same contract as the
+   *  grid's drop path. */
+  async mutationWindow(fn: () => Promise<void>) {
+    this.suspendNotify();
+    try { await fn(); }
+    finally {
+      this.resumeNotify();        // one emit for the final state
+      this.suspendNotify();       // hold again for the echo tail
+      this.resumeWhenQuiet();
+    }
+  }
+
   /** Typed UI-action events for app-level observers (T-tips onboarding): a GUI-local
    *  signal channel (a-07 permits it for UI-only concerns), not the engine MessageBus.
    *  Kebab-case names; `emitUiEvent` is fire-and-forget like `notify()` — a throwing
@@ -570,13 +587,15 @@ export class Store {
   /** Qt `_finalize_structure_change`: after creating or deleting dimensions, items, cubes, views —
    *  model browser, rules and the active view are reloaded; `focus` opens a new view (New Cube, New View). */
   async afterStructureChange(focus?: { viewId: string; viewName: string }) {
-    this.markDirty();
-    // No blanket dim/cube cache clear here — refreshModel prunes surgically,
-    // so expanded cube nodes keep their children instead of flashing empty.
-    try { await this.refreshModel(); await this.refreshRules(); }
-    catch (e: any) { await alertDialog("Refresh failed", e?.message || String(e)); return; }
-    if (focus) await this.openView(focus.viewId, focus.viewName);
-    else if (this.state.activeView && this.state.views.some((v) => v.id === this.state.activeView!.viewId)) await this.loadView(this.state.activeView.viewId);
+    await this.mutationWindow(async () => {
+      this.markDirty();
+      // No blanket dim/cube cache clear here — refreshModel prunes surgically,
+      // so expanded cube nodes keep their children instead of flashing empty.
+      try { await this.refreshModel(); await this.refreshRules(); }
+      catch (e: any) { await alertDialog("Refresh failed", e?.message || String(e)); return; }
+      if (focus) await this.openView(focus.viewId, focus.viewName);
+      else if (this.state.activeView && this.state.views.some((v) => v.id === this.state.activeView!.viewId)) await this.loadView(this.state.activeView.viewId);
+    });
   }
 
   async refreshUndoState() {
@@ -966,23 +985,27 @@ export class Store {
   async moveDimension(dimId: string, dest: "row" | "col" | "page", index?: number, gid?: string) {
     const v = this.viewOf(gid);
     if (!v) return;
-    try {
-      await this.api.moveViewDimension(v.viewId, dimId, dest, index);
-      this.markDirty();
-      await this.loadView(v.viewId);
-    } catch (e: any) { console.error("moveDimension failed", e); await alertDialog("Move dimension failed", e?.message || String(e)); }
+    await this.mutationWindow(async () => {
+      try {
+        await this.api.moveViewDimension(v.viewId, dimId, dest, index);
+        this.markDirty();
+        await this.loadView(v.viewId);
+      } catch (e: any) { console.error("moveDimension failed", e); await alertDialog("Move dimension failed", e?.message || String(e)); }
+    });
   }
 
   async setPageItem(dimId: string, itemId: string, gid?: string) {
     const v = this.viewOf(gid);
     if (!v) return;
-    try {
-      await this.api.setPageItemId(v.viewId, dimId, itemId);
-      v.pageSelections[dimId] = itemId;
-      // No notify() here: it would repaint the grid with the OLD slice's
-      // cells first. loadView notifies once, with the new values.
-      await this.loadView(v.viewId);
-    } catch (e: any) { console.error("setPageItem failed", e); }
+    await this.mutationWindow(async () => {
+      try {
+        await this.api.setPageItemId(v.viewId, dimId, itemId);
+        v.pageSelections[dimId] = itemId;
+        // No notify() here: it would repaint the grid with the OLD slice's
+        // cells first. loadView notifies once, with the new values.
+        await this.loadView(v.viewId);
+      } catch (e: any) { console.error("setPageItem failed", e); }
+    });
   }
 
   async refreshRules() {
@@ -1175,33 +1198,35 @@ export class Store {
     if (!v || !v.cells) return;
     const input = parseCellInput(raw);
     if (!input) return;
-    try {
-      if (input.kind === "cubeRule") {
-        const resolved = await this.api.ruleTargetResolve(v.cubeId, input.lhs);
-        if (resolved?.error || !resolved?.targets?.length) {
-          throw new Error(resolved?.error || `Cannot resolve rule target "${input.lhs}"`);
-        }
-        await this.api.setRule(v.cubeId, resolved.targets, input.expr, input.anchored);
-      } else {
-        if (!at && this.hasMultiCellSelection(gid)) {
-          await alertDialog("Single cell only", "Several cells are selected. A value or =expression applies to one cell. Select a single cell and try again.");
-          return;
-        }
-        const cell = at?.cell ?? this.cellAtVisual(v, at?.row ?? v.selectedRow, at?.col ?? v.selectedCol);
-        if (!cell?.addr) { await alertDialog("No cell selected", "Select a cell and try again."); return; }
-        if (input.kind === "cellRule") {
-          await this.api.setRuleAnchored(v.viewId, { kind: "ids", row_key: cell.row_key, col_key: cell.col_key }, input.expr);
+    await this.mutationWindow(async () => {
+      try {
+        if (input.kind === "cubeRule") {
+          const resolved = await this.api.ruleTargetResolve(v.cubeId, input.lhs);
+          if (resolved?.error || !resolved?.targets?.length) {
+            throw new Error(resolved?.error || `Cannot resolve rule target "${input.lhs}"`);
+          }
+          await this.api.setRule(v.cubeId, resolved.targets, input.expr, input.anchored);
         } else {
-          await this.api.setCellHardvalueByAddr(v.cubeId, cell.addr, input.value);
+          if (!at && this.hasMultiCellSelection(gid)) {
+            await alertDialog("Single cell only", "Several cells are selected. A value or =expression applies to one cell. Select a single cell and try again.");
+            return;
+          }
+          const cell = at?.cell ?? this.cellAtVisual(v, at?.row ?? v.selectedRow, at?.col ?? v.selectedCol);
+          if (!cell?.addr) { await alertDialog("No cell selected", "Select a cell and try again."); return; }
+          if (input.kind === "cellRule") {
+            await this.api.setRuleAnchored(v.viewId, { kind: "ids", row_key: cell.row_key, col_key: cell.col_key }, input.expr);
+          } else {
+            await this.api.setCellHardvalueByAddr(v.cubeId, cell.addr, input.value);
+          }
         }
+        this.markDirty();
+        await this.api.recalc("dirty");
+        await this.reloadOpenViews();   // dependents in other panes (PL_View) change too — not only the edited view
+        if (input.kind !== "value") await this.refreshRules();
+      } catch (e: any) {
+        await alertDialog(input.kind === "value" ? "Set cell failed" : "Rule error", e?.message || String(e));
       }
-      this.markDirty();
-      await this.api.recalc("dirty");
-      await this.reloadOpenViews();   // dependents in other panes (PL_View) change too — not only the edited view
-      if (input.kind !== "value") await this.refreshRules();
-    } catch (e: any) {
-      await alertDialog(input.kind === "value" ? "Set cell failed" : "Rule error", e?.message || String(e));
-    }
+    });
   }
 
   private hasMultiCellSelection(gid?: string): boolean {
@@ -1237,12 +1262,14 @@ export class Store {
 
   private async clearHardvalues(cells: CellDTO[], v: ViewState) {
     if (!v || !cells.length) return;
-    try {
-      for (const cell of cells) await this.api.clearCellHardvalue(v.viewId, { kind: "ids", row_key: cell.row_key, col_key: cell.col_key });
-      this.markDirty();
-      await this.api.recalc("dirty");
-      await this.reloadOpenViews();
-    } catch (e: any) { await alertDialog("Clear failed", e?.message || String(e)); }
+    await this.mutationWindow(async () => {
+      try {
+        for (const cell of cells) await this.api.clearCellHardvalue(v.viewId, { kind: "ids", row_key: cell.row_key, col_key: cell.col_key });
+        this.markDirty();
+        await this.api.recalc("dirty");
+        await this.reloadOpenViews();
+      } catch (e: any) { await alertDialog("Clear failed", e?.message || String(e)); }
+    });
   }
 
   async copySelectionToClipboard(gid?: string): Promise<string> {
@@ -1282,12 +1309,14 @@ export class Store {
       }
     }
     if (!entries.length) return;
-    try {
-      await this.api.setCellHardvaluesBatchByAddr(v.cubeId, entries);
-      this.markDirty();
-      await this.api.recalc("dirty");
-      await this.reloadOpenViews();
-    } catch (e: any) { await alertDialog("Paste failed", e?.message || String(e)); }
+    await this.mutationWindow(async () => {
+      try {
+        await this.api.setCellHardvaluesBatchByAddr(v.cubeId, entries);
+        this.markDirty();
+        await this.api.recalc("dirty");
+        await this.reloadOpenViews();
+      } catch (e: any) { await alertDialog("Paste failed", e?.message || String(e)); }
+    });
   }
 
   async undo() { await this.stepHistory("undo"); }
@@ -1297,31 +1326,37 @@ export class Store {
    *  "unsaved" flag stays as it was when the runtime reports `changed: false` — e.g. another client on the same
    *  runtime already undid the step, so our `canUndo` is stale (undo_test.js, section 7). */
   private async stepHistory(kind: "undo" | "redo") {
-    try {
-      const r: any = await (kind === "undo" ? this.api.undo() : this.api.redo());
-      if (r?.changed === false) { await this.refreshUndoState(); return; }
-      this.markDirty();
-      await this.refreshModel();
-      await this.refreshUndoState();
-      await this.reloadOpenViews();
-      await this.refreshRules();
-    } catch (e: any) { await alertDialog(kind === "undo" ? "Undo failed" : "Redo failed", e?.message || String(e)); }
+    await this.mutationWindow(async () => {
+      try {
+        const r: any = await (kind === "undo" ? this.api.undo() : this.api.redo());
+        if (r?.changed === false) { await this.refreshUndoState(); return; }
+        this.markDirty();
+        await this.refreshModel();
+        await this.refreshUndoState();
+        await this.reloadOpenViews();
+        await this.refreshRules();
+      } catch (e: any) { await alertDialog(kind === "undo" ? "Undo failed" : "Redo failed", e?.message || String(e)); }
+    });
   }
 
   /** After update_rule / delete_rule / set_rule_order from the Rules tab (Qt `rules_changed` → reload):
    *  the grid shows new values, the list the new rules. `scope: "all"` for delete and reorder: om-core
    *  does not mark dependents dirty after delete_rule (dirty_count 0, Profit keeps the deleted Rent; T-047). */
   async afterRuleChange(scope: "dirty" | "all" = "dirty") {
-    this.markDirty();
-    try {
-      await this.api.recalc(scope);
-      await this.reloadOpenViews();
-    } catch (e: any) { await alertDialog("Recalc failed", e?.message || String(e)); }
-    await this.refreshRules();
+    await this.mutationWindow(async () => {
+      this.markDirty();
+      try {
+        await this.api.recalc(scope);
+        await this.reloadOpenViews();
+      } catch (e: any) { await alertDialog("Recalc failed", e?.message || String(e)); }
+      await this.refreshRules();
+    });
   }
 
   async recalc(scope = "all") {
-    try { await this.api.recalc(scope); await this.reloadOpenViews(); } catch (e: any) { await alertDialog("Recalc failed", e?.message || String(e)); }
+    await this.mutationWindow(async () => {
+      try { await this.api.recalc(scope); await this.reloadOpenViews(); } catch (e: any) { await alertDialog("Recalc failed", e?.message || String(e)); }
+    });
   }
 
   /** Commands that change rule coverage or values where a dirty-scope recalc may

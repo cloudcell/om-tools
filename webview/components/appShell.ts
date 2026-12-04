@@ -544,7 +544,11 @@ export class AppShell {
 
     // Collapsed bottom zone shows only its tab strip: a tab click re-opens the zone on that
     // tab (the activate hook), and the strip's empty part drags like the splitter.
-    ctl.onActivate = (zone) => { if (zone === "bottom" && layout.rulePanelCollapsed) bottomSplit.setCollapsed(false); };
+    ctl.onActivate = (zone) => {
+      if (zone === "bottom" && layout.rulePanelCollapsed) bottomSplit.setCollapsed(false);
+      if (zone === "left" && layout.leftCollapsed) leftSplit.setCollapsed(false);
+      if (zone === "right" && layout.rightCollapsed) rightSplit.setCollapsed(false);
+    };
     zones.bottom.tabsEl.addEventListener("pointerdown", (e) => {
       if (layout.rulePanelCollapsed && !(e.target as HTMLElement).closest(".lower-tab")) bottomSplit.beginDrag(e, zones.bottom.tabsEl);
     });
@@ -1408,12 +1412,14 @@ export class AppShell {
     if (!label || !label.trim()) return;
     console.log("[addGroupToAxis] creating group", { dimId, label: label.trim() });
     try {
-      const r = await this.store.api.createGroup(dimId, label.trim());
-      console.log("[addGroupToAxis] group created:", r);
-      this.store.markDirty();
-      this.store.invalidateDimCache(dimId);
-      this.store.loadView(v.viewId);
-      this.store.refreshModel();
+      await this.store.mutationWindow(async () => {
+        const r = await this.store.api.createGroup(dimId, label.trim());
+        console.log("[addGroupToAxis] group created:", r);
+        this.store.markDirty();
+        this.store.invalidateDimCache(dimId);
+        await this.store.loadView(v.viewId);
+        void this.store.refreshModel();
+      });
     } catch (e: any) { await alertDialog("Create Group Failed", e?.message || String(e)); }
   }
 
@@ -1436,8 +1442,13 @@ export class AppShell {
     if (!colName) return;
     const colDim = dims.find((d) => d.name === colName.trim());
     if (!colDim) return;
-    try { await this.store.api.setViewAxes(v.viewId, rowDim.id, colDim.id); this.store.markDirty(); this.store.loadView(v.viewId); }
-    catch (e: any) { await alertDialog("Failed", e?.message || String(e)); }
+    try {
+      await this.store.mutationWindow(async () => {
+        await this.store.api.setViewAxes(v.viewId, rowDim.id, colDim.id);
+        this.store.markDirty();
+        await this.store.loadView(v.viewId);
+      });
+    } catch (e: any) { await alertDialog("Failed", e?.message || String(e)); }
   }
 
   private async pasteAsNewCube() { await alertDialog("Paste as New Cube", "Requires clipboard data with row/col dimension structure."); }
@@ -1445,8 +1456,9 @@ export class AppShell {
   private async assignItemLabels() { await alertDialog("Assign Item Labels", "Select rows/columns first."); }
 
   /** Qt `_on_delete_selected_dimension_items`: a whole row-header or
-   *  column-header selection resolves to leaf items of that axis' first
-   *  dimension (item_id = the key's last element, like Qt's `key[-1]`).
+   *  column-header selection resolves to leaf items of that axis' leaf
+   *  dimension (item_id = the key's last element — the leaf dim is the LAST
+   *  dim on stacked axes; Qt's `dim_ids[0]` only works for single-dim axes).
    *  Anything else — cell selection, non-leaf rows — refuses with the Qt
    *  warning text. Then the Qt `_confirm_and_delete_dimension_items` flow:
    *  impact query → item/cube/rule counts → confirm → delete. */
@@ -1455,7 +1467,7 @@ export class AppShell {
     let dimId: string | null = null;
     const itemIds: string[] = [];
     if (v && v.selMode === "row" && v.rowDimIds.length) {
-      dimId = v.rowDimIds[0];
+      dimId = v.rowDimIds[v.rowDimIds.length - 1];
       for (const i of [...(v.selIndices as Set<number>)].sort((a, b) => a - b)) {
         const dr = this.store.dataRowIndex(v, i);
         if (dr < 0 || dr >= v.rowKeys.length) { dimId = null; break; }
@@ -1464,7 +1476,7 @@ export class AppShell {
         itemIds.push(key[key.length - 1]);
       }
     } else if (v && v.selMode === "col" && v.colDimIds.length) {
-      dimId = v.colDimIds[0];
+      dimId = v.colDimIds[v.colDimIds.length - 1];
       for (const i of [...(v.selIndices as Set<number>)].sort((a, b) => a - b)) {
         const dc = this.store.dataColIndex(v, i);
         if (dc < 0 || dc >= v.colKeys.length) { dimId = null; break; }
@@ -1502,13 +1514,16 @@ export class AppShell {
       `Note: Rules referencing deleted items will show #REF! errors.`;
     if (!(await confirmDialog("Delete Dimension Items", message, "Delete", true))) return;
 
-    try { await this.store.api.deleteDimensionItems(dimId, deleteIds); }
-    catch (e: any) { await alertDialog("Delete Dimension Items", e?.message || String(e)); return; }
-    // Qt refreshes every view whose cube uses the dim — the deleted items
-    // may appear on any loaded view, so reload all of them.
-    await this.store.afterStructureChange();
-    for (const vid of Object.keys(this.store.state.viewStates)) {
-      if (vid !== this.store.state.activeView?.viewId) await this.store.loadView(vid);
-    }
+    try {
+      await this.store.mutationWindow(async () => {
+        await this.store.api.deleteDimensionItems(dimId, deleteIds);
+        // Qt refreshes every view whose cube uses the dim — the deleted items
+        // may appear on any loaded view, so reload all of them.
+        await this.store.afterStructureChange();
+        for (const vid of Object.keys(this.store.state.viewStates)) {
+          if (vid !== this.store.state.activeView?.viewId) await this.store.loadView(vid);
+        }
+      });
+    } catch (e: any) { await alertDialog("Delete Dimension Items", e?.message || String(e)); return; }
   }
 }
