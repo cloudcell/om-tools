@@ -95,8 +95,6 @@
   --chip-hover-border: #236b9b;
   --chip-grip: #d6e6f2;
   --chip-accent: #2a7ab0;
-  --drop-bg: #d0e4f8;
-  --drop-border: #4870a8;
   /* Bottom panel: rules, Calculation Flow, Circular References (T-039 D6). */
   --hairline: #f0f0f0;
   --rule-grip: #999999;
@@ -218,8 +216,6 @@
   --chip-hover-border: #a3b3ff;
   --chip-grip: #2b3350;
   --chip-accent: #8ea2ff;
-  --drop-bg: #243252;
-  --drop-border: #8ea2ff;
   --hairline: #262a33;
   --rule-grip: #7d8699;
   --filter-bg: #20242c;
@@ -840,15 +836,9 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 .dim-chip-plus:hover { background: var(--hover-bg); border-color: var(--chip-accent); }
 
 /* ---- Drop zones ---- */
-.drop-zone { transition: background 0.1s, border 0.1s; }
-.drop-zone.drag-over {
-  background: var(--drop-bg) !important;
-  border: 1px dashed var(--drop-border);
-  border-radius: 3px;
-}
-.pc-topleft.drop-zone.drag-over { border-bottom: 1px dashed var(--drop-border); }
-.pc-bottom.drop-zone.drag-over { border-top: 1px dashed var(--drop-border); }
-.pc-pageright.drop-zone.drag-over { border-left: 1px dashed var(--drop-border); }
+/* No zone-wide paint on drag-over: the dashed shadow chip at the insert
+   index (.dim-chip-ghost) is the only landing indicator — a second dashed
+   border around the whole zone just flashes and reads as noise. */
 .drop-zone.drag-over .drop-placeholder { display: none; }
 .drop-placeholder {
   color: var(--pv-placeholder);
