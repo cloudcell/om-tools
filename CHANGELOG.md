@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.45
+
+- **Inline leaf-header editing on stacked axes**: click an item header to
+  edit in place; Enter on the last header appends a new item and edits it;
+  free-range arrow-key nav stays confined to the edited block; the grid
+  cursor lands on the edited item and focus is restored when editing ends;
+  editors scroll into view smoothly and stay glued to their targets.
+- Selection follows items on reorder; the created-item block is resolved
+  by key prefix rather than stale index; `delete-items` resolves the leaf
+  dim as the last axis dim; mutation repaints coalesced to one paint per op.
+- Dialogs: Prepend checkbox + Default item select dropped; tour seq-dim
+  copy fixed; zone dash border dropped during chip drags.
+- **Engine**: vendored wasm @`82c00d9`, provenance verified.
+- Examples: DEMO-106 valuation model updated.
+- ci: second `cross-spawn` advisory (GHSA-m6qr-m48x-3xhh) waived — same
+  Windows-only dead code path, same fix, pending `min-release-age`.
+
 ## 0.1.44
 
 - **Engine**: vendored wasm @`69d6f29` — msgpack `isSafeInteger` gate +
