@@ -107,6 +107,7 @@ export class MultilevelGrid {
   // Grid state
   private rows: AxisEntry[] = [];
   private cols: AxisEntry[] = [];
+  private entriesViewId: string | null = null;
   private rowKeys: string[][] = [];
   private colKeys: string[][] = [];
   private cells: CellDTO[] = [];
@@ -327,9 +328,18 @@ export class MultilevelGrid {
     this.anchorRow = v.anchorRow;
     this.anchorCol = v.anchorCol;
 
-    // Build row entries
+    // Build row entries. Selection is positional — remap it onto the same
+    // entries when this view's axis changed under it (drop reorder, regroup,
+    // engine/API reorder, undo). Entries persist across tab switches, so only
+    // remap when prev entries belong to this same view.
+    const sameView = this.entriesViewId === v.viewId;
+    const prevRows = sameView ? this.rows : [];
+    const prevCols = sameView ? this.cols : [];
     this.rows = this.buildAxisEntries(v.rowDimIds, v.rowKeys, v.rowHeaders, "row");
     this.cols = this.buildAxisEntries(v.colDimIds, v.colKeys, v.colHeaders, "col");
+    this.entriesViewId = v.viewId;
+    this.remapMovedSelection("row", prevRows, v);
+    this.remapMovedSelection("col", prevCols, v);
 
     // Header levels = max label depth (uniform for flat/outlined/stacked axes)
     const rowDepth = this.rows.reduce((mx, e) => Math.max(mx, e.labels.length), 1);
@@ -1990,11 +2000,11 @@ export class MultilevelGrid {
     const entries = this.entriesFor(axis);
     console.log("[executeDrop]", { axis, zone, payload: p, hasOutline, dimId });
 
-    // Save scroll position and selection
+    // Save scroll position (selection follows items via buildGrid's
+    // remapMovedSelection on the next repaint).
     const scrollEl = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement;
     const savedScrollLeft = scrollEl?.scrollLeft ?? 0;
     const savedScrollTop = scrollEl?.scrollTop ?? 0;
-    const savedSelection = this.saveSelection(axis);
 
     // Hold notify() through the whole drop AND its trailing engine echoes:
     // every op (place/move, prune rounds, loadView) emits bus echoes that
@@ -2016,7 +2026,6 @@ export class MultilevelGrid {
       this.store.invalidateDimCache(dimId);
       await this.store.loadView(v.viewId);
     } finally {
-      this.restoreSelection(axis, savedSelection);
       this.refresh(); // direct repaint of the final state — not via notify()
       // Restore scroll on the new DOM element
       const newScroll = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement;
@@ -2287,39 +2296,55 @@ export class MultilevelGrid {
     return JSON.stringify(e.key ?? (e.item_id ? [e.item_id] : null));
   }
 
-  private saveSelection(axis: "row" | "col"): { keys: string[]; groupPaths: string[] } {
-    const entries = this.entriesFor(axis);
-    const keys: string[] = [];
-    const groupPaths: string[] = [];
-    if (this.selMode === axis && this.selIndices.size > 0) {
-      for (const idx of this.selIndices) {
-        const entry = entries[idx];
-        if (entry?.item_id) keys.push(this.entryKey(entry));
-        else if (entry?.path?.length) groupPaths.push(`${entry.dim ?? 0}:${entry.path.join(",")}`);
+  // Selection state is positional; after an axis rebuild whose entries moved
+  // (drag reorder, regroup, remote/API reorder, undo), translate it onto the
+  // same entries at their new positions — a dragged item stays selected where
+  // it lands. Leaves match by axis key (stable across regrouping, unique on
+  // stacked axes); group pseudo-entries by node_id — their path changes on
+  // every move. Runs inside buildGrid: prev is last render's entry list.
+  private remapMovedSelection(axis: "row" | "col", prev: AxisEntry[], v: any) {
+    if (!prev?.length) return;
+    const next = this.entriesFor(axis);
+    const keyOf = (e: AxisEntry): string | null =>
+      e.item_id ? "k" + this.entryKey(e) : e.node_id ? "n" + e.node_id : null;
+    // Fast path: identical order — nothing to do.
+    if (prev.length === next.length && prev.every((e, i) => keyOf(e) === keyOf(next[i]))) return;
+    const pos = new Map<string, number>();
+    next.forEach((e, i) => { const k = keyOf(e); if (k !== null && !pos.has(k)) pos.set(k, i); });
+    const moved = (i: number): number => {
+      const k = i >= 0 && i < prev.length ? keyOf(prev[i]) : null;
+      return k !== null ? pos.get(k) ?? -1 : -1;
+    };
+    // Cursor/anchor follow their entry; if it vanished keep the position (clamped).
+    const keep = (i: number): number => {
+      const j = moved(i);
+      return j >= 0 ? j : next.length ? Math.min(i, next.length - 1) : -1;
+    };
+    const cur = axis === "row" ? "selectedRow" : "selectedCol";
+    const anch = axis === "row" ? "anchorRow" : "anchorCol";
+    if (v[cur] >= 0) v[cur] = keep(v[cur]);
+    if (v[anch] >= 0) v[anch] = keep(v[anch]);
+    if (v.selMode === axis) {
+      const idx2 = new Set<number>();
+      for (const i of v.selIndices as Set<number>) { const j = moved(i); if (j >= 0) idx2.add(j); }
+      if (idx2.size) v.selIndices = idx2;
+      else { v.selMode = "cell"; v.selIndices = new Set(); }
+    } else if (v.selMode === "cell" && (v.selIndices as Set<string>).size) {
+      const ri = axis === "row" ? 0 : 1;
+      const cells = new Set<string>();
+      for (const k of v.selIndices as Set<string>) {
+        const parts = k.split(",");
+        const j = moved(+parts[ri]);
+        if (j < 0) continue;
+        parts[ri] = String(j);
+        cells.add(parts.join(","));
       }
+      v.selIndices = cells;
     }
-    return { keys, groupPaths };
-  }
-
-  private restoreSelection(axis: "row" | "col", saved: { keys: string[]; groupPaths: string[] }) {
-    if (!saved.keys.length && !saved.groupPaths.length) return;
-    const entries = this.entriesFor(axis);
-    const newIndices = new Set<number>();
-    for (let i = 0; i < entries.length; i++) {
-      const e = entries[i];
-      if (e.item_id && saved.keys.includes(this.entryKey(e))) newIndices.add(i);
-      else if (e.path?.length && saved.groupPaths.includes(`${e.dim ?? 0}:${e.path.join(",")}`)) newIndices.add(i);
-    }
-    // Write through the store — buildGrid re-syncs selMode/selIndices from view
-    // state on every render, so assigning the local fields here would be lost.
-    const first = newIndices.size ? Math.min(...newIndices) : 0;
-    if (newIndices.size === 0) {
-      this.store.setSelectionFull(this.selRow, this.selCol, "cell", new Set(), this.anchorRow, this.anchorCol, this.gid);
-    } else if (axis === "col") {
-      this.store.setSelectionFull(this.selRow, first, "col", newIndices, this.anchorRow, first, this.gid);
-    } else {
-      this.store.setSelectionFull(first, this.selCol, "row", newIndices, first, this.anchorCol, this.gid);
-    }
+    // Mirror back — buildGrid seeded the render fields from v before the remap.
+    this.selRow = v.selectedRow; this.selCol = v.selectedCol;
+    this.selMode = v.selMode; this.selIndices = v.selIndices;
+    this.anchorRow = v.anchorRow; this.anchorCol = v.anchorCol;
   }
 
   // ---- Keyboard navigation ----
