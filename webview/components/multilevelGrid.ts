@@ -2792,7 +2792,13 @@ export class MultilevelGrid {
       await this.store.loadView(v.viewId);
       this.store.refreshModel();
       this.refresh();
-      const idx = this.entriesFor(he.axis).findIndex((e) => e.item_id === newId);
+      // The new item appears in every block on stacked axes — prefer the
+      // occurrence in the block the user was editing.
+      const prefix = this.leafBlockPrefix(he.axis, he.index!);
+      const entries = this.entriesFor(he.axis);
+      let idx = prefix === null ? -1
+        : entries.findIndex((e) => e.item_id === newId && this.entryBlockPrefix(e) === prefix);
+      if (idx < 0) idx = entries.findIndex((e) => e.item_id === newId);
       if (idx >= 0) this.startHeaderLeafEdit(he.axis, idx);
     } catch (e: any) { await alertDialog("Add Item", e?.message || String(e)); }
   }
@@ -2814,15 +2820,40 @@ export class MultilevelGrid {
     return !!(last && last.axis === axis && last.key === key && now - last.time < 500);
   }
 
+  // The leaf dim's block prefix for an entry — all key elements except the
+  // leaf item. Null on single-dim axes (key is [itemId]) — no block boundary.
+  private leafBlockPrefix(axis: "row" | "col", index: number): string | null {
+    const e = this.entriesFor(axis)[index];
+    const key = e?.key ?? (e?.item_id ? [e.item_id] : null);
+    return key && key.length > 1 ? JSON.stringify(key.slice(0, -1)) : null;
+  }
+
+  private entryBlockPrefix(e: AxisEntry): string | null {
+    const key = e.key ?? (e.item_id ? [e.item_id] : null);
+    return key && key.length > 1 ? JSON.stringify(key.slice(0, -1)) : null;
+  }
+
+  // Leaf nav stays inside the same block on stacked axes — crossing to the
+  // next outer item's first leaf jumps the editor to a different item.
   private nextLeafIndex(axis: "row" | "col", index: number): number | null {
     const entries = axis === "row" ? this.rows : this.cols;
-    for (let i = index + 1; i < entries.length; i++) if (entries[i].is_leaf && entries[i].item_id) return i;
+    const prefix = this.leafBlockPrefix(axis, index);
+    for (let i = index + 1; i < entries.length; i++) {
+      if (!entries[i].is_leaf || !entries[i].item_id) continue;
+      if (prefix !== null && this.entryBlockPrefix(entries[i]) !== prefix) return null;
+      return i;
+    }
     return null;
   }
 
   private prevLeafIndex(axis: "row" | "col", index: number): number | null {
     const entries = axis === "row" ? this.rows : this.cols;
-    for (let i = index - 1; i >= 0; i--) if (entries[i].is_leaf && entries[i].item_id) return i;
+    const prefix = this.leafBlockPrefix(axis, index);
+    for (let i = index - 1; i >= 0; i--) {
+      if (!entries[i].is_leaf || !entries[i].item_id) continue;
+      if (prefix !== null && this.entryBlockPrefix(entries[i]) !== prefix) return null;
+      return i;
+    }
     return null;
   }
 
