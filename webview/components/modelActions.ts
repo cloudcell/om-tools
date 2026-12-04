@@ -156,6 +156,7 @@ export class ModelActions {
       { kind: "select", key: "newType", label: "Type", options: TYPE_OPTIONS, visibleIf: isNew },
       { kind: "text", key: "newItems", label: "Items", placeholder: "Item names, comma-separated (e.g. Jan,Feb,Mar)", visibleIf: isNew },
       { kind: "select", key: "defaultItem", label: "Default item", visibleIf: (v) => !isNew(v),
+        hint: "Optional — defaults to the dimension's first item. Existing cell data, overrides, and anchored rules land on this item's slice of the new dimension, and views select it on the page axis.",
         options: (v) => { const items = isNew(v) ? [] : this.itemsOf(v.dim); return items.length ? items.map((i) => ({ value: i.id, label: i.name })) : [{ value: "", label: "— no items —" }]; } },
     ], { validate: (v) => {
       if (isNew(v)) return v.newName.trim() ? null : "Dimension name is required.";

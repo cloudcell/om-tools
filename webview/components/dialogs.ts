@@ -418,10 +418,10 @@ export function examplePickerDialog(title: string, examples: ExampleEntry[]): Pr
 export type FormValues = Record<string, any>;
 export type FormOption = { value: string; label: string };
 export type FormField =
-  | { kind: "text"; key: string; label: string; value?: string; placeholder?: string; visibleIf?: (v: FormValues) => boolean }
-  | { kind: "select"; key: string; label: string; options: FormOption[] | ((v: FormValues) => FormOption[]); value?: string; visibleIf?: (v: FormValues) => boolean }
-  | { kind: "checks"; key: string; label: string; options: FormOption[]; values?: string[]; visibleIf?: (v: FormValues) => boolean }
-  | { kind: "check"; key: string; label: string; value?: boolean; visibleIf?: (v: FormValues) => boolean };
+  | { kind: "text"; key: string; label: string; value?: string; placeholder?: string; hint?: string; visibleIf?: (v: FormValues) => boolean }
+  | { kind: "select"; key: string; label: string; options: FormOption[] | ((v: FormValues) => FormOption[]); value?: string; hint?: string; visibleIf?: (v: FormValues) => boolean }
+  | { kind: "checks"; key: string; label: string; options: FormOption[]; values?: string[]; hint?: string; visibleIf?: (v: FormValues) => boolean }
+  | { kind: "check"; key: string; label: string; value?: boolean; hint?: string; visibleIf?: (v: FormValues) => boolean };
 
 /** Multi-field dialog — the web counterpart of the Qt QFormLayout dialogs (New Cube, New View, Add Dimension…).
  *  `validate` returns an error shown inside the dialog, which stays open (Qt re-opens the dialog instead).
@@ -446,6 +446,7 @@ export function formDialog(title: string, fields: FormField[], opts: { okLabel?:
     for (const f of fields) {
       const row = el("div", { class: "dlg-row", "data-key": f.key, style: { marginBottom: "10px" } }) as HTMLElement;
       const lab = el("div", { style: { fontSize: "12px", color: "var(--dlg-label)", marginBottom: "4px" } }, [f.label]);
+      if (f.hint) { lab.title = f.hint; row.title = f.hint; }
       let sync: (() => void) | undefined;
       if (f.kind === "text") {
         row.appendChild(lab);
