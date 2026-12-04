@@ -2870,7 +2870,7 @@ export class MultilevelGrid {
 
     const close = () => { input.remove(); this.headerEdit = null; };
 
-    if (!newName) { close(); if (moveNext || movePrev) this.focusGrid(); return; }
+    if (!newName) { close(); if (moveNext || movePrev) this.landCursorAfterHeaderEdit(he); return; }
     const renamed = newName !== he.origName;
 
     // Hold notify() through the rename + reload: every step's notify() —
@@ -2893,7 +2893,7 @@ export class MultilevelGrid {
             await this.store.api.renameDimensionItem(he.dimId, he.itemId, newName);
           } else { failed = "closed"; }
         } catch (e: any) { failed = "rejected"; }
-        if (failed === "closed") { he.committing = false; close(); if (moveNext || movePrev) this.focusGrid(); return; }
+        if (failed === "closed") { he.committing = false; close(); if (moveNext || movePrev) this.landCursorAfterHeaderEdit(he); return; }
         if (failed === "rejected") {
           // Native: warning dialog, editor stays open with text selected
           he.committing = false;
@@ -2935,7 +2935,7 @@ export class MultilevelGrid {
       else if (navTarget.type === "band") {
         const b = this.bandForItem(he.axis, navTarget.level ?? 0, navTarget.dim ?? 0, navTarget.ref as string);
         if (b) this.startBandItemEdit(he.axis, b);
-        else this.focusGrid();
+        else this.landCursorAfterHeaderEdit(he);
       }
     } else if (moveNext && ((he.type === "leaf" && he.index !== undefined) || he.type === "band")) {
       if (extendAtEnd) {
@@ -2950,9 +2950,62 @@ export class MultilevelGrid {
       }
     } else if (moveNext || movePrev) {
       // Keyboard-driven close that opened nothing (e.g. Up on the first
-      // leaf): give the grid focus back — removing the input left it on
-      // document.body, where arrow keys no longer reach onKeyDown.
-      this.focusGrid();
+      // leaf): land the cursor on the just-edited item and give the grid
+      // focus back — removing the input left it on document.body, where
+      // arrow keys no longer reach onKeyDown.
+      this.landCursorAfterHeaderEdit(he);
+    }
+  }
+
+  // After a header edit ends with no successor editor, put the grid cursor
+  // on the just-edited item (its whole span for bands/groups) and hand
+  // focus back to the grid, so arrow keys keep navigating from where the
+  // user was. Positions are re-resolved by identity — a rename triggered a
+  // rebuild that may have shifted indices.
+  private landCursorAfterHeaderEdit(he: NonNullable<MultilevelGrid["headerEdit"]>) {
+    const entries = this.entriesFor(he.axis);
+    let start = -1, end = -1;
+    if (he.type === "leaf") {
+      const prefix = he.blockPrefix ?? null;
+      start = he.itemId ? entries.findIndex((e) => e.item_id === he.itemId && this.entryBlockPrefix(e) === prefix) : -1;
+      if (start < 0 && he.itemId) start = entries.findIndex((e) => e.item_id === he.itemId);
+      if (start < 0 && he.index !== undefined && he.index < entries.length) start = he.index;
+      end = start;
+    } else if (he.type === "band" && he.itemId) {
+      const b = this.bandForItem(he.axis, he.bandLevel ?? 0, he.dimIdx ?? 0, he.itemId);
+      if (b) { start = b.start; end = b.end; }
+      else if (he.bandStart !== undefined && he.bandStart < entries.length) { start = he.bandStart; end = he.bandStart; }
+    } else if (he.type === "group" && he.groupPath) {
+      const bands = he.axis === "row" ? this.rowBands : this.colBands;
+      const b = bands.find((bb) => bb.is_group && (bb.dim ?? 0) === (he.dimIdx ?? 0) && JSON.stringify(bb.path) === JSON.stringify(he.groupPath));
+      if (b) { start = b.start; end = b.end; }
+    }
+    this.focusGrid();
+    if (start < 0 || start >= entries.length) return;
+    const idx = new Set<number>();
+    for (let i = start; i <= Math.min(end, entries.length - 1); i++) if (entries[i].is_leaf) idx.add(i);
+    if (!idx.size) idx.add(start);
+    if (he.axis === "row") this.setSelectionFull(start, this.selCol, "row", idx, start, this.selCol);
+    else this.setSelectionFull(this.selRow, start, "col", idx, this.selRow, start);
+    this.scrollEntryIntoView(he.axis, start);
+  }
+
+  // Like scrollToSelection but confined to one axis — landing the cursor
+  // after a header edit must not drag the other axis to a stale position.
+  private scrollEntryIntoView(axis: "row" | "col", index: number) {
+    const scroll = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement;
+    if (!scroll) return;
+    if (axis === "row") {
+      const colHeaderH = METRICS.colHeaderH * this.colHeaderLevels;
+      const y0 = colHeaderH + index * METRICS.rowH;
+      if (y0 < scroll.scrollTop + colHeaderH) scroll.scrollTop = y0 - colHeaderH;
+      else if (y0 + METRICS.rowH > scroll.scrollTop + scroll.clientHeight) scroll.scrollTop = y0 + METRICS.rowH - scroll.clientHeight;
+    } else {
+      const rowHeaderW = this.rowHeaderWTotal();
+      const x0 = rowHeaderW + (this.colOffsets[index] ?? 0);
+      const w = this.colW(index);
+      if (x0 < scroll.scrollLeft + rowHeaderW) scroll.scrollLeft = x0 - rowHeaderW;
+      else if (x0 + w > scroll.scrollLeft + scroll.clientWidth) scroll.scrollLeft = x0 + w - scroll.clientWidth;
     }
   }
 
@@ -2960,7 +3013,7 @@ export class MultilevelGrid {
   // same outline placement as Insert After) and open its header editor.
   private async createItemAndEdit(he: NonNullable<MultilevelGrid["headerEdit"]>) {
     const v = this.store.viewOf(this.gid);
-    if (!v || !he.dimId || !he.itemId) return;
+    if (!v || !he.dimId || !he.itemId) { this.landCursorAfterHeaderEdit(he); return; }
     let newId: string | null = null;
     let err: any = null;
     this.store.suspendNotify();
@@ -2981,11 +3034,12 @@ export class MultilevelGrid {
       this.refresh();
       this.store.resumeWhenQuiet();
     }
-    if (err) { await alertDialog("Add Item", err?.message || String(err)); return; }
-    if (!newId) return;
+    if (err) { await alertDialog("Add Item", err?.message || String(err)); this.landCursorAfterHeaderEdit(he); return; }
+    if (!newId) { this.landCursorAfterHeaderEdit(he); return; }
     if (he.type === "band") {
       const b = this.bandForItem(he.axis, he.bandLevel ?? 0, he.dimIdx ?? 0, newId);
       if (b) this.startBandItemEdit(he.axis, b);
+      else this.landCursorAfterHeaderEdit(he);
       return;
     }
     // The new item appears in every block on stacked axes — prefer the
@@ -2998,6 +3052,7 @@ export class MultilevelGrid {
       : entries.findIndex((e) => e.item_id === newId && this.entryBlockPrefix(e) === prefix);
     if (idx < 0) idx = entries.findIndex((e) => e.item_id === newId);
     if (idx >= 0) this.startHeaderLeafEdit(he.axis, idx);
+    else this.landCursorAfterHeaderEdit(he);
   }
 
   private cancelHeaderEdit() {
@@ -3005,8 +3060,9 @@ export class MultilevelGrid {
     if (!he) return;
     this.headerEdit = null;
     he.input.remove();
-    // Native _hide_editor(restore_grid_focus=True) — same as cancelEdit()
-    this.focusGrid();
+    // Native _hide_editor(restore_grid_focus=True) — same as cancelEdit(),
+    // plus the cursor lands on the item whose label was being edited.
+    this.landCursorAfterHeaderEdit(he);
   }
 
   // Manual dblclick detection: selecting a header re-renders the grid, so the
