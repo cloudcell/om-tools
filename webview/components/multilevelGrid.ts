@@ -1985,12 +1985,6 @@ export class MultilevelGrid {
     const dimId = this.dimIdFor(axis, zoneDim);
     if (!dimId) return;
 
-    // Check sequential dim
-    if (this.store.dimIsSeq(dimId)) {
-      await alertDialog("Sequential Dimension", "Items in sequential dimensions cannot be reordered.");
-      return;
-    }
-
     const outline = this.dimOutlineFor(axis, zoneDim);
     const hasOutline = outline.length > 0;
     const entries = this.entriesFor(axis);
