@@ -2545,6 +2545,16 @@ export class MultilevelGrid {
     this.editorCell = { r, c };
     this.editorTarget = cell ?? null;
 
+    const cellRectAt = () => {
+      const sc = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement | null;
+      if (!sc) return null;
+      const srr = sc.getBoundingClientRect();
+      const rhw = this.rowHeaderWTotal(), chh = METRICS.colHeaderH * this.colHeaderLevels;
+      return { x: rhw + (this.colOffsets[c] ?? 0) - sc.scrollLeft + srr.left, y: chh + r * METRICS.rowH - sc.scrollTop + srr.top, w: this.colW(c), h: METRICS.rowH };
+    };
+    this.trackEditorRect(input, cellRectAt, 0);
+    this.ensureEditorVisible(cellRectAt, "xy");
+
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === "Return") { e.preventDefault(); this.commitEdit(); this.moveSel(1, 0); }
       else if (e.key === "Escape") { e.preventDefault(); this.cancelEdit(); }
@@ -2654,6 +2664,50 @@ export class MultilevelGrid {
     return input;
   }
 
+  // Keep a fixed-position editor glued to its target rect while the grid
+  // scrolls — smooth scroll-into-view, wheel scrolls, layout shifts.
+  // Self-terminates once the input leaves the DOM.
+  private trackEditorRect(input: HTMLInputElement, getRect: () => { x: number; y: number; w: number; h: number } | null, pad = 1) {
+    const tick = () => {
+      if (!input.isConnected) return;
+      const r = getRect();
+      if (r) {
+        input.style.left = r.x + pad + "px";
+        input.style.top = r.y + pad + "px";
+        input.style.width = Math.max(20, r.w - 2 * pad) + "px";
+        input.style.height = Math.max(10, r.h - 2 * pad) + "px";
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
+
+  // Smooth-scroll the grid so an editor's target rect is fully visible —
+  // e.g. when nav opens an editor on a header/cell outside the viewport.
+  // `axes` limits the scroll direction: row headers only move vertically
+  // (pinned horizontally), col headers only horizontally, cells both —
+  // and clipping is measured against the scrollable viewport, i.e. the
+  // scroll rect minus the pinned header zones.
+  private ensureEditorVisible(getRect: () => { x: number; y: number; w: number; h: number } | null, axes: "x" | "y" | "xy") {
+    const scroll = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement | null;
+    const r = getRect();
+    if (!scroll || !r) return;
+    const sr = scroll.getBoundingClientRect();
+    const vx0 = sr.left + this.rowHeaderWTotal(), vx1 = sr.right;
+    const vy0 = sr.top + METRICS.colHeaderH * this.colHeaderLevels, vy1 = sr.bottom;
+    const m = 8;
+    let dx = 0, dy = 0;
+    if (axes.includes("x")) {
+      if (r.x < vx0 + m) dx = r.x - vx0 - m;
+      else if (r.x + r.w > vx1 - m) dx = r.x + r.w - vx1 + m;
+    }
+    if (axes.includes("y")) {
+      if (r.y < vy0 + m) dy = r.y - vy0 - m;
+      else if (r.y + r.h > vy1 - m) dy = r.y + r.h - vy1 + m;
+    }
+    if (dx || dy) scroll.scrollBy({ left: dx, top: dy, behavior: "smooth" });
+  }
+
   private bindHeaderEditorKeys(input: HTMLInputElement) {
     input.addEventListener("keydown", (e) => {
       const key = e.key;
@@ -2727,6 +2781,9 @@ export class MultilevelGrid {
     const input = this.headerEditInput(rect, curName);
     this.headerEdit = { input, type: "leaf", axis, index, blockPrefix: this.entryBlockPrefix(entry), itemId: entry.item_id, dimId, origName: curName, committing: false };
     this.bindHeaderEditorKeys(input);
+    const leafRect = () => this.headerCellRect(axis, "leaf", index, 0, 0, 0);
+    this.trackEditorRect(input, leafRect);
+    this.ensureEditorVisible(leafRect, axis === "row" ? "y" : "x");
   }
 
   private startGroupHeaderEdit(axis: "row" | "col", groupPath: number[], dimIdx = 0) {
@@ -2749,6 +2806,9 @@ export class MultilevelGrid {
     const input = this.headerEditInput(rect, band.label);
     this.headerEdit = { input, type: "group", axis, groupPath: [...groupPath], dimIdx, dimId, origName: band.label, committing: false };
     this.bindHeaderEditorKeys(input);
+    const bandRect = () => this.headerCellRect(axis, "band", 0, band.level, band.start, band.end);
+    this.trackEditorRect(input, bandRect);
+    this.ensureEditorVisible(bandRect, axis === "row" ? "y" : "x");
   }
 
   // Inline edit of an outer-dim item band (e.g. y2024 on a stacked Year axis).
@@ -2771,6 +2831,9 @@ export class MultilevelGrid {
     const input = this.headerEditInput(rect, band.label);
     this.headerEdit = { input, type: "band", axis, itemId, dimId, dimIdx, bandLevel: band.level, bandStart: band.start, origName: band.label, committing: false };
     this.bindHeaderEditorKeys(input);
+    const bandRect = () => this.headerCellRect(axis, "band", 0, band.level, band.start, band.end);
+    this.trackEditorRect(input, bandRect);
+    this.ensureEditorVisible(bandRect, axis === "row" ? "y" : "x");
   }
 
   // Locate an item band by (level, dim, item id) on the current entries.
