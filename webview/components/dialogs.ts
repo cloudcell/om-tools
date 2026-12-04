@@ -421,7 +421,8 @@ export type FormField =
   | { kind: "text"; key: string; label: string; value?: string; placeholder?: string; hint?: string; visibleIf?: (v: FormValues) => boolean }
   | { kind: "select"; key: string; label: string; options: FormOption[] | ((v: FormValues) => FormOption[]); value?: string; hint?: string; visibleIf?: (v: FormValues) => boolean }
   | { kind: "checks"; key: string; label: string; options: FormOption[]; values?: string[]; hint?: string; visibleIf?: (v: FormValues) => boolean }
-  | { kind: "check"; key: string; label: string; value?: boolean; hint?: string; visibleIf?: (v: FormValues) => boolean };
+  | { kind: "check"; key: string; label: string; value?: boolean; hint?: string; visibleIf?: (v: FormValues) => boolean }
+  | { kind: "note"; text: string; hint?: string; visibleIf?: (v: FormValues) => boolean };
 
 /** Multi-field dialog — the web counterpart of the Qt QFormLayout dialogs (New Cube, New View, Add Dimension…).
  *  `validate` returns an error shown inside the dialog, which stays open (Qt re-opens the dialog instead).
@@ -444,11 +445,13 @@ export function formDialog(title: string, fields: FormField[], opts: { okLabel?:
       for (const r of rows) { r.sync?.(); r.row.style.display = !r.f.visibleIf || r.f.visibleIf(values) ? "" : "none"; }
     };
     for (const f of fields) {
-      const row = el("div", { class: "dlg-row", "data-key": f.key, style: { marginBottom: "10px" } }) as HTMLElement;
-      const lab = el("div", { style: { fontSize: "12px", color: "var(--dlg-label)", marginBottom: "4px" } }, [f.label]);
+      const row = el("div", { class: "dlg-row", ...("key" in f ? { "data-key": f.key } : {}), style: { marginBottom: "10px" } }) as HTMLElement;
+      const lab = el("div", { style: { fontSize: "12px", color: "var(--dlg-label)", marginBottom: "4px" } }, ["label" in f ? f.label : ""]);
       if (f.hint) { lab.title = f.hint; row.title = f.hint; }
       let sync: (() => void) | undefined;
-      if (f.kind === "text") {
+      if (f.kind === "note") {
+        row.appendChild(el("div", { style: { fontSize: "12px", color: "var(--dlg-label)", lineHeight: "1.4" } }, [f.text]));
+      } else if (f.kind === "text") {
         row.appendChild(lab);
         const input = document.createElement("input");
         input.type = "text"; input.value = f.value ?? ""; input.placeholder = f.placeholder ?? "";
