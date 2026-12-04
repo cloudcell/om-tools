@@ -2630,13 +2630,13 @@ export class MultilevelGrid {
         e.preventDefault(); e.stopPropagation();
         const axis = he.axis;
         if (axis === "row") {
-          if (key === "ArrowUp") this.commitHeaderEdit(false, true);
-          else if (key === "ArrowDown") this.commitHeaderEdit(true, false);
+          if (key === "ArrowUp") this.commitHeaderEdit(false, true, false, true);
+          else if (key === "ArrowDown") this.commitHeaderEdit(true, false, false, true);
           else if (key === "ArrowLeft") this.headerNavTo("parent");
           else if (key === "ArrowRight") this.headerNavTo("child");
         } else {
-          if (key === "ArrowLeft") this.commitHeaderEdit(false, true);
-          else if (key === "ArrowRight") this.commitHeaderEdit(true, false);
+          if (key === "ArrowLeft") this.commitHeaderEdit(false, true, false, true);
+          else if (key === "ArrowRight") this.commitHeaderEdit(true, false, false, true);
           else if (key === "ArrowUp") this.headerNavTo("parent");
           else if (key === "ArrowDown") this.headerNavTo("child");
         }
@@ -2707,7 +2707,7 @@ export class MultilevelGrid {
     this.bindHeaderEditorKeys(input);
   }
 
-  private async commitHeaderEdit(moveNext: boolean, movePrev: boolean, extendAtEnd = false) {
+  private async commitHeaderEdit(moveNext: boolean, movePrev: boolean, extendAtEnd = false, crossBlock = false) {
     const he = this.headerEdit;
     if (!he || he.committing) return;
     he.committing = true;
@@ -2755,7 +2755,7 @@ export class MultilevelGrid {
       // Resolve navigation target before reload (paths/indices are stable under rename)
       if (moveNext || movePrev) {
         if (he.type === "leaf" && he.index !== undefined) {
-          const nextIdx = moveNext ? this.nextLeafIndex(he.axis, he.index) : this.prevLeafIndex(he.axis, he.index);
+          const nextIdx = moveNext ? this.nextLeafIndex(he.axis, he.index, crossBlock) : this.prevLeafIndex(he.axis, he.index, crossBlock);
           if (nextIdx !== null) navTarget = { type: "leaf", ref: nextIdx };
         } else if (he.type === "group" && he.groupPath) {
           navTarget = this.groupSiblingTarget(he.axis, he.groupPath, moveNext ? 1 : -1, he.dimIdx ?? 0);
@@ -2857,11 +2857,14 @@ export class MultilevelGrid {
     return key && key.length > 1 ? JSON.stringify(key.slice(0, -1)) : null;
   }
 
-  // Leaf nav stays inside the same block on stacked axes — crossing to the
-  // next outer item's first leaf jumps the editor to a different item.
-  private nextLeafIndex(axis: "row" | "col", index: number): number | null {
+  // Leaf nav: Enter/Tab step through the leaf dim's item list, so they stay
+  // inside the same block on stacked axes (crossing to the next outer item's
+  // first leaf jumps the editor to a different item). Arrow keys are spatial
+  // cursor movement — crossBlock lets them move to the adjacent leaf across
+  // block boundaries.
+  private nextLeafIndex(axis: "row" | "col", index: number, crossBlock = false): number | null {
     const entries = axis === "row" ? this.rows : this.cols;
-    const prefix = this.leafBlockPrefix(axis, index);
+    const prefix = crossBlock ? null : this.leafBlockPrefix(axis, index);
     for (let i = index + 1; i < entries.length; i++) {
       if (!entries[i].is_leaf || !entries[i].item_id) continue;
       if (prefix !== null && this.entryBlockPrefix(entries[i]) !== prefix) return null;
@@ -2870,9 +2873,9 @@ export class MultilevelGrid {
     return null;
   }
 
-  private prevLeafIndex(axis: "row" | "col", index: number): number | null {
+  private prevLeafIndex(axis: "row" | "col", index: number, crossBlock = false): number | null {
     const entries = axis === "row" ? this.rows : this.cols;
-    const prefix = this.leafBlockPrefix(axis, index);
+    const prefix = crossBlock ? null : this.leafBlockPrefix(axis, index);
     for (let i = index - 1; i >= 0; i--) {
       if (!entries[i].is_leaf || !entries[i].item_id) continue;
       if (prefix !== null && this.entryBlockPrefix(entries[i]) !== prefix) return null;
