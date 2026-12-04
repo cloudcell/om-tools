@@ -2668,9 +2668,11 @@ export class MultilevelGrid {
     // Already editing this leaf (e.g. real dblclick firing after manual detection)
     if (this.headerEdit?.type === "leaf" && this.headerEdit.axis === axis && this.headerEdit.index === index) return;
 
-    // Stacked dims → popup dialog (native: inline editor disabled in stacked mode)
-    if (dimIds.length !== 1) { this.editHeaderDialog(axis, index); return; }
-    const dimId = dimIds[0];
+    if (!dimIds.length) return;
+    // Leaf headers always carry the last (innermost) dim's item, so inline
+    // edit works on stacked axes too — native only routes them to a dialog
+    // because band-level hits are ambiguous there.
+    const dimId = dimIds[dimIds.length - 1];
     const curName = entry.labels[entry.labels.length - 1] || "";
 
     if (this.editor) this.commitEdit();
@@ -2915,32 +2917,6 @@ export class MultilevelGrid {
   }
 
   // Stacked-mode fallback: popup rename dialog (native rename_header_hit)
-  private async editHeaderDialog(axis: "row" | "col", index: number) {
-    const v = this.store.viewOf(this.gid);
-    if (!v) return;
-    const dimIds = axis === "row" ? v.rowDimIds : v.colDimIds;
-    const entries = axis === "row" ? this.rows : this.cols;
-    const entry = entries[index];
-    if (!entry?.item_id) return;
-    // Find which dimension this item belongs to
-    let dimId: string | null = null;
-    let item: { id: string; name: string } | null = null;
-    for (const id of dimIds) {
-      const it = this.store.dimItems(id).find((x) => x.id === entry.item_id);
-      if (it) { dimId = id; item = it; break; }
-    }
-    if (!dimId || !item) return;
-    const newName = await inputDialog(axis === "row" ? "Rename Row" : "Rename Column", item.name, "Name");
-    if (!newName || !newName.trim() || newName.trim() === item.name) return;
-    try {
-      await this.store.api.renameDimensionItem(dimId, item.id, newName.trim());
-      this.store.invalidateDimCache(dimId);
-      this.store.markDirty();
-      this.store.loadView(v.viewId);
-      this.store.refreshModel();
-    } catch (e: any) { await alertDialog("Rename Failed", e?.message || String(e)); }
-  }
-
   private async renameGroupDialog(axis: "row" | "col", groupPath: number[], dimIdx = 0) {
     const v = this.store.viewOf(this.gid);
     if (!v) return;
@@ -3309,7 +3285,9 @@ export class MultilevelGrid {
   // group). No-op when the anchor isn't graphed — ungraphed items display in
   // item order, where the create already appended them.
   private async placeCreatedAfter(axis: "row" | "col", dimId: string, anchorItemId: string, createdIds: string[], after = true) {
-    const outline = this.dimOutlineFor(axis);
+    const v = this.store.viewOf(this.gid);
+    const dimIds = axis === "row" ? (v?.rowDimIds ?? []) : (v?.colDimIds ?? []);
+    const outline = this.dimOutlineFor(axis, Math.max(0, dimIds.indexOf(dimId)));
     const anchorInfo = this.findItemNodeId(outline, anchorItemId);
     if (!anchorInfo.nodeId) return;
     const inGroup = anchorInfo.parentPath.length > 0;
