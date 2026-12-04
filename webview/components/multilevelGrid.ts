@@ -2716,7 +2716,7 @@ export class MultilevelGrid {
 
     const close = () => { input.remove(); this.headerEdit = null; };
 
-    if (!newName) { close(); return; }
+    if (!newName) { close(); if (moveNext || movePrev) this.focusGrid(); return; }
     const renamed = newName !== he.origName;
 
     // Hold notify() through the rename + reload: every step's notify() —
@@ -2739,7 +2739,7 @@ export class MultilevelGrid {
             await this.store.api.renameDimensionItem(he.dimId, he.itemId, newName);
           } else { failed = "closed"; }
         } catch (e: any) { failed = "rejected"; }
-        if (failed === "closed") { he.committing = false; close(); return; }
+        if (failed === "closed") { he.committing = false; close(); if (moveNext || movePrev) this.focusGrid(); return; }
         if (failed === "rejected") {
           // Native: warning dialog, editor stays open with text selected
           he.committing = false;
@@ -2785,6 +2785,11 @@ export class MultilevelGrid {
         if (he.axis === "row") this.startEdit(he.index, Math.max(0, this.selCol));
         else this.startEdit(Math.max(0, this.selRow), he.index);
       }
+    } else if (moveNext || movePrev) {
+      // Keyboard-driven close that opened nothing (e.g. Up on the first
+      // leaf): give the grid focus back — removing the input left it on
+      // document.body, where arrow keys no longer reach onKeyDown.
+      this.focusGrid();
     }
   }
 
@@ -2832,6 +2837,8 @@ export class MultilevelGrid {
     if (!he) return;
     this.headerEdit = null;
     he.input.remove();
+    // Native _hide_editor(restore_grid_focus=True) — same as cancelEdit()
+    this.focusGrid();
   }
 
   // Manual dblclick detection: selecting a header re-renders the grid, so the
