@@ -44,7 +44,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   { id: "dim-set", anchor: "dim-set", fallbackAnchor: "view-area", place: "right", fallbackPlace: "inside", title: "Set dimensions",
     text: "An unordered set dimension — you can drag its items into any order." },
   { id: "dim-seq", anchor: "dim-seq", fallbackAnchor: "view-area", place: "right", fallbackPlace: "inside", title: "Sequence dimensions",
-    text: "An ordered sequence — rules reach items by index (FIRST, LAST, THIS, PREV, NEXT); the order can't be dragged." },
+    text: "An ordered sequence — rules reference items by position (FIRST, LAST, THIS, PREV, NEXT), so keeping the right order matters." },
   { id: "browser-cubes", anchor: "cubes", fallbackAnchor: "view-area", place: "right", fallbackPlace: "inside", title: "Cubes",
     text: "A cube stores the data — cells addressed by items of its dimensions — and the rules that compute them." },
   { id: "browser-views", anchor: "views", fallbackAnchor: "view-area", place: "right", fallbackPlace: "inside", title: "Views",
