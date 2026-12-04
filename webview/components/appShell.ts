@@ -1449,8 +1449,9 @@ export class AppShell {
   private async assignItemLabels() { await alertDialog("Assign Item Labels", "Select rows/columns first."); }
 
   /** Qt `_on_delete_selected_dimension_items`: a whole row-header or
-   *  column-header selection resolves to leaf items of that axis' first
-   *  dimension (item_id = the key's last element, like Qt's `key[-1]`).
+   *  column-header selection resolves to leaf items of that axis' leaf
+   *  dimension (item_id = the key's last element — the leaf dim is the LAST
+   *  dim on stacked axes; Qt's `dim_ids[0]` only works for single-dim axes).
    *  Anything else — cell selection, non-leaf rows — refuses with the Qt
    *  warning text. Then the Qt `_confirm_and_delete_dimension_items` flow:
    *  impact query → item/cube/rule counts → confirm → delete. */
@@ -1459,7 +1460,7 @@ export class AppShell {
     let dimId: string | null = null;
     const itemIds: string[] = [];
     if (v && v.selMode === "row" && v.rowDimIds.length) {
-      dimId = v.rowDimIds[0];
+      dimId = v.rowDimIds[v.rowDimIds.length - 1];
       for (const i of [...(v.selIndices as Set<number>)].sort((a, b) => a - b)) {
         const dr = this.store.dataRowIndex(v, i);
         if (dr < 0 || dr >= v.rowKeys.length) { dimId = null; break; }
@@ -1468,7 +1469,7 @@ export class AppShell {
         itemIds.push(key[key.length - 1]);
       }
     } else if (v && v.selMode === "col" && v.colDimIds.length) {
-      dimId = v.colDimIds[0];
+      dimId = v.colDimIds[v.colDimIds.length - 1];
       for (const i of [...(v.selIndices as Set<number>)].sort((a, b) => a - b)) {
         const dc = this.store.dataColIndex(v, i);
         if (dc < 0 || dc >= v.colKeys.length) { dimId = null; break; }
