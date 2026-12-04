@@ -1412,12 +1412,14 @@ export class AppShell {
     if (!label || !label.trim()) return;
     console.log("[addGroupToAxis] creating group", { dimId, label: label.trim() });
     try {
-      const r = await this.store.api.createGroup(dimId, label.trim());
-      console.log("[addGroupToAxis] group created:", r);
-      this.store.markDirty();
-      this.store.invalidateDimCache(dimId);
-      this.store.loadView(v.viewId);
-      this.store.refreshModel();
+      await this.store.mutationWindow(async () => {
+        const r = await this.store.api.createGroup(dimId, label.trim());
+        console.log("[addGroupToAxis] group created:", r);
+        this.store.markDirty();
+        this.store.invalidateDimCache(dimId);
+        await this.store.loadView(v.viewId);
+        void this.store.refreshModel();
+      });
     } catch (e: any) { await alertDialog("Create Group Failed", e?.message || String(e)); }
   }
 
@@ -1440,8 +1442,13 @@ export class AppShell {
     if (!colName) return;
     const colDim = dims.find((d) => d.name === colName.trim());
     if (!colDim) return;
-    try { await this.store.api.setViewAxes(v.viewId, rowDim.id, colDim.id); this.store.markDirty(); this.store.loadView(v.viewId); }
-    catch (e: any) { await alertDialog("Failed", e?.message || String(e)); }
+    try {
+      await this.store.mutationWindow(async () => {
+        await this.store.api.setViewAxes(v.viewId, rowDim.id, colDim.id);
+        this.store.markDirty();
+        await this.store.loadView(v.viewId);
+      });
+    } catch (e: any) { await alertDialog("Failed", e?.message || String(e)); }
   }
 
   private async pasteAsNewCube() { await alertDialog("Paste as New Cube", "Requires clipboard data with row/col dimension structure."); }
@@ -1507,13 +1514,16 @@ export class AppShell {
       `Note: Rules referencing deleted items will show #REF! errors.`;
     if (!(await confirmDialog("Delete Dimension Items", message, "Delete", true))) return;
 
-    try { await this.store.api.deleteDimensionItems(dimId, deleteIds); }
-    catch (e: any) { await alertDialog("Delete Dimension Items", e?.message || String(e)); return; }
-    // Qt refreshes every view whose cube uses the dim — the deleted items
-    // may appear on any loaded view, so reload all of them.
-    await this.store.afterStructureChange();
-    for (const vid of Object.keys(this.store.state.viewStates)) {
-      if (vid !== this.store.state.activeView?.viewId) await this.store.loadView(vid);
-    }
+    try {
+      await this.store.mutationWindow(async () => {
+        await this.store.api.deleteDimensionItems(dimId, deleteIds);
+        // Qt refreshes every view whose cube uses the dim — the deleted items
+        // may appear on any loaded view, so reload all of them.
+        await this.store.afterStructureChange();
+        for (const vid of Object.keys(this.store.state.viewStates)) {
+          if (vid !== this.store.state.activeView?.viewId) await this.store.loadView(vid);
+        }
+      });
+    } catch (e: any) { await alertDialog("Delete Dimension Items", e?.message || String(e)); return; }
   }
 }

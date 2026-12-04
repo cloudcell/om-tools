@@ -2719,44 +2719,57 @@ export class MultilevelGrid {
     if (!newName) { close(); return; }
     const renamed = newName !== he.origName;
 
-    if (renamed) {
-      try {
-        if (he.type === "group") {
-          const outline = this.dimOutlineFor(he.axis, he.dimIdx ?? 0);
-          const node = he.groupPath ? this.getNodeAtPath(outline, he.groupPath) : null;
-          if (node?.node_id) {
-            await this.store.api.renameGroupNode(he.dimId, node.node_id, newName);
-          } else { he.committing = false; close(); return; }
-        } else if (he.itemId) {
-          await this.store.api.renameDimensionItem(he.dimId, he.itemId, newName);
-        } else { he.committing = false; close(); return; }
-      } catch (e: any) {
-        // Native: warning dialog, editor stays open with text selected
-        he.committing = false;
-        await alertDialog("Duplicate Name", `'${newName}' already exists in this ${he.axis} dimension.`);
-        if (input.isConnected && this.headerEdit === he) { input.focus(); input.select(); }
-        return;
-      }
-      this.store.invalidateDimCache(he.dimId);
-      this.store.markDirty();
-      this.store.refreshModel();
-    }
-
-    // Resolve navigation target before reload (paths/indices are stable under rename)
+    // Hold notify() through the rename + reload: every step's notify() —
+    // and the engine's async command echoes — repaints a half-applied
+    // state otherwise. On failure no repaint happens so the editor input
+    // survives for refocus.
     let navTarget: { type: "leaf" | "group"; ref: number | number[]; dim?: number } | null = null;
-    if (moveNext || movePrev) {
-      if (he.type === "leaf" && he.index !== undefined) {
-        const nextIdx = moveNext ? this.nextLeafIndex(he.axis, he.index) : this.prevLeafIndex(he.axis, he.index);
-        if (nextIdx !== null) navTarget = { type: "leaf", ref: nextIdx };
-      } else if (he.type === "group" && he.groupPath) {
-        navTarget = this.groupSiblingTarget(he.axis, he.groupPath, moveNext ? 1 : -1, he.dimIdx ?? 0);
+    this.store.suspendNotify();
+    let failed: "no" | "closed" | "rejected" = "no";
+    try {
+      if (renamed) {
+        try {
+          if (he.type === "group") {
+            const outline = this.dimOutlineFor(he.axis, he.dimIdx ?? 0);
+            const node = he.groupPath ? this.getNodeAtPath(outline, he.groupPath) : null;
+            if (node?.node_id) {
+              await this.store.api.renameGroupNode(he.dimId, node.node_id, newName);
+            } else { failed = "closed"; }
+          } else if (he.itemId) {
+            await this.store.api.renameDimensionItem(he.dimId, he.itemId, newName);
+          } else { failed = "closed"; }
+        } catch (e: any) { failed = "rejected"; }
+        if (failed === "closed") { he.committing = false; close(); return; }
+        if (failed === "rejected") {
+          // Native: warning dialog, editor stays open with text selected
+          he.committing = false;
+          await alertDialog("Duplicate Name", `'${newName}' already exists in this ${he.axis} dimension.`);
+          if (input.isConnected && this.headerEdit === he) { input.focus(); input.select(); }
+          return;
+        }
+        this.store.invalidateDimCache(he.dimId);
+        this.store.markDirty();
+        this.store.refreshModel();
       }
-    }
 
-    close();
-    if (renamed) {
-      const v = this.store.viewOf(this.gid);
-      if (v) await this.store.loadView(v.viewId);
+      // Resolve navigation target before reload (paths/indices are stable under rename)
+      if (moveNext || movePrev) {
+        if (he.type === "leaf" && he.index !== undefined) {
+          const nextIdx = moveNext ? this.nextLeafIndex(he.axis, he.index) : this.prevLeafIndex(he.axis, he.index);
+          if (nextIdx !== null) navTarget = { type: "leaf", ref: nextIdx };
+        } else if (he.type === "group" && he.groupPath) {
+          navTarget = this.groupSiblingTarget(he.axis, he.groupPath, moveNext ? 1 : -1, he.dimIdx ?? 0);
+        }
+      }
+
+      close();
+      if (renamed) {
+        const v = this.store.viewOf(this.gid);
+        if (v) await this.store.loadView(v.viewId);
+      }
+    } finally {
+      if (failed === "no" && renamed) this.refresh();
+      this.store.resumeWhenQuiet();
     }
 
     if (navTarget) {
@@ -2780,11 +2793,14 @@ export class MultilevelGrid {
   private async createItemAndEdit(he: NonNullable<MultilevelGrid["headerEdit"]>) {
     const v = this.store.viewOf(this.gid);
     if (!v || !he.dimId || !he.itemId) return;
+    let newId: string | null = null;
+    let err: any = null;
+    this.store.suspendNotify();
     try {
       const existing = new Set(this.store.dimItems(he.dimId).map((it) => it.name));
       const name = this.uniqueItemName(existing);
       const r: any = await this.store.api.createDimensionItem(he.dimId, name);
-      const newId = typeof r === "string" ? r : (r?.data?.id ?? r?.data?.item_id ?? r?.id ?? r?.item_id ?? (typeof r?.data === "string" ? r.data : null));
+      newId = typeof r === "string" ? r : (r?.data?.id ?? r?.data?.item_id ?? r?.id ?? r?.item_id ?? (typeof r?.data === "string" ? r.data : null));
       if (!newId) return;
       await this.placeCreatedAfter(he.axis, he.dimId, he.itemId, [newId]);
       this.store.markDirty();
@@ -2792,18 +2808,23 @@ export class MultilevelGrid {
       await this.store.ensureDimCache([he.dimId]);
       await this.store.loadView(v.viewId);
       this.store.refreshModel();
+    } catch (e: any) { err = e; }
+    finally {
       this.refresh();
-      // The new item appears in every block on stacked axes — prefer the
-      // occurrence in the block the user was editing. Use the prefix
-      // captured at edit start: he.index is stale after the rebuild
-      // (appended items widen every block that precedes the edited one).
-      const prefix = he.blockPrefix ?? this.leafBlockPrefix(he.axis, he.index!);
-      const entries = this.entriesFor(he.axis);
-      let idx = prefix === null ? -1
-        : entries.findIndex((e) => e.item_id === newId && this.entryBlockPrefix(e) === prefix);
-      if (idx < 0) idx = entries.findIndex((e) => e.item_id === newId);
-      if (idx >= 0) this.startHeaderLeafEdit(he.axis, idx);
-    } catch (e: any) { await alertDialog("Add Item", e?.message || String(e)); }
+      this.store.resumeWhenQuiet();
+    }
+    if (err) { await alertDialog("Add Item", err?.message || String(err)); return; }
+    if (!newId) return;
+    // The new item appears in every block on stacked axes — prefer the
+    // occurrence in the block the user was editing. Use the prefix
+    // captured at edit start: he.index is stale after the rebuild
+    // (appended items widen every block that precedes the edited one).
+    const prefix = he.blockPrefix ?? this.leafBlockPrefix(he.axis, he.index!);
+    const entries = this.entriesFor(he.axis);
+    let idx = prefix === null ? -1
+      : entries.findIndex((e) => e.item_id === newId && this.entryBlockPrefix(e) === prefix);
+    if (idx < 0) idx = entries.findIndex((e) => e.item_id === newId);
+    if (idx >= 0) this.startHeaderLeafEdit(he.axis, idx);
   }
 
   private cancelHeaderEdit() {
@@ -2914,21 +2935,30 @@ export class MultilevelGrid {
     const newName = this.sanitizeLabelText(he.input.value);
     const doRename = newName && newName !== he.origName;
     const finish = async () => {
+      this.store.suspendNotify();
+      let failed = false;
       try {
         if (doRename) {
-          if (heRef.type === "group") {
-            const node = this.getNodeAtPath(outline, heRef.groupPath!);
-            if (node?.node_id) await this.store.api.renameGroupNode(heRef.dimId, node.node_id, newName);
-          } else if (heRef.itemId) {
-            await this.store.api.renameDimensionItem(heRef.dimId, heRef.itemId, newName);
-          }
-          this.store.invalidateDimCache(heRef.dimId);
-          this.store.markDirty();
-          this.store.refreshModel();
-          const v = this.store.viewOf(this.gid);
-          if (v) await this.store.loadView(v.viewId);
+          try {
+            if (heRef.type === "group") {
+              const node = this.getNodeAtPath(outline, heRef.groupPath!);
+              if (node?.node_id) await this.store.api.renameGroupNode(heRef.dimId, node.node_id, newName);
+            } else if (heRef.itemId) {
+              await this.store.api.renameDimensionItem(heRef.dimId, heRef.itemId, newName);
+            }
+            this.store.invalidateDimCache(heRef.dimId);
+            this.store.markDirty();
+            this.store.refreshModel();
+            const v = this.store.viewOf(this.gid);
+            if (v) await this.store.loadView(v.viewId);
+          } catch (e: any) { failed = true; }
         }
-      } catch (e: any) {
+      } finally {
+        // No repaint on failure — the editor input must survive for refocus.
+        if (!failed && doRename) this.refresh();
+        this.store.resumeWhenQuiet();
+      }
+      if (failed) {
         await alertDialog("Duplicate Name", `'${newName}' already exists in this ${heRef.axis} dimension.`);
         if (heRef.input.isConnected && this.headerEdit === heRef) { heRef.committing = false; heRef.input.focus(); heRef.input.select(); }
         return;
@@ -2963,11 +2993,7 @@ export class MultilevelGrid {
     if (!newName || !newName.trim() || newName.trim() === cur) return;
     if (!node?.node_id) return;
     try {
-      await this.store.api.renameGroupNode(dimIds[dimIdx], node.node_id, newName.trim());
-      this.store.invalidateDimCache(dimIds[dimIdx]);
-      this.store.markDirty();
-      this.store.loadView(v.viewId);
-      this.store.refreshModel();
+      await this.mutateAndReload(dimIds[dimIdx], () => this.store.api.renameGroupNode(dimIds[dimIdx], node.node_id, newName.trim()));
     } catch (e: any) { await alertDialog("Duplicate Group Label", e?.message || String(e)); }
   }
 
@@ -3163,11 +3189,7 @@ export class MultilevelGrid {
     const name = await inputDialog("Add Aggregate Item", "Total", "Aggregate item name");
     if (!name || !name.trim()) return;
     try {
-      await this.store.api.createAggregateItem(dimId, groupNodeId, name.trim());
-      this.store.markDirty();
-      this.store.invalidateDimCache(dimId);
-      this.store.loadView(v.viewId);
-      this.store.refreshModel();
+      await this.mutateAndReload(dimId, () => this.store.api.createAggregateItem(dimId, groupNodeId, name.trim()));
     } catch (e: any) { await alertDialog("Add Aggregate Failed", e?.message || String(e)); }
   }
 
@@ -3200,11 +3222,7 @@ export class MultilevelGrid {
     const ok = await confirmDialog("Ungroup", `Ungroup "${groupNode.label}"? This will move ${itemIds.length} item(s) to root.`, "Ungroup", true);
     if (!ok) return;
     try {
-      await this.store.api.ungroupItems(dimId, itemIds);
-      this.store.markDirty();
-      this.store.invalidateDimCache(dimId);
-      this.store.loadView(v.viewId);
-      this.store.refreshModel();
+      await this.mutateAndReload(dimId, () => this.store.api.ungroupItems(dimId, itemIds));
     } catch (e: any) { await alertDialog("Ungroup Failed", e?.message || String(e)); }
   }
 
@@ -3228,11 +3246,7 @@ export class MultilevelGrid {
     const ok = await confirmDialog("Delete Group", `Delete group "${groupNode.label}" and all its children?`, "Delete", true);
     if (!ok) return;
     try {
-      await this.store.api.deleteGroup(dimId, groupNode.node_id);
-      this.store.markDirty();
-      this.store.invalidateDimCache(dimId);
-      this.store.loadView(v.viewId);
-      this.store.refreshModel();
+      await this.mutateAndReload(dimId, () => this.store.api.deleteGroup(dimId, groupNode.node_id));
     } catch (e: any) { await alertDialog("Delete Failed", e?.message || String(e)); }
   }
 
@@ -3267,6 +3281,27 @@ export class MultilevelGrid {
     }
   }
 
+  /** Run a dimension mutation under suspended notify(), then the standard
+   *  markDirty → cache invalidate → view reload → model refresh tail: every
+   *  step's notify() — and the async engine echoes it schedules — would
+   *  otherwise repaint a half-applied intermediate state. Suspension paints
+   *  the final state once; the echo tail coalesces until quiet (same
+   *  contract as executeDrop). */
+  private async mutateAndReload(dimId: string, op: () => Promise<unknown>) {
+    this.store.suspendNotify();
+    try {
+      await op();
+      this.store.markDirty();
+      this.store.invalidateDimCache(dimId);
+      const v = this.store.viewOf(this.gid);
+      if (v) await this.store.loadView(v.viewId);
+      void this.store.refreshModel();
+    } finally {
+      this.refresh();
+      this.store.resumeWhenQuiet();
+    }
+  }
+
   private async insertRelative(axis: "row" | "col", after: boolean) {
     const v = this.store.viewOf(this.gid)!;
     const dimIds = axis === "row" ? v.rowDimIds : v.colDimIds;
@@ -3282,34 +3317,31 @@ export class MultilevelGrid {
     if (!anchorEntry?.item_id) { await alertDialog("No Selection", "Select a leaf item first."); return; }
 
     try {
-      const existingNames = new Set(this.store.dimItems(dimId).map((it) => it.name));
-      const createdIds: string[] = [];
-      for (let i = 0; i < indices.length; i++) {
-        const name = this.uniqueItemName(existingNames);
-        existingNames.add(name);
-        const r: any = await this.store.api.createDimensionItem(dimId, name);
-        const id = typeof r === "string" ? r : (r?.data?.id ?? r?.data?.item_id ?? r?.id ?? r?.item_id ?? (typeof r?.data === "string" ? r.data : null));
-        if (id) createdIds.push(id);
-      }
-      if (!createdIds.length) { this.store.invalidateDimCache(dimId); this.store.loadView(v.viewId); return; }
+      await this.mutateAndReload(dimId, async () => {
+        const existingNames = new Set(this.store.dimItems(dimId).map((it) => it.name));
+        const createdIds: string[] = [];
+        for (let i = 0; i < indices.length; i++) {
+          const name = this.uniqueItemName(existingNames);
+          existingNames.add(name);
+          const r: any = await this.store.api.createDimensionItem(dimId, name);
+          const id = typeof r === "string" ? r : (r?.data?.id ?? r?.data?.item_id ?? r?.id ?? r?.item_id ?? (typeof r?.data === "string" ? r.data : null));
+          if (id) createdIds.push(id);
+        }
+        if (!createdIds.length) return;
 
-      // Rebuild the flat item order: created items land right before/after the anchor
-      this.store.invalidateDimCache(dimId);
-      await this.store.ensureDimCache([dimId]);
-      const items = this.store.dimItems(dimId);
-      const remaining = items.filter((it) => !createdIds.includes(it.id));
-      const anchorPos = remaining.findIndex((it) => it.id === anchorEntry.item_id);
-      const insertPos = anchorPos >= 0 ? anchorPos + (after ? 1 : 0) : remaining.length;
-      const newOrder = [...remaining.slice(0, insertPos).map((it) => it.id), ...createdIds, ...remaining.slice(insertPos).map((it) => it.id)];
-      await this.store.api.setDimensionItemOrder(dimId, newOrder);
+        // Rebuild the flat item order: created items land right before/after the anchor
+        this.store.invalidateDimCache(dimId);
+        await this.store.ensureDimCache([dimId]);
+        const items = this.store.dimItems(dimId);
+        const remaining = items.filter((it) => !createdIds.includes(it.id));
+        const anchorPos = remaining.findIndex((it) => it.id === anchorEntry.item_id);
+        const insertPos = anchorPos >= 0 ? anchorPos + (after ? 1 : 0) : remaining.length;
+        const newOrder = [...remaining.slice(0, insertPos).map((it) => it.id), ...createdIds, ...remaining.slice(insertPos).map((it) => it.id)];
+        await this.store.api.setDimensionItemOrder(dimId, newOrder);
 
-      // If the anchor is in the outline graph, place the new items there too
-      await this.placeCreatedAfter(axis, dimId, anchorEntry.item_id!, createdIds, after);
-
-      this.store.markDirty();
-      this.store.invalidateDimCache(dimId);
-      this.store.loadView(v.viewId);
-      this.store.refreshModel();
+        // If the anchor is in the outline graph, place the new items there too
+        await this.placeCreatedAfter(axis, dimId, anchorEntry.item_id!, createdIds, after);
+      });
     } catch (e: any) { await alertDialog("Insert Failed", e?.message || String(e)); }
   }
 
@@ -3430,11 +3462,7 @@ export class MultilevelGrid {
       }
     }
     try {
-      await this.store.api.createGroup(dimId, label.trim(), parentGroupId, itemIds.length ? itemIds : undefined);
-      this.store.markDirty();
-      this.store.invalidateDimCache(dimId);
-      await this.store.loadView(v.viewId);
-      this.store.refreshModel();
+      await this.mutateAndReload(dimId, () => this.store.api.createGroup(dimId, label.trim(), parentGroupId, itemIds.length ? itemIds : undefined));
     } catch (e: any) {
       await alertDialog("Create Group Failed", e?.message || String(e));
     }
@@ -3475,11 +3503,7 @@ export class MultilevelGrid {
     }
     if (!selectedItemIds.length) { await alertDialog("No Selection", "No items selected."); return; }
     try {
-      await this.store.api.moveItemsToGroup(dimId, selectedItemIds, group.node_id);
-      this.store.markDirty();
-      this.store.invalidateDimCache(dimId);
-      this.store.loadView(v.viewId);
-      this.store.refreshModel();
+      await this.mutateAndReload(dimId, () => this.store.api.moveItemsToGroup(dimId, selectedItemIds, group.node_id));
     } catch (e: any) { await alertDialog("Move Failed", e?.message || String(e)); }
   }
 
@@ -3509,11 +3533,7 @@ export class MultilevelGrid {
     }
     if (!selectedItemIds.length) { await alertDialog("No Selection", "No items selected."); return; }
     try {
-      await this.store.api.ungroupItems(dimId, selectedItemIds);
-      this.store.markDirty();
-      this.store.invalidateDimCache(dimId);
-      this.store.loadView(v.viewId);
-      this.store.refreshModel();
+      await this.mutateAndReload(dimId, () => this.store.api.ungroupItems(dimId, selectedItemIds));
     } catch (e: any) { await alertDialog("Ungroup Failed", e?.message || String(e)); }
   }
 
