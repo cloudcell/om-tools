@@ -217,6 +217,7 @@ export class MultilevelGrid {
     type: "leaf" | "group";
     axis: "row" | "col";
     index?: number;        // leaf entry index
+    blockPrefix?: string | null; // stacked-axis block key (stable across rebuilds)
     groupPath?: number[];  // group band outline path
     dimIdx?: number;       // dim index of the group (stacked mode)
     itemId?: string;       // leaf item id
@@ -2680,7 +2681,7 @@ export class MultilevelGrid {
     const rect = this.headerCellRect(axis, "leaf", index, 0, 0, 0);
     if (!rect) return;
     const input = this.headerEditInput(rect, curName);
-    this.headerEdit = { input, type: "leaf", axis, index, itemId: entry.item_id, dimId, origName: curName, committing: false };
+    this.headerEdit = { input, type: "leaf", axis, index, blockPrefix: this.entryBlockPrefix(entry), itemId: entry.item_id, dimId, origName: curName, committing: false };
     this.bindHeaderEditorKeys(input);
   }
 
@@ -2793,8 +2794,10 @@ export class MultilevelGrid {
       this.store.refreshModel();
       this.refresh();
       // The new item appears in every block on stacked axes — prefer the
-      // occurrence in the block the user was editing.
-      const prefix = this.leafBlockPrefix(he.axis, he.index!);
+      // occurrence in the block the user was editing. Use the prefix
+      // captured at edit start: he.index is stale after the rebuild
+      // (appended items widen every block that precedes the edited one).
+      const prefix = he.blockPrefix ?? this.leafBlockPrefix(he.axis, he.index!);
       const entries = this.entriesFor(he.axis);
       let idx = prefix === null ? -1
         : entries.findIndex((e) => e.item_id === newId && this.entryBlockPrefix(e) === prefix);
