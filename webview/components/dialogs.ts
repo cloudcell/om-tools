@@ -1,5 +1,5 @@
 import { el } from "../dom";
-import { MARK_COLOR_LABELS, MARK_COLOR_PRESETS, type MarkColorKey } from "../markColors";
+import { customMarkColor, MARK_COLOR_LABELS, MARK_COLOR_PRESETS, markColorToHex, type MarkColorKey } from "../markColors";
 import { AGGREGATE_SIGN_CHOICES, DEFAULT_OPTIONS, NEW_ITEM_NAME_CHOICES, type UiOptions } from "../../shared/messages";
 import type { OmApi } from "../api";
 
@@ -614,17 +614,26 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
     ]));
 
     // — Highlight colours —
-    // Curated preset swatches only, no free-form picker (HIG: a user-chosen
-    // colour must never break usability — preset alphas keep cell text
-    // readable and hue families distinct). "Default" restores the theme value.
+    // Preset swatches + a custom colour input. Custom colours go through
+    // customMarkColor which keeps the role's fixed alpha — the user chooses
+    // the hue, never the opacity, so a chosen colour can't bury cell text
+    // (HIG: a user-chosen colour must never break usability). "Default"
+    // restores the theme value.
     dlg.appendChild(el("div", { style: { fontSize: "13px", fontWeight: "600", margin: "2px 0 8px" } }, ["Highlight colours"]));
     const markPicked: Partial<Record<MarkColorKey, string>> = { ...(current.markColors ?? {}) };
-    const markRows: { key: MarkColorKey; btns: HTMLButtonElement[] }[] = [];
+    const markRows: { key: MarkColorKey; btns: HTMLButtonElement[]; customIn: HTMLInputElement }[] = [];
     for (const key of ["ruleWash", "ruleHatch", "cellFill", "cellHatch"] as MarkColorKey[]) {
       const meta = MARK_COLOR_LABELS[key];
       const btns: HTMLButtonElement[] = [];
+      const customIn = el("input", {
+        type: "color", title: "Custom colour — transparency is fixed so text stays readable", class: "mc-swatch mc-custom",
+        style: { width: "32px", height: "20px", padding: "0", border: "none", borderRadius: "5px", background: "none", cursor: "pointer", flexShrink: "0" },
+      }) as HTMLInputElement;
       const repaint = () => {
+        const cur = markPicked[key];
         for (const b of btns) b.style.boxShadow = b.dataset.sel === "1" ? "0 0 0 2px var(--accent)" : "inset 0 0 0 1px var(--hairline)";
+        customIn.style.boxShadow = cur !== undefined && !MARK_COLOR_PRESETS[key].includes(cur)
+          ? "0 0 0 2px var(--accent)" : "inset 0 0 0 1px var(--hairline)";
       };
       const mk = (value: string | undefined, bg: string | null, title: string, wide = false) => {
         const b = el("button", {
@@ -642,11 +651,23 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
       };
       mk(undefined, null, "Theme default", true);
       for (const preset of MARK_COLOR_PRESETS[key]) mk(preset, preset, preset);
-      markRows.push({ key, btns });
+      // Pre-fill the picker with the picked hue (custom or preset — alpha drops
+      // out), else a neutral blue — a bare input defaults to #000000 which would
+      // read as a chosen colour.
+      customIn.value = markColorToHex(markPicked[key] ?? MARK_COLOR_PRESETS[key][1]) ?? "#2a76d2";
+      customIn.addEventListener("input", () => {
+        const v = customMarkColor(key, customIn.value);
+        if (!v) return;
+        markPicked[key] = v;
+        for (const x of btns) x.dataset.sel = "0";
+        repaint();
+      });
+      markRows.push({ key, btns, customIn });
       dlg.appendChild(el("div", { style: { display: "flex", alignItems: "center", gap: "5px", fontSize: "13px", marginBottom: "8px" } }, [
         el("span", { style: { minWidth: "96px" } }, [meta.label]),
         ...btns,
-        el("span", { style: { fontSize: "11px", color: "var(--text-label)", marginLeft: "auto" } }, [meta.hint]),
+        customIn,
+        el("span", { style: { fontSize: "11px", color: "var(--text-label)", marginLeft: "auto", width: "118px", textAlign: "right", flexShrink: "0" } }, [meta.hint]),
       ]));
       repaint();
     }
@@ -774,9 +795,10 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
       tipsCb.checked = DEFAULT_OPTIONS.showTips;
       nameSelect.value = DEFAULT_OPTIONS.newItemNaming;
       for (const k of Object.keys(markPicked) as MarkColorKey[]) delete markPicked[k];
-      for (const { btns } of markRows) {
+      for (const { btns, customIn } of markRows) {
         for (const b of btns) b.dataset.sel = btns.indexOf(b) === 0 ? "1" : "0";
         for (const b of btns) b.style.boxShadow = b.dataset.sel === "1" ? "0 0 0 2px var(--accent)" : "inset 0 0 0 1px var(--hairline)";
+        customIn.style.boxShadow = "inset 0 0 0 1px var(--hairline)";
       }
       signTag.textContent = "(default)";
       nameTag.textContent = "(default)";

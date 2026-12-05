@@ -21,36 +21,50 @@ export const MARK_COLOR_LABELS: Record<MarkColorKey, { label: string; hint: stri
   cellHatch: { label: "Cell lines", hint: "diagonal lines on claiming rules" },
 };
 
-const HATCH_PRESETS = [
-  "rgba(80, 90, 110, 0.30)",
-  "rgba(42, 118, 210, 0.30)",
-  "rgba(38, 148, 86, 0.32)",
-  "rgba(204, 68, 68, 0.28)",
-  "rgba(146, 92, 216, 0.30)",
+/** Fixed opacity per role — the readability guardrail. Applies to presets AND
+ *  custom colours alike: the user chooses the hue, never the opacity, so a
+ *  chosen colour can never bury cell text or vanish entirely. */
+export const MARK_COLOR_ALPHAS: Record<MarkColorKey, number> = {
+  ruleWash: 0.16,
+  ruleHatch: 0.32,
+  cellFill: 0.30,
+  cellHatch: 0.32,
+};
+
+/** One shared hue family for every role — the same 5 swatches in the same
+ *  order on all four rows, distinguished only by the role's alpha. */
+const HUES = [
+  { name: "slate", r: 80, g: 90, b: 110 },
+  { name: "blue", r: 42, g: 118, b: 210 },
+  { name: "green", r: 38, g: 148, b: 86 },
+  { name: "amber", r: 204, g: 148, b: 32 },
+  { name: "purple", r: 146, g: 92, b: 216 },
 ];
 
-/** Curated palettes — the ONLY choices offered (HIG: a user-chosen colour must
- *  never break usability). Alphas are fixed low enough that cell text stays
- *  readable and hue families stay distinguishable from each other and from
- *  the hardvalue yellow. No free-form picker. */
 export const MARK_COLOR_PRESETS: Record<MarkColorKey, string[]> = {
-  ruleWash: [
-    "rgba(42, 118, 210, 0.14)",
-    "rgba(38, 148, 86, 0.16)",
-    "rgba(224, 158, 32, 0.20)",
-    "rgba(146, 92, 216, 0.16)",
-    "rgba(216, 84, 122, 0.16)",
-  ],
-  ruleHatch: HATCH_PRESETS,
-  cellFill: [
-    "rgba(42, 118, 210, 0.30)",
-    "rgba(38, 148, 86, 0.28)",
-    "rgba(224, 158, 32, 0.34)",
-    "rgba(146, 92, 216, 0.28)",
-    "rgba(216, 84, 122, 0.28)",
-  ],
-  cellHatch: HATCH_PRESETS,
+  ruleWash: HUES.map((h) => `rgba(${h.r}, ${h.g}, ${h.b}, ${MARK_COLOR_ALPHAS.ruleWash})`),
+  ruleHatch: HUES.map((h) => `rgba(${h.r}, ${h.g}, ${h.b}, ${MARK_COLOR_ALPHAS.ruleHatch})`),
+  cellFill: HUES.map((h) => `rgba(${h.r}, ${h.g}, ${h.b}, ${MARK_COLOR_ALPHAS.cellFill})`),
+  cellHatch: HUES.map((h) => `rgba(${h.r}, ${h.g}, ${h.b}, ${MARK_COLOR_ALPHAS.cellHatch})`),
 };
+
+/** `#rrggbb` → the role's guarded rgba (hue from the user, alpha fixed by the
+ *  role). Returns null on malformed input. */
+export function customMarkColor(key: MarkColorKey, hex: string): string | null {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return null;
+  const v = parseInt(m[1], 16);
+  return `rgba(${(v >> 16) & 255}, ${(v >> 8) & 255}, ${v & 255}, ${MARK_COLOR_ALPHAS[key]})`;
+}
+
+/** `rgba(r, g, b, a)` → `#rrggbb` (alpha dropped) for pre-filling the native
+ *  picker with a stored custom value; null when the string doesn't parse. */
+export function markColorToHex(value: string): string | null {
+  const m = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(value);
+  if (!m) return null;
+  const hex = (n: string) => Math.min(255, +n).toString(16).padStart(2, "0");
+  return `#${hex(m[1])}${hex(m[2])}${hex(m[3])}`;
+}
 
 /** Apply overrides on <html>: inline custom properties beat both :root theme
  *  blocks. Absent keys clear the override → theme default (per-theme values
