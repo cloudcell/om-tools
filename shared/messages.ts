@@ -221,6 +221,10 @@ export type UiTheme = "light" | "dark";
 export interface UiOptions {
   /** Pale-yellow fill + red corner triangle on hardvalue cells (Qt "hardnumber" style). */
   markHardvalues?: boolean;
+  /** Quantrix formula-coverage highlight: selecting a rule row shades the cells it
+   *  computes (wash), claims-but-loses (hatch), plus beaten-rule ranges (hatch);
+   *  selecting a cell hatches its claiming rules' pane rows. */
+  shadeSelectedRule?: boolean;
   /** Sign marking aggregate items in row/column headers, e.g. "Σ". */
   aggregateSign?: string;
   /** Show the AI Assistant panel toggle (om-tools-web). */
@@ -241,6 +245,7 @@ export interface UiOptions {
 /** What a fresh install uses — shown next to each control in the Options dialog. */
 export const DEFAULT_OPTIONS: Required<UiOptions> = {
   markHardvalues: true,
+  shadeSelectedRule: true,
   aggregateSign: "Σ",
   assistant: true,
   docking: true,

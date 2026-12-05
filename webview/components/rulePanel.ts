@@ -4,6 +4,7 @@ import { RuleDTO } from "../api";
 import { confirmDialog, alertDialog } from "./dialogs";
 import { materialIconSvg } from "../menuIcons";
 import { RULE_CHANNELS, computeRuleInfos, toggleChannel, type RuleInfo } from "../ruleInfo";
+import { claimantsForCell } from "../ruleMarks";
 import { CalcFlowView } from "./calcFlowView";
 
 /** RulePanel — bottom panel with 3 tabs: Rules, Calculation Flow, Circular References.
@@ -142,14 +143,29 @@ export class RulePanel {
     }
     content.appendChild(filterBar);
 
+    // Rule-shading (Phase E): while the last selection gesture was a cell, every
+    // rule whose mask covers that cell's addr hatches — uniformly, winner included
+    // (claimantsForCell is pure mask arithmetic). The focused row keeps .selected.
+    const grp = this.store.group(this.gid ?? this.store.state.focusedGroup);
+    if (grp?.selectedRuleId && !rules.some((r) => r.id === grp.selectedRuleId)) grp.selectedRuleId = null;
+    let claimants: Set<string> | null = null;
+    if (this.store.state.options.shadeSelectedRule && grp?.ruleMarkSource === "cell"
+        && v.selectedRow >= 0 && v.selectedCol >= 0 && v.cells) {
+      const cell = this.store.cellAtVisual(v, v.selectedRow, v.selectedCol);
+      if (cell?.addr) {
+        const atSlot = dimIds ? (dimIds.indexOf("@") >= 0 ? dimIds.indexOf("@") : null) : 0;
+        claimants = new Set(claimantsForCell(rules, cell.addr, atSlot));
+      }
+    }
+
     const shown = rules.map((rule, i) => ({ rule, info: infos[i] })).filter((x) => !this.selectedChannels.size || this.selectedChannels.has(x.info.channel));
     const list = el("div", { class: "rule-list" });
-    for (const x of shown) list.appendChild(this.renderRuleRow(x.rule, x.info));
+    for (const x of shown) list.appendChild(this.renderRuleRow(x.rule, x.info, grp?.selectedRuleId ?? null, claimants));
     if (!shown.length) list.appendChild(el("div", { class: "muted", style: { padding: "8px" } }, [rules.length ? "No rules in the selected channels." : "No rules. Use the rule bar above to create one."]));
     content.appendChild(list);
   }
 
-  private renderRuleRow(rule: RuleDTO, info: RuleInfo): HTMLElement {
+  private renderRuleRow(rule: RuleDTO, info: RuleInfo, selectedRuleId: string | null = null, claimants: Set<string> | null = null): HTMLElement {
     if (this.editingRuleId === rule.id) {
       const row = el("div", { class: "rule-row selected" });
       const input = el("input", { class: "rule-edit", type: "text", value: this.ruleToText(rule) }) as HTMLInputElement;
@@ -164,7 +180,12 @@ export class RulePanel {
     }
 
     // Two lines as in Qt: the rule, then its precedence status; the tooltip has mask, specificity and the precedence rules.
-    const row = el("div", { class: "rule-row" });
+    // Classes: .selected = pane focus (wash — wins over the claimant hatch via the
+    // ::before gate), .cell-claimant = the rule claims the selected cell (hatch).
+    const cls = "rule-row"
+      + (selectedRuleId === rule.id ? " selected" : "")
+      + (claimants?.has(rule.id) ? " cell-claimant" : "");
+    const row = el("div", { class: cls, tabindex: "0" });
     attachTooltip(row, info.tooltip);   // themed tooltip: a native title is dark inside a dark VS Code even in the light theme
     const grip = el("span", { class: "rule-grip", draggable: "true" }, ["⣿"]);
     grip.addEventListener("dragstart", (e) => { e.dataTransfer!.setData("text/rule-id", rule.id); e.dataTransfer!.effectAllowed = "move"; });
@@ -179,7 +200,14 @@ export class RulePanel {
     body.appendChild(el("div", { class: "rule-status" }, [info.status]));
     row.appendChild(body);
 
-    row.addEventListener("click", () => { /* select */ });
+    // Select = pane focus + grid coverage marks (re-click clears). Quantrix:
+    // clicking a formula line highlights "the cells that are affected by this
+    // formula"; the latch flips to "rule" so cell-gesture suppression ends.
+    const select = () => this.store.setRuleSelection(rule.id, this.gid);
+    row.addEventListener("click", select);
+    row.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(); }
+    });
     row.addEventListener("contextmenu", (e) => { e.preventDefault(); this.showRuleContextMenu(e, rule); });
     row.addEventListener("dragover", (e) => { e.preventDefault(); row.style.borderTop = "2px solid var(--accent)"; });
     row.addEventListener("dragleave", () => { row.style.borderTop = ""; });

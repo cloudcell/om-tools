@@ -86,6 +86,11 @@ over its newline-delimited JSON envelope socket protocol.
 - `set_cell_hardvalue_by_addr` addr is a list of item IDs in dimension order, **including
   the `@` channel first** (e.g. `["at_value", month_item_id, metric_item_id]`).
 - `delete_rule` uses `rule_id` only (no `cube_id`).
+- `view_rule_coverage` (rule shading): `{view_id, rule_id, row_keys, col_keys}` →
+  `{statuses[]}` row-major like `cell_range`, closed enum
+  `live|eclipsed|unreachable|masked|out`. The session layer routes it to the zig
+  `rule_coverage` RPC; the python runtime accepts both names. Engines lacking
+  it fall back to the client classifier (`webview/ruleMarks.ts`).
 - Calculation modes (engine `set_calculation_mode`/`get_calculation_mode`,
   surfaced as `calculation_mode_state`): `set_dep_tracking`/`get_dep_tracking`
   and `diagnostics_dependency_tracking_state` are legacy compat — superseded by

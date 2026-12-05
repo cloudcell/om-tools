@@ -4,6 +4,7 @@ import { el, clear, NOT_IN_MVP_TITLE } from "../dom";
 import { CellDTO, DimDetail } from "../api";
 import { PivotBar } from "./pivotBar";
 import { inputDialog, confirmDialog, alertDialog, pickDialog } from "./dialogs";
+import { classifyCellsForRule, type CellMark } from "../ruleMarks";
 
 // ---- Types ----
 interface AxisEntry {
@@ -99,7 +100,7 @@ export class MultilevelGrid {
     const el = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement | null;
     return el ? { left: el.scrollLeft, top: el.scrollTop } : null;
   }
-  root = el("div", { class: "center", tabindex: "0" }) as HTMLElement;
+  root = el("div", { class: "center ml-grid", tabindex: "0" }) as HTMLElement;
   private pivot = new PivotBar(this.store, this.gid);
   /** The pane this grid belongs to (its own, or the focused one when unscoped). */
   private effGid() { return this.gid ?? this.store.state.focusedGroup; }
@@ -113,6 +114,57 @@ export class MultilevelGrid {
   private colKeys: string[][] = [];
   private cells: CellDTO[] = [];
   private cellRowMap: number[] = [];  // grid row index -> cell data row index (-1 = placeholder)
+  /** Rule-coverage marks parallel to `cells` (null = shading off / suppressed). */
+  private cellMarks: CellMark[] | null = null;
+  /** Engine `view_rule_coverage` cache — single slot, keyed by view+rule+key
+   *  fingerprint (only the focused rule is ever queried). "unsupported" means
+   *  the engine lacks the RPC — probed once per grid instance, then the
+   *  client-side classifier stands alone (old engines degrade, never break). */
+  private ruleCoverageKey = "";
+  private ruleCoverageStatuses: string[] | null = null;
+  private ruleCoveragePending = "";
+  private ruleCoverageUnsupported = false;
+
+  /** Rule shading (plan-20261206): classify every data cell once per render
+   *  against the pane-focused rule — live wash / dormant+partner hatch.
+   *  Suppressed when the last selection gesture was a cell (latch), when the
+   *  option is off, or when no rule row is focused. Engine statuses, when the
+   *  RPC exists, sharpen live/dormant (unreachable/masked distinctions the
+   *  classifier can't see); the partner mark stays client-side. */
+  private computeRuleMarks(v: any): CellMark[] | null {
+    if (!this.store.state.options.shadeSelectedRule) return null;
+    const g = this.store.group(this.effGid());
+    if (!g?.selectedRuleId || g.ruleMarkSource === "cell") return null;
+    const rules = this.store.state.rules.filter((r) => r.cube_id === v.cubeId);
+    if (!rules.length) return null;
+    const order = this.store.state.ruleOrder;
+    const pos = (id: string) => { const i = order.indexOf(id); return i < 0 ? order.length : i; };
+    const sorted = rules.map((r, i) => ({ r, i })).sort((a, b) => pos(a.r.id) - pos(b.r.id) || a.i - b.i).map((x) => x.r);
+    const dimIds = this.store.cubeDimensionIds(v.cubeId);
+    const atSlot = dimIds ? (dimIds.indexOf("@") >= 0 ? dimIds.indexOf("@") : null) : 0;
+    const marks = classifyCellsForRule(sorted, g.selectedRuleId, this.cells, atSlot);
+    const eng = this.engineCoverageMarks(v, g.selectedRuleId);
+    if (eng && eng.length === marks.length) for (let i = 0; i < marks.length; i++) if (marks[i] !== "partner") marks[i] = eng[i];
+    return marks;
+  }
+
+  /** Engine statuses for the focused rule → marks, same indexing as `cells`.
+   *  Fires the RPC once per (view, rule, keys) fingerprint; until it lands the
+   *  classifier renders alone and a refresh applies the statuses on arrival. */
+  private engineCoverageMarks(v: any, ruleId: string): CellMark[] | null {
+    const key = `${v.viewId}|${ruleId}|${this.rowKeys.length}x${this.colKeys.length}`;
+    if (this.ruleCoverageKey === key && this.ruleCoverageStatuses) {
+      const s = this.ruleCoverageStatuses;
+      return s.map((st) => st === "live" ? "live" : st === "eclipsed" ? "dormant" : "out");
+    }
+    if (this.ruleCoverageUnsupported || this.ruleCoveragePending === key) return null;
+    this.ruleCoveragePending = key;
+    this.store.api.ruleCoverage(v.viewId, ruleId, this.rowKeys, this.colKeys)
+      .then((r) => { this.ruleCoverageKey = key; this.ruleCoverageStatuses = r.statuses; this.refresh(); })
+      .catch(() => { this.ruleCoverageUnsupported = true; })
+      .finally(() => { if (this.ruleCoveragePending === key) this.ruleCoveragePending = ""; });
+    return null;
+  }
   private cellColMap: number[] = [];  // grid col index -> cell data col index (-1 = placeholder)
   private rowBands: Band[] = [];
   private colBands: Band[] = [];
@@ -295,6 +347,10 @@ export class MultilevelGrid {
       return;
     }
 
+    // Rule-mark latch: re-derived every full render so a "cell" latch survives
+    // unrelated rebuilds (marks stay suppressed until a rule-row gesture).
+    this.root.classList.toggle("cell-active",
+      this.store.group(this.effGid())?.ruleMarkSource === "cell");
     // Build the multilevel grid
     this.buildGrid(v);
     this.renderGrid(gridMount);
@@ -325,6 +381,7 @@ export class MultilevelGrid {
     this.rowKeys = v.rowKeys;
     this.colKeys = v.colKeys;
     this.cells = v.cells.cells;
+    this.cellMarks = this.computeRuleMarks(v);
     this.selRow = v.selectedRow;
     this.selCol = v.selectedCol;
     this.selMode = v.selMode;
@@ -1418,11 +1475,13 @@ export class MultilevelGrid {
         const kind = cell.kind || "empty";
         const disp = cell.display_value ?? "";
         const markHard = this.store.state.options.markHardvalues && cell.explain?.source === "override";
+        const ruleMark = this.cellMarks?.[cellR * this.colKeys.length + cellC];
 
         const cls = ["ml-cell", kind];
         if (isSel) cls.push("selected");
         if (kind === "error") cls.push("error");
         if (markHard) cls.push("hardnumber");
+        if (ruleMark && ruleMark !== "out") cls.push(`rule-${ruleMark}`);
 
         const cellEl = el("div", { class: cls.join(" "), style: {
           position: "absolute", left: x + "px", top: y + "px",
@@ -1515,6 +1574,10 @@ export class MultilevelGrid {
   private updateSelectionPaint() {
     const v = this.store.viewOf(this.gid);
     if (!v) return;
+    // Rule-mark latch: a cell gesture suppresses coverage marks without a
+    // rebuild — the CSS gate hides the ::before overlays instantly.
+    this.root.classList.toggle("cell-active",
+      this.store.group(this.effGid())?.ruleMarkSource === "cell");
     this.selRow = v.selectedRow;
     this.selCol = v.selectedCol;
     this.selMode = v.selMode;

@@ -40,18 +40,30 @@ export interface RuleInfo {
   tooltip: string;
 }
 
-type Mask = (string | null)[];
+export type Mask = (string | null)[];
 
 /** Qt `_normalize_mask`: an implied channel (`null` in the `@` slot) counts as `@.value`, so a rule that names
  *  `@.value` and one that does not compare as equals, as in the engine's `_effective_rule_mask`. */
-function normalizeMask(mask: Mask, atSlot: number | null): Mask {
+export function normalizeMask(mask: Mask, atSlot: number | null): Mask {
   if (atSlot === null || !mask.length) return mask;
   if (atSlot < mask.length && mask[atSlot] == null) { const m = mask.slice(); m[atSlot] = "at_value"; return m; }
   return mask;
 }
 
+/** Slot-wise coverage of a normalized mask over a cell addr: `mask[i] == null || mask[i] == addr[i]` over
+ *  `max(mask.length, addr.length)` slots. An EMPTY mask covers EVERYTHING — generic rules claim every cell
+ *  (deliberate asymmetry with `masksOverlap([]) → false`, which is about pair-conflict, not coverage). */
+export function maskCoversAddr(normalizedMask: Mask, addr: string[]): boolean {
+  const n = Math.max(normalizedMask.length, addr.length);
+  for (let i = 0; i < n; i++) {
+    const m = normalizedMask[i] ?? null;
+    if (m !== null && m !== addr[i]) return false;
+  }
+  return true;
+}
+
 /** Qt `_masks_overlap`: can the two masks match the same address? Unknown masks never overlap. */
-function masksOverlap(a: Mask, b: Mask): boolean {
+export function masksOverlap(a: Mask, b: Mask): boolean {
   if (!a.length || !b.length) return false;
   const n = Math.max(a.length, b.length);
   for (let i = 0; i < n; i++) {

@@ -600,6 +600,18 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
       hvDefault,
     ]));
 
+    // — Shade cells for the selected rule —
+    const srCb = document.createElement("input");
+    srCb.type = "checkbox"; srCb.checked = current.shadeSelectedRule;
+    const srDefault = el("span", { style: { fontSize: "11px", color: "var(--text-label)", marginLeft: "auto" } },
+      [`default: ${DEFAULT_OPTIONS.shadeSelectedRule ? "on" : "off"}`]);
+    dlg.appendChild(el("label", { style: { display: "flex", gap: "6px", alignItems: "center", fontSize: "13px", marginBottom: "12px", cursor: "pointer" } }, [
+      srCb,
+      document.createTextNode("Shade cells for the selected rule"),
+      el("span", { style: { fontSize: "11px", color: "var(--text-label)" } }, ["wash + hatch marks"]),
+      srDefault,
+    ]));
+
     // — Aggregate sign —
     const signSelect = document.createElement("select");
     Object.assign(signSelect.style, { boxSizing: "border-box", padding: "4px 8px", background: "var(--input-bg)", border: "1px solid var(--dlg-border)", borderRadius: "6px", fontSize: "13px", fontFamily: "inherit" });
@@ -715,6 +727,7 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
       autoRb.checked = true;
       manualRb.checked = false;
       hvCb.checked = DEFAULT_OPTIONS.markHardvalues;
+      srCb.checked = DEFAULT_OPTIONS.shadeSelectedRule;
       signSelect.value = DEFAULT_OPTIONS.aggregateSign;
       aiCb.checked = DEFAULT_OPTIONS.assistant;
       dockCb.checked = DEFAULT_OPTIONS.docking;
@@ -734,7 +747,7 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
     const done = (v: { options: UiOptions; calculationMode: "automatic" | "manual" } | null) => { closeOverlay(); resolve(v); };
     cancelBtn.addEventListener("click", () => done(null));
     okBtn.addEventListener("click", () => done({
-      options: { markHardvalues: hvCb.checked, aggregateSign: signSelect.value, assistant: aiCb.checked, docking: dockCb.checked, advancedPanels: advCb.checked, showTips: tipsCb.checked, newItemNaming: nameSelect.value },
+      options: { markHardvalues: hvCb.checked, shadeSelectedRule: srCb.checked, aggregateSign: signSelect.value, assistant: aiCb.checked, docking: dockCb.checked, advancedPanels: advCb.checked, showTips: tipsCb.checked, newItemNaming: nameSelect.value },
       calculationMode: manualRb.checked ? "manual" : "automatic",
     }));
     dlg.addEventListener("keydown", (e) => {

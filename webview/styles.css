@@ -78,6 +78,8 @@
   --ml-current: rgb(80, 80, 80);
   --ml-error: #cc0000;
   --ml-shade: rgba(0, 0, 0, 0.10);
+  --ml-rule-live-wash: rgba(42, 118, 210, 0.10);
+  --ml-rule-dormant-hatch: rgba(0, 0, 0, 0.14);
   --hover-soft: #f0f4fa;
   --dirty: #c04000;
   /* Pivot: frame, zones, dimension chips, drop targets (T-039 D5). */
@@ -200,6 +202,8 @@
   --ml-current: #e6e9f0;
   --ml-error: #ff6b6b;
   --ml-shade: rgba(255, 255, 255, 0.08);
+  --ml-rule-live-wash: rgba(96, 150, 230, 0.16);
+  --ml-rule-dormant-hatch: rgba(255, 255, 255, 0.14);
   --hover-soft: #232836;
   --dirty: #ff8a50;
   --pv-bg: #14161b;
@@ -1087,9 +1091,19 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   padding: 2px 8px;
   border-bottom: 1px solid var(--hairline);
   cursor: pointer;
+  position: relative; /* anchors the .cell-claimant ::before hatch overlay */
 }
 .rule-row:hover { background: var(--hover-soft); }
 .rule-row.selected { background: var(--selection); color: #fff; }
+/* Claimant hatch (plan-20261206): the rule's mask covers the selected cell —
+   every claimant hatches uniformly, winner included. The focused row keeps
+   the wash: .selected suppresses the overlay. */
+.rule-row.cell-claimant::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: repeating-linear-gradient(-45deg,
+    var(--ml-rule-dormant-hatch) 0 1px, transparent 1px 5px);
+}
+.rule-row.cell-claimant.selected::before { content: none; }
 .rule-row .rule-grip { color: var(--rule-grip); cursor: grab; }
 /* Number (the `#N` of the status lines) and the two-line body: the rule, then its precedence status (issue #7). */
 .rule-row .rule-num { flex-shrink: 0; min-width: 22px; text-align: right; color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -1302,6 +1316,26 @@ body.ml-resizing, body.ml-resizing * { cursor: col-resize !important; }
 .ml-cell.selected { background-color: var(--ml-sel-bg) !important; color: var(--ml-sel-fg) !important; }
 .ml-cell.error { color: var(--ml-error) !important; }
 .ml-cell.text { justify-content: flex-start !important; }
+
+/* ---- Rule coverage marks (plan-20261206) ----
+   ::before overlays so the cell's own background, selection, and hardnumber
+   styling stay untouched; the overlay sits above the text but below the
+   hardnumber triangle (a later sibling in the cell). */
+.ml-cell.rule-live::before,
+.ml-cell.rule-dormant::before,
+.ml-cell.rule-partner::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+}
+.ml-cell.rule-live::before { background: var(--ml-rule-live-wash); }
+.ml-cell.rule-dormant::before,
+.ml-cell.rule-partner::before {
+  background: repeating-linear-gradient(-45deg,
+    var(--ml-rule-dormant-hatch) 0 1px, transparent 1px 5px);
+}
+/* The selected cell and the cell-gesture latch (.ml-grid.cell-active)
+   suppress all coverage marks. */
+.ml-cell.selected::before,
+.ml-grid.cell-active .ml-cell::before { content: none; }
 
 /* ---- Matrix grid ---- */
 .grid-wrap { flex: 1; overflow: auto; position: relative; background: #fff; }
