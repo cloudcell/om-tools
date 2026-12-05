@@ -552,7 +552,7 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
     clear(ov);
     const dlg = el("div", { class: "dlg dlg-options", role: "dialog", "aria-label": "Options", style: {
       background: "var(--popup-bg)", borderRadius: "10px", padding: "20px",
-      minWidth: "360px", maxWidth: "440px", boxShadow: "var(--dlg-shadow)",
+      minWidth: "420px", maxWidth: "480px", boxShadow: "var(--dlg-shadow)",
       fontFamily: "-apple-system, system-ui, sans-serif",
     } }) as HTMLElement;
     dlg.appendChild(el("div", { style: { fontSize: "13px", fontWeight: "600", marginBottom: "12px", color: "var(--dlg-title)" } }, ["Options"]));
@@ -627,7 +627,7 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
       const btns: HTMLButtonElement[] = [];
       const customIn = el("input", {
         type: "color", title: "Custom colour — transparency is fixed so text stays readable", class: "mc-swatch mc-custom",
-        style: { width: "32px", height: "20px", padding: "0", border: "none", borderRadius: "5px", background: "none", cursor: "pointer", flexShrink: "0" },
+        style: { width: "20px", height: "20px", padding: "0", border: "1px dashed var(--hairline)", borderRadius: "5px", background: "none", cursor: "pointer", flexShrink: "0" },
       }) as HTMLInputElement;
       const repaint = () => {
         const cur = markPicked[key];
