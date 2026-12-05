@@ -254,5 +254,5 @@ export function resolveTsRuntime(extensionDir: string, runtimeDir?: string | nul
     }
     throw new Error(runtimeDir
         ? `ts_runtime not built at ${runtimeDir} — run npm install && npm run build in that checkout`
-        : "ts_runtime not bundled — run npm run build (needs ../ts_runtime or OM_TS_RUNTIME_DIR)");
+        : "ts_runtime not bundled — run npm run build (needs ../om-runtime-ts or OM_TS_RUNTIME_DIR)");
 }

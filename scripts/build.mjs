@@ -79,11 +79,11 @@ await build({
   entryPoints: ["bridge/server.ts"], bundle: true, platform: "node", format: "cjs",
   external: ["ws"], outfile: "dist/bridge.js",
 });
-// TS runtime (canonical source: a sibling ts_runtime checkout). Bundled into dist/ so
-// the vsix ships self-contained; OM_TS_RUNTIME_DIR overrides the checkout.
+// TS runtime (canonical source: the om-runtime-ts sibling checkout). Bundled
+// into dist/ so the vsix ships self-contained; OM_TS_RUNTIME_DIR overrides the checkout.
 // Absent on machines without the checkout (e.g. CI): build a socket-only
 // extension — embedded mode then needs omCore.tsRuntimePath at runtime.
-const tsRuntimeDir = process.env.OM_TS_RUNTIME_DIR || "../ts_runtime";
+const tsRuntimeDir = process.env.OM_TS_RUNTIME_DIR || "../om-runtime-ts";
 const wasmSrc = [`${tsRuntimeDir}/assets/om_engine.wasm`, `${tsRuntimeDir}/dist/om_engine.wasm`, "engine/om_engine.wasm"].find(existsSync);
 let tsBundled = false;
 let tsrVersion = null;

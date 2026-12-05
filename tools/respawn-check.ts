@@ -3,7 +3,7 @@ import { EmbeddedBackend } from "../src/backend";
 // queries revive with a fresh_runtime marker, mutations error (never replayed),
 // and events keep flowing on the respawned engine.
 // Run: npm run test:respawn   (needs a built ts_runtime — OM_TS_RUNTIME_DIR override)
-const DIST = `${process.env.OM_TS_RUNTIME_DIR || "../ts_runtime"}/dist`;
+const DIST = `${process.env.OM_TS_RUNTIME_DIR || "../om-runtime-ts"}/dist`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function main() {

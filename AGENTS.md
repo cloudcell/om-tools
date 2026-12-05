@@ -1,5 +1,14 @@
 # OM Core VSCode Extension — project notes
 
+## Documentation — read this first
+
+**Doc hub:** `docs/INDEX.md` in the main engine repository — the single
+entry point for all project documentation across repos. Canonical
+standards/architecture/handbook (`a-*`, `b-*`, `c-*`) live there; the
+vendored copy under `docs/` here may lag — the canonical tree wins.
+Project docs here: `docs/design-guidelines.md`, `docs/design-rules.md`,
+`docs/e-plans`, `docs/i-reviews`, `docs/h-decisions`.
+
 ## What this is
 A VSCode/VSCodium extension that replicates the OM Core GUI (originally a PySide6/Qt app in
 om-core `lib_gui`) as a webview, and connects to the **real** om-core runtime
