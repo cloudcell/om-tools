@@ -1100,9 +1100,10 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 }
 .rule-row:hover { background: var(--hover-soft); }
 .rule-row.selected { background: var(--selection); color: var(--selection-text); }
-/* Claimant hatch (plan-20261206): the rule's mask covers the selected cell —
-   every claimant hatches uniformly, winner included. The focused row keeps
-   the wash: .selected suppresses the overlay. */
+/* Claimant hatch (plan-20261206): the rule's mask covers the selected cell
+   but the rule doesn't compute it — dormant claimants only; a unique/winner
+   claim paints nothing. The focused row keeps the wash: .selected suppresses
+   the overlay. */
 .rule-row.cell-claimant::before {
   content: ""; position: absolute; inset: 0; pointer-events: none;
   /* Diagonal hairlines as an SVG mask tile: the browser rasterizes the tile at

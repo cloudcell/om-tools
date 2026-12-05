@@ -66,6 +66,15 @@ function winnerId(cell: CellDTO, metas: RuleMetaWithBody[]): string | null {
   return metas.find((m) => m.body === body)?.id ?? null;
 }
 
+/** The rule that computed `cell` (explain attribution), or null when the cell
+ *  isn't rule-computed (hardvalue/input) or the winner can't be resolved. */
+export function computingRuleForCell(
+  rules: RuleDTO[], cell: CellDTO, atSlot: number | null,
+): string | null {
+  const metas: RuleMetaWithBody[] = ruleMeta(rules, atSlot).map((m, i) => ({ ...m, body: norm(rules[i].expression) }));
+  return winnerId(cell, metas);
+}
+
 /** Grid direction — one call per render; returns marks parallel to `cells`
  *  (row-major, same indexing as cell_range). `rules` must be the pane's
  *  cube-scoped list in evaluation order; `atSlot` is the `@` index in the
@@ -90,12 +99,24 @@ export function classifyCellsForRule(
   });
 }
 
-/** Pane direction — rule ids whose normalized mask covers `addr` (uniform
- *  hatch, no winner distinction: every claimant is marked alike). */
+/** Pane direction — rule ids whose normalized mask covers `addr` (all
+ *  claimants, winner included — mask arithmetic only, no explain data). */
 export function claimantsForCell(
   rules: RuleDTO[], addr: string[], atSlot: number | null,
 ): string[] {
   return ruleMeta(rules, atSlot)
     .filter((m) => maskCoversAddr(m.mask, addr))
     .map((m) => m.id);
+}
+
+/** Pane direction for the live UI — claimants minus the computing rule: a
+ *  row hatches only when its rule covers the selected cell but another rule
+ *  wins it there (dormant claimant). A unique/winner claim paints nothing —
+ *  "the rule is unique, yet it's shaded" is noise, not signal. Hardvalues and
+ *  uncomputed cells keep all claimants hatched (they claim but don't win). */
+export function dormantClaimantsForCell(
+  rules: RuleDTO[], cell: CellDTO, atSlot: number | null,
+): string[] {
+  const winner = computingRuleForCell(rules, cell, atSlot);
+  return claimantsForCell(rules, cell.addr || [], atSlot).filter((id) => id !== winner);
 }

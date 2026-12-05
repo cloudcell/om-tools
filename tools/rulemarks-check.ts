@@ -4,7 +4,7 @@
  * with r2, later eval order → r3 eclipses r2 at Total×Total).
  * Run: esbuild --bundle --platform=node + node.
  */
-import { classifyCellsForRule, claimantsForCell } from "../webview/ruleMarks";
+import { classifyCellsForRule, claimantsForCell, dormantClaimantsForCell } from "../webview/ruleMarks";
 import { maskCoversAddr, masksOverlap } from "../webview/ruleInfo";
 import type { CellDTO, RuleDTO } from "../webview/api";
 
@@ -74,6 +74,15 @@ ok(masksOverlap([], []) === false, "masksOverlap([]) false — empty mask overla
   ok(claimantsForCell(rules, cLeaf.addr, AT).join(",") === "r1", "claimants: leaf claimed by r1 only");
   ok(claimantsForCell(rules, cTotTot.addr, AT).join(",") === "r1,r2,r3", "claimants: Total×Total claimed by all three");
   ok(claimantsForCell(rules, cChTot.addr, AT).join(",") === "r1,r2", "claimants: Channel.Total×leaf by r1+r2");
+}
+
+// ---- Pane hatch = dormant claimants only (user review): the winner never
+// hatches — a unique claim paints nothing; contested cells hatch only losers ----
+{
+  ok(dormantClaimantsForCell(rules, cLeaf, AT).join(",") === "", "dormant: unique winner r1 → no hatch (COGS case)");
+  ok(dormantClaimantsForCell(rules, cChTot, AT).join(",") === "r1", "dormant: r2 wins → only r1 hatches");
+  ok(dormantClaimantsForCell(rules, cTotTot, AT).join(",") === "r1,r2", "dormant: r3 wins → r1+r2 hatch");
+  ok(dormantClaimantsForCell(rules, cHard, AT).join(",") === "r1,r2,r3", "dormant: hardvalue → all claimants hatch (none wins)");
 }
 
 console.log(fail === 0 ? `\n${pass} passed` : `\n${pass} passed, ${fail} FAILED`);

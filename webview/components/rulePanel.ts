@@ -4,7 +4,7 @@ import { RuleDTO } from "../api";
 import { confirmDialog, alertDialog } from "./dialogs";
 import { materialIconSvg } from "../menuIcons";
 import { RULE_CHANNELS, computeRuleInfos, toggleChannel, type RuleInfo } from "../ruleInfo";
-import { claimantsForCell } from "../ruleMarks";
+import { dormantClaimantsForCell } from "../ruleMarks";
 import { CalcFlowView } from "./calcFlowView";
 
 /** RulePanel — bottom panel with 3 tabs: Rules, Calculation Flow, Circular References.
@@ -144,8 +144,9 @@ export class RulePanel {
     content.appendChild(filterBar);
 
     // Rule-shading (Phase E): while the last selection gesture was a cell, every
-    // rule whose mask covers that cell's addr hatches — uniformly, winner included
-    // (claimantsForCell is pure mask arithmetic). The focused row keeps .selected.
+    // rule whose mask covers that cell's addr but doesn't compute it hatches —
+    // dormant claimants only (dormantClaimantsForCell subtracts the winner; a
+    // unique claim paints nothing). The focused row keeps .selected.
     const grp = this.store.group(this.gid ?? this.store.state.focusedGroup);
     if (grp?.selectedRuleId && !rules.some((r) => r.id === grp.selectedRuleId)) grp.selectedRuleId = null;
     let claimants: Set<string> | null = null;
@@ -154,7 +155,7 @@ export class RulePanel {
       const cell = this.store.cellAtVisual(v, v.selectedRow, v.selectedCol);
       if (cell?.addr) {
         const atSlot = dimIds ? (dimIds.indexOf("@") >= 0 ? dimIds.indexOf("@") : null) : 0;
-        claimants = new Set(claimantsForCell(rules, cell.addr, atSlot));
+        claimants = new Set(dormantClaimantsForCell(rules, cell, atSlot));
       }
     }
 
