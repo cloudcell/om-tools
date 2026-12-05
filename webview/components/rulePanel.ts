@@ -183,11 +183,13 @@ export class RulePanel {
     }
 
     // Two lines as in Qt: the rule, then its precedence status; the tooltip has mask, specificity and the precedence rules.
-    // Classes: .selected = pane focus OR the selected cell's computing rule
-    // (solid wash — wins over the claimant hatch via the ::before gate),
-    // .cell-claimant = the rule covers but doesn't compute the cell (hatch).
+    // Classes: .selected = pane focus (rule-highlight wash) OR the selected
+    // cell's computing rule (+ .cell-winner → cell-highlight wash; both win
+    // over the claimant hatch via the ::before gate). .cell-claimant = the
+    // rule covers but doesn't compute the cell (hatch).
     const cls = "rule-row"
       + (selectedRuleId === rule.id || cellWinnerId === rule.id ? " selected" : "")
+      + (cellWinnerId === rule.id ? " cell-winner" : "")
       + (claimants?.has(rule.id) ? " cell-claimant" : "");
     const row = el("div", { class: cls, tabindex: "0" });
     attachTooltip(row, info.tooltip);   // themed tooltip: a native title is dark inside a dark VS Code even in the light theme

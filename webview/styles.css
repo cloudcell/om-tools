@@ -1104,7 +1104,12 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   position: relative; /* anchors the .cell-claimant ::before hatch overlay */
 }
 .rule-row:hover { background: var(--hover-soft); }
-.rule-row.selected { background: var(--selection); color: var(--selection-text); }
+/* Selected rule row — the wash follows the mark colour family of the gesture
+   that produced it: a pane click paints the focused rule in the rule-highlight
+   colour (its computed cells share the tint); a cell click paints the winning
+   rule in the cell-highlight colour (the selected cell shares the tint). */
+.rule-row.selected { background: var(--ml-rule-live-wash); color: var(--selection-text); }
+.rule-row.selected.cell-winner { background: var(--ml-cell-selection); }
 /* Claimant hatch (plan-20261206): the rule's mask covers the selected cell
    but the rule doesn't compute it — dormant claimants only; a unique/winner
    claim paints nothing. The focused row keeps the wash: .selected suppresses
