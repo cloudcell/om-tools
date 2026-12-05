@@ -633,8 +633,10 @@ function createEngineSession(om, hooks) {
           const res = results[i];
           const value = res && typeof res === "object" ? res.value ?? null : res;
           const empty = value === null || value === void 0;
-          const ruleCovered = res != null && typeof res === "object" && (res.source === "rule" || res.source === "cell_rule");
-          const source = stored && storedFlags[i] ? "override" : ruleCovered ? "rule" : empty ? "empty" : stored ? "input" : "rule";
+          const tagged = res != null && typeof res === "object" ? res.source : void 0;
+          const ruleCovered = tagged === "rule" || tagged === "cell_rule" || tagged === "override";
+          const fallback = stored && storedFlags[i] ? "override" : ruleCovered ? "rule" : empty ? "empty" : stored ? "input" : "rule";
+          const source = tagged ?? fallback;
           cells.push({
             view_id: p.view_id,
             cube_id: vd.cube_id ?? "",
