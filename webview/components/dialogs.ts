@@ -1,5 +1,5 @@
 import { el } from "../dom";
-import { AGGREGATE_SIGN_CHOICES, DEFAULT_OPTIONS, type UiOptions } from "../../shared/messages";
+import { AGGREGATE_SIGN_CHOICES, DEFAULT_OPTIONS, NEW_ITEM_NAME_CHOICES, type UiOptions } from "../../shared/messages";
 import type { OmApi } from "../api";
 
 /** HIG-compliant dialog helpers.
@@ -654,6 +654,24 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
       advDefault,
     ]));
 
+    // — New item names —
+    const nameSelect = document.createElement("select");
+    Object.assign(nameSelect.style, { boxSizing: "border-box", padding: "4px 8px", background: "var(--input-bg)", border: "1px solid var(--dlg-border)", borderRadius: "6px", fontSize: "13px", fontFamily: "inherit" });
+    for (const c of NEW_ITEM_NAME_CHOICES) {
+      const op = document.createElement("option");
+      op.value = c.value;
+      op.textContent = c.value === DEFAULT_OPTIONS.newItemNaming ? `${c.label} (default)` : c.label;
+      nameSelect.appendChild(op);
+    }
+    nameSelect.value = NEW_ITEM_NAME_CHOICES.some((c) => c.value === current.newItemNaming)
+      ? current.newItemNaming : DEFAULT_OPTIONS.newItemNaming;
+    const nameTag = defaultTag(nameSelect.value === DEFAULT_OPTIONS.newItemNaming);
+    dlg.appendChild(el("div", { style: { display: "flex", gap: "8px", alignItems: "center", fontSize: "13px", marginBottom: "16px" } }, [
+      el("span", {}, ["New item names"]),
+      nameSelect,
+      nameTag,
+    ]));
+
     // — Contextual tips —
     const tipsCb = document.createElement("input");
     tipsCb.type = "checkbox"; tipsCb.checked = current.showTips;
@@ -702,16 +720,21 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
       dockCb.checked = DEFAULT_OPTIONS.docking;
       advCb.checked = DEFAULT_OPTIONS.advancedPanels;
       tipsCb.checked = DEFAULT_OPTIONS.showTips;
+      nameSelect.value = DEFAULT_OPTIONS.newItemNaming;
       signTag.textContent = "(default)";
+      nameTag.textContent = "(default)";
     });
     signSelect.addEventListener("change", () => {
       signTag.textContent = signSelect.value === DEFAULT_OPTIONS.aggregateSign ? "(default)" : "";
+    });
+    nameSelect.addEventListener("change", () => {
+      nameTag.textContent = nameSelect.value === DEFAULT_OPTIONS.newItemNaming ? "(default)" : "";
     });
 
     const done = (v: { options: UiOptions; calculationMode: "automatic" | "manual" } | null) => { closeOverlay(); resolve(v); };
     cancelBtn.addEventListener("click", () => done(null));
     okBtn.addEventListener("click", () => done({
-      options: { markHardvalues: hvCb.checked, aggregateSign: signSelect.value, assistant: aiCb.checked, docking: dockCb.checked, advancedPanels: advCb.checked, showTips: tipsCb.checked },
+      options: { markHardvalues: hvCb.checked, aggregateSign: signSelect.value, assistant: aiCb.checked, docking: dockCb.checked, advancedPanels: advCb.checked, showTips: tipsCb.checked, newItemNaming: nameSelect.value },
       calculationMode: manualRb.checked ? "manual" : "automatic",
     }));
     dlg.addEventListener("keydown", (e) => {

@@ -232,6 +232,10 @@ export interface UiOptions {
   advancedPanels?: boolean;
   /** Contextual first-use tips (T-tips). Managed in Tools → Options and Help → Show Tips. */
   showTips?: boolean;
+  /** How auto-created dimension items are named (header Enter-create, Insert
+   *  Relative, paste growth). Names only — item ids are always engine uuids.
+   *  See NEW_ITEM_NAME_CHOICES. */
+  newItemNaming?: string;
 }
 
 /** What a fresh install uses — shown next to each control in the Options dialog. */
@@ -242,7 +246,17 @@ export const DEFAULT_OPTIONS: Required<UiOptions> = {
   docking: true,
   advancedPanels: false,
   showTips: true,
+  newItemNaming: "random5",
 };
+
+/** Auto-created dimension-item naming schemas offered in Tools → Options.
+ *  All produce space-free names (names flow into rule expressions and
+ *  copy/paste surfaces). The first entry is the default. */
+export const NEW_ITEM_NAME_CHOICES: { value: string; label: string }[] = [
+  { value: "random5", label: "Random code — x3k9q" },
+  { value: "itemN", label: "Item + number — Item1, Item2" },
+  { value: "dimN", label: "Dimension + number — Metric4" },
+];
 
 /** Aggregate-sign choices offered in Tools → Options. The first entry is the default. */
 export const AGGREGATE_SIGN_CHOICES: { value: string; label: string }[] = [

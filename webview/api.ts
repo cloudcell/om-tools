@@ -216,7 +216,7 @@ export class OmApi {
   createAggregateItem(dimId: string, groupNodeId: string, name: string) { return this.t.request("command", { command_id: "create_aggregate_item", params: { dim_id: dimId, group_node_id: groupNodeId, name } }); }
   ensureGroupInGraph(dimId: string, label: string, children: any[], parentGroupId?: string) { return this.t.request("command", { command_id: "ensure_group_in_graph", params: { dim_id: dimId, label, children, parent_group_id: parentGroupId ?? null } }); }
   createDimensionItemsBatch(entries: { dim_id: string; name: string; position?: string }[]) { return this.t.request("command", { command_id: "create_dimension_items_batch", params: { entries } }); }
-  setRangeValues(viewId: string, top: number, left: number, values: any[][]) { return this.t.request("command", { command_id: "set_range_values", params: { view_id: viewId, top, left, values } }); }
+  setRangeValues(viewId: string, top: number, left: number, values: any[][], grow?: { row?: { dim_id: string; names: string[] }; col?: { dim_id: string; names: string[] } }) { return this.t.request("command", { command_id: "set_range_values", params: { view_id: viewId, top, left, values, ...(grow ? { grow } : {}) } }); }
   runExcelImport(path: string) { return this.t.request("command", { command_id: "run_excel_import", params: { path } }); }
   setViewColWidth(viewId: string, colIndex: number, width: number) { return this.t.request("command", { command_id: "set_view_col_width", params: { view_id: viewId, col_index: colIndex, width } }); }
   setViewRowHeaderWidth(viewId: string, depthOrIndex: number, width: number) { return this.t.request("command", { command_id: "set_view_row_header_width", params: { view_id: viewId, depth_or_index: depthOrIndex, width } }); }

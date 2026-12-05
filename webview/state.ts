@@ -1,7 +1,8 @@
 import { OmApi, DimSummary, DimDetail, CubeSummary, ViewSummary, ViewDetail, CellRangeDTO, RuleDTO, WorkspaceSummary, CellDTO } from "./api";
 import { mark as rpcMark, measure as rpcMeasure } from "./rpcStats";
 import { formatCellValue } from "./formatting";
-import { alertDialog } from "./components/dialogs";
+import { alertDialog, confirmDialog } from "./components/dialogs";
+import { newItemName } from "./itemNames";
 import { DEFAULT_DOCK, DEFAULT_OPTIONS, unitGid, unitOfPanel, unitOfViews, unitPanel, type DockPanelId, type DockZoneId, type PaneUnit, type ToolPaneState, type UiLayout, type UiOptions, type WorkspaceAreaNode } from "../shared/messages";
 import { SESSION_SCHEMA, sessionModelKind, type SessionAreaNode, type SessionDescriptor, type SessionViewState } from "../shared/session";
 
@@ -1291,27 +1292,122 @@ export class Store {
     }).join("\n");
   }
 
+  /** Paste a TSV block starting at the selection anchor (ue-plan-20261205-0930--01).
+   *  Overflow past an axis end grows the innermost dim on that axis; existing
+   *  values get one combined confirm (hardvalue overwrites, rule masks, and
+   *  null deletions counted separately). Whole gesture is one engine command
+   *  (set_range_values + grow) = one undo step. */
   async pasteFromClipboard(text: string, gid?: string) {
     const v = this.viewOf(gid);
     if (!v || !v.cells) return;
     const lines = text.split("\n").filter((l) => l !== "");
-    const grid = lines.map((l) => l.split("\t"));
-    const entries: { addr: string[]; value: any }[] = [];
-    for (let dr = 0; dr < grid.length; dr++) {
-      for (let dc = 0; dc < grid[dr].length; dc++) {
-        const r = v.selectedRow + dr;
-        const c = v.selectedCol + dc;
-        const cell = this.cellAtVisual(v, r, c);   // paste block walks VISUAL rows/cols
-        if (!cell?.addr) continue;
-        const raw = grid[dr][dc];
-        const val = raw === "" ? null : (isNaN(Number(raw)) ? raw : Number(raw));
-        entries.push({ addr: cell.addr, value: val });
+    let grid = lines.map((l) => l.split("\t"));
+    if (!grid.length) return;
+    const width = Math.max(...grid.map((r) => r.length));
+    grid = grid.map((r) => (r.length < width ? [...r, ...Array(width - r.length).fill("")] : r));
+    if (grid.length * width > 50000) { await alertDialog("Paste", "This paste is too large (over 50,000 cells)."); return; }
+
+    const leafRows = v.rowKeys.length, leafCols = v.colKeys.length;
+    const visRows = v.cellRowMap?.length ?? leafRows;
+    const visCols = v.cellColMap?.length ?? leafCols;
+
+    // Map each TSV row/col to a leaf index: non-leaf visuals → -1 (dropped,
+    // slot still consumed); visuals past the end → successive new leaf
+    // positions (growth appends at the axis end).
+    const rowTsv = new Map<number, number>();
+    {
+      let nextLeaf = leafRows;
+      for (let dr = 0; dr < grid.length; dr++) {
+        const vis = v.selectedRow + dr;
+        const leaf = vis < visRows ? this.dataRowIndex(v, vis) : nextLeaf++;
+        if (leaf >= 0) rowTsv.set(leaf, dr);
       }
     }
-    if (!entries.length) return;
+    const colTsv = new Map<number, number>();
+    {
+      let nextLeaf = leafCols;
+      for (let dc = 0; dc < width; dc++) {
+        const vis = v.selectedCol + dc;
+        const leaf = vis < visCols ? this.dataColIndex(v, vis) : nextLeaf++;
+        if (leaf >= 0) colTsv.set(leaf, dc);
+      }
+    }
+    if (!rowTsv.size || !colTsv.size) return;
+    const top = Math.min(...rowTsv.keys()), left = Math.min(...colTsv.keys());
+    const maxR = Math.max(...rowTsv.keys()), maxC = Math.max(...colTsv.keys());
+    const rowDeficit = Math.max(0, maxR + 1 - leafRows);
+    const colDeficit = Math.max(0, maxC + 1 - leafCols);
+    if (rowDeficit + colDeficit > 10000) { await alertDialog("Paste", "This paste would create too many items (over 10,000)."); return; }
+
+    // Growth spec: names resolved client-side per the Options naming schema.
+    const grow: { row?: { dim_id: string; names: string[] }; col?: { dim_id: string; names: string[] } } = {};
+    const growLines: string[] = [];
+    for (const [axis, deficit, dimIds] of [["row", rowDeficit, v.rowDimIds], ["col", colDeficit, v.colDimIds]] as const) {
+      if (!deficit || !dimIds.length) continue;
+      const dimId = dimIds[dimIds.length - 1];
+      await this.ensureDimCache([dimId]);
+      const existing = new Set(this.dimItems(dimId).map((it) => it.name));
+      const names: string[] = [];
+      for (let i = 0; i < deficit; i++) { const n = newItemName(this.state.options.newItemNaming, this.dimName(dimId), existing); existing.add(n); names.push(n); }
+      grow[axis] = { dim_id: dimId, names };
+      const dimLabel = this.dimName(dimId);
+      growLines.push(dimIds.length > 1
+        ? `${names.length} new items will be added to ${dimLabel} — they will appear under every ${this.dimName(dimIds[dimIds.length - 2])}`
+        : `${names.length} new items will be added to ${dimLabel}`);
+    }
+
+    // Overwrite scan over the in-bounds portion (grown cells are empty by construction).
+    let overwriteHard = 0, overwriteRule = 0;
+    for (let r = top; r <= Math.min(maxR, leafRows - 1); r++) {
+      for (let c = left; c <= Math.min(maxC, leafCols - 1); c++) {
+        const cell = v.cells.cells[r * leafCols + c];
+        if (!cell) continue;
+        const tr = rowTsv.get(r), tc = colTsv.get(c);
+        if (tr === undefined || tc === undefined) continue;
+        const isEmpty = grid[tr][tc] === "" || grid[tr][tc] === undefined;
+        const src = cell.explain?.source;
+        const hasVal = cell.value !== null && cell.value !== undefined && cell.value !== "";
+        if (src === "rule" || src === "cell_rule") {
+          if (!isEmpty) overwriteRule++;   // non-empty write masks the rule
+        } else if (hasVal) {
+          overwriteHard++;                 // overwrite or null-delete of a value
+        }
+      }
+    }
+
+    if (overwriteHard + overwriteRule > 0 || growLines.length) {
+      const msgLines: string[] = [];
+      if (overwriteHard + overwriteRule > 0) {
+        let l = `${overwriteHard + overwriteRule} cells will be overwritten`;
+        if (overwriteRule > 0) l += ` (${overwriteRule} are computed by rules — they will become hard values)`;
+        msgLines.push("• " + l);
+      }
+      for (const gl of growLines) msgLines.push("• " + gl);
+      const label = overwriteHard + overwriteRule > 0 ? "Overwrite & Paste" : "Add Items & Paste";
+      const ok = await confirmDialog("Paste will change existing data", msgLines.join("\n"), label, true);
+      if (!ok) return;
+    }
+
+    // Dense leaf-space values matrix (holes = pathological mapping — fail loudly).
+    const values: any[][] = [];
+    for (let r = top; r <= maxR; r++) {
+      const tr = rowTsv.get(r);
+      if (tr === undefined) { await alertDialog("Paste failed", "internal row mapping error"); return; }
+      const out: any[] = [];
+      for (let c = left; c <= maxC; c++) {
+        const tc = colTsv.get(c);
+        if (tc === undefined) { await alertDialog("Paste failed", "internal column mapping error"); return; }
+        const raw = grid[tr][tc];
+        out.push(raw === "" ? null : (isNaN(Number(raw)) ? raw : Number(raw)));
+      }
+      values.push(out);
+    }
+
     await this.mutationWindow(async () => {
       try {
-        await this.api.setCellHardvaluesBatchByAddr(v.cubeId, entries);
+        await this.api.setRangeValues(v.viewId, top, left, values, Object.keys(grow).length ? grow : undefined);
+        if (grow.row) this.invalidateDimCache(grow.row.dim_id);
+        if (grow.col) this.invalidateDimCache(grow.col.dim_id);
         this.markDirty();
         await this.api.recalc("dirty");
         await this.reloadOpenViews();
