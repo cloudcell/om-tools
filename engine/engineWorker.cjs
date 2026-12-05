@@ -633,7 +633,8 @@ function createEngineSession(om, hooks) {
           const res = results[i];
           const value = res && typeof res === "object" ? res.value ?? null : res;
           const empty = value === null || value === void 0;
-          const source = empty ? "empty" : stored ? storedFlags[i] ? "override" : "input" : "rule";
+          const ruleCovered = res != null && typeof res === "object" && (res.source === "rule" || res.source === "cell_rule");
+          const source = stored && storedFlags[i] ? "override" : ruleCovered ? "rule" : empty ? "empty" : stored ? "input" : "rule";
           cells.push({
             view_id: p.view_id,
             cube_id: vd.cube_id ?? "",

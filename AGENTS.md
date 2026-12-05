@@ -21,13 +21,13 @@ over its newline-delimited JSON envelope socket protocol.
 - `src/backend.ts` — `EngineBackend` iface, `SocketBackend` (wraps `EngineClient`),
   `EmbeddedBackend` (spawns a `worker_threads` worker). `resolveTsRuntime()` finds the
   worker + wasm: `omCore.tsRuntimePath` setting > `OM_TS_RUNTIME_DIR` env > bundled dist/.
-- TS runtime lives in a sibling `ts_runtime/` checkout (canonical source, the wasm/TS port of the engine): `omEngine.ts` hosts
+- TS runtime lives in the sibling `om-runtime-ts/` checkout (canonical source, the wasm/TS port of the engine): `omEngine.ts` hosts
   `om_engine.wasm`, `engineSession.ts` translates webview vocabulary to zig RPCs (port of
   om-tools-web's `om-web-backend.js`), `engineWorker.ts` is the worker host (sync `omz_rpc`
   must not block the extension thread), `tsEngineServer.ts` is the same engine behind the
   framed-RPC socket protocol — drop-in `OM_ENGINE_SERVER_BIN` for the remote test path
   (`./run_engine_tests.sh --ts-remote`). om-tools' build.mjs bundles it from
-  `../ts_runtime` (`OM_TS_RUNTIME_DIR` override) into `dist/`; without the
+  `../om-runtime-ts` (`OM_TS_RUNTIME_DIR` override) into `dist/`; without the
   checkout it falls back to the vendored copy in `engine/` (refresh with
   `tools/sync-engine.sh`, provenance in `engine/VERSION`), so the vsix always
   ships self-contained.
