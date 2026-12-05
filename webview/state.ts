@@ -3,6 +3,7 @@ import { mark as rpcMark, measure as rpcMeasure } from "./rpcStats";
 import { formatCellValue } from "./formatting";
 import { alertDialog, confirmDialog } from "./components/dialogs";
 import { newItemName } from "./itemNames";
+import { applyMarkColors } from "./markColors";
 import { DEFAULT_DOCK, DEFAULT_OPTIONS, unitGid, unitOfPanel, unitOfViews, unitPanel, type DockPanelId, type DockZoneId, type PaneUnit, type ToolPaneState, type UiLayout, type UiOptions, type WorkspaceAreaNode } from "../shared/messages";
 import { SESSION_SCHEMA, sessionModelKind, type SessionAreaNode, type SessionDescriptor, type SessionViewState } from "../shared/session";
 
@@ -256,11 +257,13 @@ export class Store {
   constructor(api: OmApi) {
     this.api = api;
     this.state.options = { ...DEFAULT_OPTIONS, ...(api.loadUiState()?.options ?? {}) };
+    applyMarkColors(this.state.options);
   }
 
   /** Persist + apply display options; a set() repaint follows via subscribers. */
   setOptions(patch: UiOptions) {
     this.set({ options: { ...this.state.options, ...patch } });
+    applyMarkColors(this.state.options);
     this.api.updateUiState({ options: this.state.options });
     // App-level listeners outside the webview bundle (om-tools-web Assistant
     // panel) get a DOM event — it is a no-op where nothing listens.

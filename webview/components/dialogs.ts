@@ -1,4 +1,5 @@
 import { el } from "../dom";
+import { MARK_COLOR_LABELS, MARK_COLOR_PRESETS, type MarkColorKey } from "../markColors";
 import { AGGREGATE_SIGN_CHOICES, DEFAULT_OPTIONS, NEW_ITEM_NAME_CHOICES, type UiOptions } from "../../shared/messages";
 import type { OmApi } from "../api";
 
@@ -612,6 +613,44 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
       srDefault,
     ]));
 
+    // — Highlight colours —
+    // Curated preset swatches only, no free-form picker (HIG: a user-chosen
+    // colour must never break usability — preset alphas keep cell text
+    // readable and hue families distinct). "Default" restores the theme value.
+    dlg.appendChild(el("div", { style: { fontSize: "13px", fontWeight: "600", margin: "2px 0 8px" } }, ["Highlight colours"]));
+    const markPicked: Partial<Record<MarkColorKey, string>> = { ...(current.markColors ?? {}) };
+    const markRows: { key: MarkColorKey; btns: HTMLButtonElement[] }[] = [];
+    for (const key of ["ruleWash", "ruleHatch", "cellFill", "cellHatch"] as MarkColorKey[]) {
+      const meta = MARK_COLOR_LABELS[key];
+      const btns: HTMLButtonElement[] = [];
+      const repaint = () => {
+        for (const b of btns) b.style.boxShadow = b.dataset.sel === "1" ? "0 0 0 2px var(--accent)" : "inset 0 0 0 1px var(--hairline)";
+      };
+      const mk = (value: string | undefined, bg: string | null, title: string, wide = false) => {
+        const b = el("button", {
+          type: "button", title, class: "mc-swatch",
+          style: { height: "20px", width: wide ? "auto" : "20px", padding: wide ? "0 8px" : "0", borderRadius: "5px", border: "none", background: bg ?? "var(--input-bg)", color: "var(--text)", fontSize: "11px", cursor: "pointer", flexShrink: "0" },
+        }, wide && title === "Theme default" ? ["Default"] : []) as HTMLButtonElement;
+        b.dataset.sel = (value === undefined ? markPicked[key] === undefined : markPicked[key] === value) ? "1" : "0";
+        b.addEventListener("click", () => {
+          if (value === undefined) delete markPicked[key]; else markPicked[key] = value;
+          for (const x of btns) x.dataset.sel = x === b ? "1" : "0";
+          repaint();
+        });
+        btns.push(b);
+        return b;
+      };
+      mk(undefined, null, "Theme default", true);
+      for (const preset of MARK_COLOR_PRESETS[key]) mk(preset, preset, preset);
+      markRows.push({ key, btns });
+      dlg.appendChild(el("div", { style: { display: "flex", alignItems: "center", gap: "5px", fontSize: "13px", marginBottom: "8px" } }, [
+        el("span", { style: { minWidth: "96px" } }, [meta.label]),
+        ...btns,
+        el("span", { style: { fontSize: "11px", color: "var(--text-label)", marginLeft: "auto" } }, [meta.hint]),
+      ]));
+      repaint();
+    }
+
     // — Aggregate sign —
     const signSelect = document.createElement("select");
     Object.assign(signSelect.style, { boxSizing: "border-box", padding: "4px 8px", background: "var(--input-bg)", border: "1px solid var(--dlg-border)", borderRadius: "6px", fontSize: "13px", fontFamily: "inherit" });
@@ -734,6 +773,11 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
       advCb.checked = DEFAULT_OPTIONS.advancedPanels;
       tipsCb.checked = DEFAULT_OPTIONS.showTips;
       nameSelect.value = DEFAULT_OPTIONS.newItemNaming;
+      for (const k of Object.keys(markPicked) as MarkColorKey[]) delete markPicked[k];
+      for (const { btns } of markRows) {
+        for (const b of btns) b.dataset.sel = btns.indexOf(b) === 0 ? "1" : "0";
+        for (const b of btns) b.style.boxShadow = b.dataset.sel === "1" ? "0 0 0 2px var(--accent)" : "inset 0 0 0 1px var(--hairline)";
+      }
       signTag.textContent = "(default)";
       nameTag.textContent = "(default)";
     });
@@ -747,7 +791,7 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
     const done = (v: { options: UiOptions; calculationMode: "automatic" | "manual" } | null) => { closeOverlay(); resolve(v); };
     cancelBtn.addEventListener("click", () => done(null));
     okBtn.addEventListener("click", () => done({
-      options: { markHardvalues: hvCb.checked, shadeSelectedRule: srCb.checked, aggregateSign: signSelect.value, assistant: aiCb.checked, docking: dockCb.checked, advancedPanels: advCb.checked, showTips: tipsCb.checked, newItemNaming: nameSelect.value },
+      options: { markHardvalues: hvCb.checked, shadeSelectedRule: srCb.checked, aggregateSign: signSelect.value, assistant: aiCb.checked, docking: dockCb.checked, advancedPanels: advCb.checked, showTips: tipsCb.checked, newItemNaming: nameSelect.value, markColors: { ...markPicked } },
       calculationMode: manualRb.checked ? "manual" : "automatic",
     }));
     dlg.addEventListener("keydown", (e) => {

@@ -240,6 +240,10 @@ export interface UiOptions {
    *  Relative, paste growth). Names only — item ids are always engine uuids.
    *  See NEW_ITEM_NAME_CHOICES. */
   newItemNaming?: string;
+  /** Mark-colour overrides (Tools → Options, curated presets only). Keys are
+   *  MarkColorKey; values are CSS colour strings written onto <html> as custom
+   *  properties. Absent key = theme default. */
+  markColors?: { ruleWash?: string; ruleHatch?: string; cellFill?: string; cellHatch?: string };
 }
 
 /** What a fresh install uses — shown next to each control in the Options dialog. */
@@ -252,6 +256,7 @@ export const DEFAULT_OPTIONS: Required<UiOptions> = {
   advancedPanels: false,
   showTips: true,
   newItemNaming: "random5",
+  markColors: {},
 };
 
 /** Auto-created dimension-item naming schemas offered in Tools → Options.
