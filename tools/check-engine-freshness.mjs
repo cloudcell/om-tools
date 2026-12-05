@@ -1,6 +1,6 @@
 // tools/check-engine-freshness.mjs — fail packaging when the vendored
 // engine/ copy is stale relative to a present ts_runtime checkout.
-// Skips cleanly when ../ts_runtime (or OM_TS_RUNTIME_DIR) is absent —
+// Skips cleanly when ../om-runtime-ts (or OM_TS_RUNTIME_DIR) is absent —
 // CI/contributors build the vsix from the vendored copy by design.
 // Exit 0 = fresh or not checkable; exit 1 = stale vendored engine.
 import { readFileSync, existsSync } from 'node:fs';
@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const tsr = resolve(root, process.env.OM_TS_RUNTIME_DIR || '../ts_runtime');
+const tsr = resolve(root, process.env.OM_TS_RUNTIME_DIR || '../om-runtime-ts');
 
 if (!existsSync(join(tsr, 'src/engineWorker.ts'))) {
     console.log(`engine freshness: no ts_runtime checkout at ${tsr} — skipping (vendored engine is the source)`);
@@ -29,7 +29,14 @@ if (!m) {
     process.exit(1);
 }
 const vendored = m[1];
-const head = execFileSync('git', ['-C', tsr, 'rev-parse', '--short=7', 'HEAD'], { encoding: 'utf8' }).trim();
+let head;
+try {
+    head = execFileSync('git', ['-C', tsr, 'rev-parse', '--short=7', 'HEAD'], { encoding: 'utf8' }).trim();
+} catch {
+    // checkout not yet a git repo (or no commits) — nothing to compare against
+    console.log(`engine freshness: ${tsr} is not a usable git repo yet — skipping`);
+    process.exit(0);
+}
 
 // The vendored git7 may be an ancestor while the checkout has moved on
 // without engine-affecting changes — so compare exact HEAD match only,

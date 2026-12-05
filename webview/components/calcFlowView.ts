@@ -102,7 +102,11 @@ export class CalcFlowView {
       const head = this.flowLine(`• ${node.addr_label || "?"}${node.source ? `  [${node.source}]` : ""}`,
         "cf-node" + ((node.depth || 0) === 0 ? " cf-root" : ""), pad, node.cube_id, node.addr);
       list.appendChild(head);
-      if (node.expression) list.appendChild(this.flowLine(`= ${node.expression}`, "cf-expr", pad + 16));
+      // Quantrix convention: a hard value cell is an input cell — it has no
+      // formula. The dormant rule expression (still emitted by the engine for
+      // other consumers) is hidden so the node can't read as participating
+      // in a calculation.
+      if (node.expression && node.source !== "override") list.appendChild(this.flowLine(`= ${node.expression}`, "cf-expr", pad + 16));
 
       const section = (title: string, labels: string[] | undefined, targets: FlowTarget[] | undefined, dir: string, bullet: string) => {
         if (!labels?.length) return;
@@ -164,7 +168,7 @@ export class CalcFlowView {
         el("div", { class: "cf-gnode-title" }, [r.addr_label || "?"]),
         el("div", { class: "cf-gnode-source" }, [`[${r.source}]`]),
       ]);
-      if (r.expression) card.appendChild(el("div", { class: "cf-gnode-expr" }, [`= ${r.expression}`]));
+      if (r.expression && r.source !== "override") card.appendChild(el("div", { class: "cf-gnode-expr" }, [`= ${r.expression}`]));
       if (navigable) {
         card.addEventListener("click", () => void this.navigateToCell(r.cube_id, r.addr));
         card.addEventListener("keydown", (e) => {

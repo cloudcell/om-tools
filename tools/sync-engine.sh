@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # sync-engine.sh — refresh the vendored engine artifacts in engine/ from a
-# built ts_runtime checkout (default ../ts_runtime, OM_TS_RUNTIME_DIR override).
+# built ts_runtime checkout (default ../om-runtime-ts, OM_TS_RUNTIME_DIR override).
 #
 # engine/ exists so machines WITHOUT the ts_runtime checkout (CI, contributors)
 # still build a complete vsix. Re-run this whenever the engine changes, then
@@ -8,7 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-TSR="${OM_TS_RUNTIME_DIR:-../ts_runtime}"
+TSR="${OM_TS_RUNTIME_DIR:-../om-runtime-ts}"
 if [ ! -f "$TSR/src/engineWorker.ts" ]; then
   echo "error: no ts_runtime checkout at $TSR (set OM_TS_RUNTIME_DIR)" >&2
   exit 1

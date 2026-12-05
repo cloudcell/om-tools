@@ -1,4 +1,5 @@
 import { Store, SelMode, SET_RULE_PLACEHOLDER } from "../state";
+import { newItemName } from "../itemNames";
 import { el, clear, NOT_IN_MVP_TITLE } from "../dom";
 import { CellDTO, DimDetail } from "../api";
 import { PivotBar } from "./pivotBar";
@@ -3019,7 +3020,7 @@ export class MultilevelGrid {
     this.store.suspendNotify();
     try {
       const existing = new Set(this.store.dimItems(he.dimId).map((it) => it.name));
-      const name = this.uniqueItemName(existing);
+      const name = this.uniqueItemName(existing, he.dimId);
       const r: any = await this.store.api.createDimensionItem(he.dimId, name);
       newId = typeof r === "string" ? r : (r?.data?.id ?? r?.data?.item_id ?? r?.id ?? r?.item_id ?? (typeof r?.data === "string" ? r.data : null));
       if (!newId) return;
@@ -3517,13 +3518,10 @@ export class MultilevelGrid {
     return indices;
   }
 
-  private uniqueItemName(existing: Set<string>): string {
-    const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
-    while (true) {
-      let name = "";
-      for (let i = 0; i < 5; i++) name += alphabet[Math.floor(Math.random() * alphabet.length)];
-      if (!existing.has(name)) return name;
-    }
+  /** Auto-name for a new dimension item — delegates to the shared
+   *  UiOptions.newItemNaming schema generator (itemNames.ts). */
+  private uniqueItemName(existing: Set<string>, dimId: string): string {
+    return newItemName(this.store.state.options.newItemNaming, this.store.dimName(dimId), existing);
   }
 
   /** Run a dimension mutation under suspended notify(), then the standard
@@ -3566,7 +3564,7 @@ export class MultilevelGrid {
         const existingNames = new Set(this.store.dimItems(dimId).map((it) => it.name));
         const createdIds: string[] = [];
         for (let i = 0; i < indices.length; i++) {
-          const name = this.uniqueItemName(existingNames);
+          const name = this.uniqueItemName(existingNames, dimId);
           existingNames.add(name);
           const r: any = await this.store.api.createDimensionItem(dimId, name);
           const id = typeof r === "string" ? r : (r?.data?.id ?? r?.data?.item_id ?? r?.id ?? r?.item_id ?? (typeof r?.data === "string" ? r.data : null));
