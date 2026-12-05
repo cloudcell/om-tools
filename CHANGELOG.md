@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.46
+
+- **Paste**: dimensions grow to fit clipboard content; a single combined
+  dialog confirms overwrites of existing items.
+- **Flow trace**: dormant rule expressions hidden on `[override]` flow
+  nodes — the masked formula no longer misleads.
+- **Engine**: vendored wasm @`e78a31a` (`ReleaseSmall`, 1.6 MB) (provenance verified) — cell
+  `source` taxonomy aligned across engines per adr-004: hardcoded cells
+  without a covering rule now report `input` (was `override`); `override`
+  is reserved for rule cells masked by a user value. Wildcard-rule
+  dependents now emit concrete per-cell addresses and skip masked cells
+  instead of a rule-level pseudo-entry. Memory-safety fixes:
+  construction-in-place for self-referential RPC storage (N13), engine
+  teardown ordering (N12), reentrant-eval scratch corruption, bounded
+  decode storage selected by operating mode.
+- ts_runtime session layer consumes the engine's `source` tag as
+  authoritative.
+
 ## 0.1.45
 
 - **Inline leaf-header editing on stacked axes**: click an item header to
