@@ -110,6 +110,8 @@ export class MultilevelGrid {
   private rows: AxisEntry[] = [];
   private cols: AxisEntry[] = [];
   private entriesViewId: string | null = null;
+  private entriesRowDimIds: string[] = [];
+  private entriesColDimIds: string[] = [];
   private rowKeys: string[][] = [];
   private colKeys: string[][] = [];
   private cells: CellDTO[] = [];
@@ -396,11 +398,15 @@ export class MultilevelGrid {
     const sameView = this.entriesViewId === v.viewId;
     const prevRows = sameView ? this.rows : [];
     const prevCols = sameView ? this.cols : [];
+    const prevRowDimIds = sameView ? this.entriesRowDimIds : null;
+    const prevColDimIds = sameView ? this.entriesColDimIds : null;
     this.rows = this.buildAxisEntries(v.rowDimIds, v.rowKeys, v.rowHeaders, "row");
     this.cols = this.buildAxisEntries(v.colDimIds, v.colKeys, v.colHeaders, "col");
     this.entriesViewId = v.viewId;
-    this.remapMovedSelection("row", prevRows, v);
-    this.remapMovedSelection("col", prevCols, v);
+    this.entriesRowDimIds = [...(v.rowDimIds ?? [])];
+    this.entriesColDimIds = [...(v.colDimIds ?? [])];
+    this.remapMovedSelection("row", prevRows, v, prevRowDimIds);
+    this.remapMovedSelection("col", prevCols, v, prevColDimIds);
 
     // Header levels = max label depth (uniform for flat/outlined/stacked axes)
     const rowDepth = this.rows.reduce((mx, e) => Math.max(mx, e.labels.length), 1);
@@ -2411,17 +2417,30 @@ export class MultilevelGrid {
   // it lands. Leaves match by axis key (stable across regrouping, unique on
   // stacked axes); group pseudo-entries by node_id — their path changes on
   // every move. Runs inside buildGrid: prev is last render's entry list.
-  private remapMovedSelection(axis: "row" | "col", prev: AxisEntry[], v: any) {
+  private remapMovedSelection(axis: "row" | "col", prev: AxisEntry[], v: any, prevDimIds: string[] | null = null) {
     if (!prev?.length) return;
     const next = this.entriesFor(axis);
-    const keyOf = (e: AxisEntry): string | null =>
-      e.item_id ? "k" + this.entryKey(e) : e.node_id ? "n" + e.node_id : null;
+    const nextDimIds = (axis === "row" ? v.rowDimIds : v.colDimIds) as string[] | undefined;
+    // Entry identity must be dim-order independent: a chip reorder swaps the
+    // axis dims (Scenario|PLAccount -> PLAccount|Scenario), which permutes
+    // every key tuple — JSON.stringify(e.key) would match nothing and the
+    // selection would clamp to the same visual index. Zip tuple items with
+    // their dim ids and sort the pairs: the same logical entry gets the same
+    // key regardless of dim order (unchanged dims resolve identically anyway).
+    const keyOf = (e: AxisEntry, dimIds: string[] | null | undefined): string | null => {
+      if (!e.item_id) return e.node_id ? "n" + e.node_id : null;
+      const k = e.key ?? [e.item_id];
+      if (dimIds && dimIds.length === k.length) {
+        return "k" + JSON.stringify(k.map((iid, i) => dimIds[i] + "=" + iid).sort());
+      }
+      return "k" + JSON.stringify(k);
+    };
     // Fast path: identical order — nothing to do.
-    if (prev.length === next.length && prev.every((e, i) => keyOf(e) === keyOf(next[i]))) return;
+    if (prev.length === next.length && prev.every((e, i) => keyOf(e, prevDimIds) === keyOf(next[i], nextDimIds))) return;
     const pos = new Map<string, number>();
-    next.forEach((e, i) => { const k = keyOf(e); if (k !== null && !pos.has(k)) pos.set(k, i); });
+    next.forEach((e, i) => { const k = keyOf(e, nextDimIds); if (k !== null && !pos.has(k)) pos.set(k, i); });
     const moved = (i: number): number => {
-      const k = i >= 0 && i < prev.length ? keyOf(prev[i]) : null;
+      const k = i >= 0 && i < prev.length ? keyOf(prev[i], prevDimIds) : null;
       return k !== null ? pos.get(k) ?? -1 : -1;
     };
     // Cursor/anchor follow their entry; if it vanished keep the position (clamped).
