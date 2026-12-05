@@ -174,7 +174,7 @@ export class RulePanel {
       const input = el("input", { class: "rule-edit", type: "text", value: this.ruleToText(rule) }) as HTMLInputElement;
       input.addEventListener("keydown", (e) => {
         if (e.key === "Enter") { e.preventDefault(); this.commitRuleEdit(rule, input.value); }
-        else if (e.key === "Escape") { this.editingRuleId = null; this.refresh(document.querySelector(".rule-panel") as HTMLElement); }
+        else if (e.key === "Escape") { this.editingRuleId = null; this.panelEl && this.refresh(this.panelEl); }
       });
       input.addEventListener("blur", () => { if (this.editingRuleId === rule.id) this.commitRuleEdit(rule, input.value); });
       row.appendChild(input);
@@ -255,7 +255,7 @@ export class RulePanel {
   private async commitRuleEdit(rule: RuleDTO, text: string) {
     this.editingRuleId = null;
     const m = text.trim().match(/^=?\s*(.*?)\s*=\s*(.+)$/);
-    if (!m || text.trim() === this.ruleToText(rule)) { this.refresh(document.querySelector(".rule-panel") as HTMLElement); return; }
+    if (!m || text.trim() === this.ruleToText(rule)) { this.panelEl && this.refresh(this.panelEl); return; }
     let lhs = m[1].trim();
     const rhs = m[2].trim();
     const anchored = lhs.startsWith("$");
@@ -266,7 +266,7 @@ export class RulePanel {
       await this.store.api.updateRule(rule.id, resolved.targets, rhs, anchored);
     } catch (e: any) {
       await alertDialog("Rule error", e?.message || String(e));
-      this.refresh(document.querySelector(".rule-panel") as HTMLElement);
+      this.panelEl && this.refresh(this.panelEl);
       return;
     }
     await this.store.afterRuleChange();
@@ -288,7 +288,7 @@ export class RulePanel {
       item.addEventListener("click", () => { menu.remove(); fn(); });
       menu.appendChild(item);
     };
-    addItem("Edit…", () => { this.editingRuleId = rule.id; this.refresh(document.querySelector(".rule-panel") as HTMLElement); });
+    addItem("Edit…", () => { this.editingRuleId = rule.id; this.panelEl && this.refresh(this.panelEl); });
     addItem("Delete", () => this.deleteRule(rule));
     addItem("Copy Rule", () => { try { navigator.clipboard.writeText(this.ruleToText(rule)); } catch {} });
     menu.style.left = e.clientX + "px";
