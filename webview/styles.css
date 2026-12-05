@@ -22,6 +22,7 @@
   --menu-item-hover: #f1f3f4;   /* dropdown item hover on white */
   --row-alt: #f7f7f9;
   --selection: #cde8f7;
+  --selection-text: #1e1e1e;   /* pale --selection wash takes dark text */
   --selection-border: #2a7ab0;
   --text: #1e1e1e;
   --text-muted: #6a6a6a;
@@ -162,6 +163,7 @@
   --menu-item-hover: #2b303a;
   --row-alt: #1f232a;
   --selection: #283056;
+  --selection-text: #fff;      /* dark --selection block takes light text */
   --selection-border: #8ea2ff;
   --text: #e6e9f0;
   --text-muted: #9aa3b6;
@@ -609,7 +611,7 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   white-space: nowrap;
 }
 .tree-row:hover { background: var(--hover-bg); }
-.tree-row.selected { background: var(--selection); color: #fff; }
+.tree-row.selected { background: var(--selection); color: var(--selection-text); }
 /* The view that is open in the active tab. */
 .tree-row.active { background: var(--name-badge-bg); color: var(--name-badge-fg); font-weight: 500; }
 .tree-twisty { width: 12px; text-align: center; color: var(--tree-twisty); font-size: 10px; cursor: pointer; flex-shrink: 0; }
@@ -918,7 +920,7 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   white-space: nowrap;
   color: var(--text);
 }
-.ctx-item:hover { background: var(--selection); color: #fff; }
+.ctx-item:hover { background: var(--selection); color: var(--selection-text); }
 .ctx-item.disabled { color: var(--text-disabled); cursor: default; }
 
 /* First-use tip toast (T-tips): non-modal, bottom-right; acknowledged only via "Got it". */
@@ -1094,14 +1096,16 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   position: relative; /* anchors the .cell-claimant ::before hatch overlay */
 }
 .rule-row:hover { background: var(--hover-soft); }
-.rule-row.selected { background: var(--selection); color: #fff; }
+.rule-row.selected { background: var(--selection); color: var(--selection-text); }
 /* Claimant hatch (plan-20261206): the rule's mask covers the selected cell —
    every claimant hatches uniformly, winner included. The focused row keeps
    the wash: .selected suppresses the overlay. */
 .rule-row.cell-claimant::before {
   content: ""; position: absolute; inset: 0; pointer-events: none;
+  /* 2px line / 7px period, integer stops — a 1px line rounds unevenly under
+     fractional zoom and reads alternately too thin and too thick. */
   background: repeating-linear-gradient(-45deg,
-    var(--ml-rule-dormant-hatch) 0 1px, transparent 1px 5px);
+    var(--ml-rule-dormant-hatch) 0 2px, transparent 2px 7px);
 }
 .rule-row.cell-claimant.selected::before { content: none; }
 .rule-row .rule-grip { color: var(--rule-grip); cursor: grab; }
@@ -1225,7 +1229,7 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 .timeline-list { flex: 1; overflow: auto; font-size: 12px; }
 .timeline-item { padding: 4px 12px; cursor: pointer; border-bottom: 1px solid #f0f0f0; }
 .timeline-item:hover { background: #f0f4fa; }
-.timeline-item.active { background: var(--selection); color: #fff; }
+.timeline-item.active { background: var(--selection); color: var(--selection-text); }
 .timeline-info { padding: 6px 10px; font-size: 11px; background: #f8f8f8; border-top: 1px solid var(--border); }
 
 /* ---- Format toolbox ---- */
@@ -1262,7 +1266,7 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 .fn-list:focus { outline: none; }
 .fn-row { height: 22px; padding: 0 8px; display: flex; align-items: center; border-radius: 6px; cursor: default; white-space: nowrap; }
 .fn-row:hover { background: var(--hover-bg); }
-.fn-row.selected { background: var(--selection); color: #fff; }
+.fn-row.selected { background: var(--selection); color: var(--selection-text); }
 .fn-empty { padding: 8px; font-size: 12px; }
 .fn-doc { flex: 1; overflow: auto; padding: 6px 10px; font-size: 13px; line-height: 1.4; display: flex; flex-direction: column; user-select: text; cursor: text; }
 .fn-doc-details p.math-block { text-align: center; font-size: 1.5em; padding: 4px 0; }
@@ -1330,7 +1334,7 @@ body.ml-resizing, body.ml-resizing * { cursor: col-resize !important; }
 .ml-cell.rule-dormant::before,
 .ml-cell.rule-partner::before {
   background: repeating-linear-gradient(-45deg,
-    var(--ml-rule-dormant-hatch) 0 1px, transparent 1px 5px);
+    var(--ml-rule-dormant-hatch) 0 2px, transparent 2px 7px);
 }
 /* The selected cell and the cell-gesture latch (.ml-grid.cell-active)
    suppress all coverage marks. */

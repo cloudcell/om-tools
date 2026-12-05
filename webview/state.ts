@@ -1173,10 +1173,13 @@ export class Store {
   }
 
   /** Rule-shading latch (plan-20261206): set on the view's group BEFORE the
-   *  notify fires — a listener-set latch would re-render against stale state. */
+   *  notify fires — a listener-set latch would re-render against stale state.
+   *  A cell gesture also clears the pane focus wash: selecting cells, not rules,
+   *  means no rule is "selected" (claimant hatch still shows on the rows whose
+   *  mask covers the cell). */
   private markCellGesture(v: ViewState, gid?: string) {
     const g = this.group(gid ?? this.groupForView(v.viewId) ?? "");
-    if (g) g.ruleMarkSource = "cell";
+    if (g) { g.ruleMarkSource = "cell"; g.selectedRuleId = null; }
   }
 
   /** Rule-shading: pane row click — selects the rule (re-click clears) and
