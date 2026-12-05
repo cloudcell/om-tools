@@ -21,6 +21,7 @@ const WAIVED = new Map([
   // Second advisory on the same vulnerable range (argument injection via backslashes
   // before a quote) — same code path, same justification, same fix (>= 7.1.0).
   ["GHSA-m6qr-m48x-3xhh", "same Windows-only vector as GHSA-ghv9-86vm-4v8m — stdio-transport spawn path never exercised; fix pending min-release-age"],
+  ["GHSA-w3gc-668g-rf8f", "same Windows-only vector as GHSA-ghv9-86vm-4v8m — stdio-transport spawn path never exercised; fix pending min-release-age"],
 ]);
 
 // npm audit exits nonzero when anything is flagged: the JSON is still on stdout either way.
