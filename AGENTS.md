@@ -6,7 +6,7 @@
 entry point for all project documentation across repos. Canonical
 standards/architecture/handbook (`a-*`, `b-*`, `c-*`) live there; the
 vendored copy under `docs/` here may lag — the canonical tree wins.
-Project docs here: `docs/design-guidelines.md`, `docs/design-rules.md`,
+Project docs here: `docs/a-standards/a-12-design-guidelines.md`, `docs/a-standards/a-13-design-rules.md`,
 `docs/e-plans`, `docs/i-reviews`, `docs/h-decisions`.
 
 ## What this is
@@ -136,10 +136,10 @@ All components follow the OM build-string standard `docs/a-standards/a-11-versio
 never auto-bump. Display short form is always `{tag} {semver}·{git7}`.
 
 ## Design guidelines
-All GUI work must follow `docs/design-guidelines.md` (derived from Apple HIG).
-Quick-reference rules in `docs/design-rules.md`. Devin skill in `.devin/skills/hig-design/`.
+All GUI work must follow `docs/a-standards/a-12-design-guidelines.md` (derived from Apple HIG).
+Quick-reference rules in `docs/a-standards/a-13-design-rules.md`. Devin skill in `.devin/skills/hig-design/`.
 Before writing or modifying any UI code, read the guidelines and run through the checklist
-at the bottom of `docs/design-guidelines.md`.
+at the bottom of `docs/a-standards/a-12-design-guidelines.md`.
 
 ## Model files are forbidden
 
