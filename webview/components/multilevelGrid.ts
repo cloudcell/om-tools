@@ -47,8 +47,6 @@ interface GridMetrics {
 const METRICS: GridMetrics = { rowHeaderW: 100, colHeaderH: 24, rowH: 22, colW: 90 };
 /** --ml-indent-step token (styles.css) mirrored for px math — theme-independent. */
 const INDENT_STEP = 14;
-/** Outline band-column width clamp (plan: content-fit narrow, fixed in v1). */
-const OUTLINE_W_MIN = 28, OUTLINE_W_MAX = 80;
 const COLORS = {
   gridline: "var(--ml-line)",
   headerBg: "var(--ml-header-bg)",
@@ -192,38 +190,7 @@ export class MultilevelGrid {
   private colW(c: number) { return this.colWidths[c] ?? METRICS.colW; }
   private rowLevelW(l: number) { return this.rowLevelWidths[l] ?? METRICS.rowHeaderW; }
 
-  private isOutline() { return this.store.viewOf(this.gid)?.presentation === "outline"; }
-
-  /** Mode-aware width funnel — the single point where the row axis's per-level
-   *  width is decided. Outline levels get fixed narrow widths sized to their
-   *  labels; the leaf column keeps Normal's (model-backed) width. */
-  private levelW(l: number): number {
-    if (this.isOutline() && l < this.rowBandLevels) return this.outlineLevelW(l);
-    return this.rowLevelW(l);
-  }
-
-  /** Content-fit estimate: longest label at this level × ~6.6px/char at the
-   *  11px header font, + toggle/padding margin, clamped [28, 80]. */
-  private outlineLevelW(l: number): number {
-    let max = 0, hasGroup = false;
-    for (const b of this.rowBands) {
-      if (b.level !== l) continue;
-      max = Math.max(max, b.label.length);
-      if (b.is_group) hasGroup = true;
-    }
-    const est = Math.ceil(max * 6.6) + 8 + (hasGroup ? 16 : 0);
-    return Math.max(OUTLINE_W_MIN, Math.min(OUTLINE_W_MAX, est));
-  }
-
-  /** levelIndent[l] in px — extra distance between a level-l grouping and its
-   *  children. Outline shifts level l+1's column geometry; Normal shifts the
-   *  labels' text inside fixed columns. */
-  private indentPx(l: number): number {
-    const n = this.store.viewOf(this.gid)?.levelIndent?.[String(l)] ?? 0;
-    return n * INDENT_STEP;
-  }
-
-  /** Σ levelIndent[0..d-1] in px — a label/column at depth d's accumulated indent. */
+  /** Σ levelIndent[0..d-1] in px — a label at depth d's accumulated indent. */
   private indentSumPx(d: number): number {
     const li = this.store.viewOf(this.gid)?.levelIndent;
     if (!li) return 0;
@@ -261,14 +228,7 @@ export class MultilevelGrid {
     this.colOffsets = co;
     const ro = new Array<number>(this.rowHeaderLevels + 1);
     let rx = 0;
-    const outline = this.isOutline();
-    for (let l = 0; l < this.rowHeaderLevels; l++) {
-      ro[l] = rx;
-      // Outline: levelIndent[l] widens the gap between level l and its children —
-      // the child column's x absorbs it (level x = base + Σ indent). Normal keeps
-      // plain columns; indent is a text offset at paint time.
-      rx += this.levelW(l) + (outline && l < this.rowBandLevels ? this.indentPx(l) : 0);
-    }
+    for (let l = 0; l < this.rowHeaderLevels; l++) { ro[l] = rx; rx += this.rowLevelW(l); }
     ro[this.rowHeaderLevels] = rx;
     this.rowLevelOffsets = ro;
   }
@@ -852,10 +812,8 @@ export class MultilevelGrid {
       width: rowHeaderW + "px", height: dataH + "px", zIndex: "4",
       background: COLORS.headerBg, overflow: "hidden",
     } }) as HTMLElement;
-    const outline = v.presentation === "outline";
-    this.root.classList.toggle("presentation-outline", outline);
-    if (outline) this.renderRowHeadersOutline(rowHeaderLayer, colHeaderH);
-    else this.renderRowHeaders(rowHeaderLayer, colHeaderH);
+    this.root.classList.toggle("presentation-outline", v.presentation === "outline");
+    this.renderRowHeaders(rowHeaderLayer, colHeaderH);
     canvas.appendChild(rowHeaderLayer);
 
     // 4. Corner (pinned to top-left, doesn't scroll)
@@ -936,12 +894,7 @@ export class MultilevelGrid {
     }
     // Row-header level edge: inside the row header strip (pinned horizontally), below col headers
     if (viewY >= colHeaderH && viewX < rowHeaderW) {
-      const outline = this.isOutline();
       for (let l = 0; l < this.rowHeaderLevels; l++) {
-        // Outline band-level columns are fixed-width prefs — resizing them must
-        // not write rowLevelWidths → set_view_row_header_width → model.json.
-        // The leaf column (l === rowBandLevels) stays resizable in both modes.
-        if (outline && l < this.rowBandLevels) continue;
         if (Math.abs(viewX - (this.rowLevelOffsets[l + 1] ?? 0)) <= 6) return { kind: "rowLevel", index: l };
       }
     }
@@ -1292,7 +1245,7 @@ export class MultilevelGrid {
       const h = (band.end - band.start + 1) * METRICS.rowH;
       const x = this.rowLevelOffsets[band.level] ?? 0;
       const cell = el("div", { class: "ml-band" + (band.shaded ? " shaded" : ""), style: {
-        position: "absolute", left: x + "px", top: y + "px", width: this.levelW(band.level) + "px", height: h + "px",
+        position: "absolute", left: x + "px", top: y + "px", width: this.rowLevelW(band.level) + "px", height: h + "px",
         backgroundColor: COLORS.headerBg, borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
         display: "flex", alignItems: "center", padding: "0 4px", fontSize: "11px", color: COLORS.headerFg,
         overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis",
@@ -1308,29 +1261,7 @@ export class MultilevelGrid {
     this.renderRowLeafHeaders(layer);
   }
 
-  /** Outline presentation: laddered narrow columns, labels top-aligned in tall
-   *  cells spanning their descendant rows. Geometry (x/width/gaps) comes from
-   *  the levelW+offsets funnel; interactions are identical via wireRowBandCell. */
-  private renderRowHeadersOutline(layer: HTMLElement, colHeaderH: number) {
-    for (let bi = 0; bi < this.rowBands.length; bi++) {
-      const band = this.rowBands[bi];
-      const y = band.start * METRICS.rowH;
-      const h = (band.end - band.start + 1) * METRICS.rowH;
-      const x = this.rowLevelOffsets[band.level] ?? 0;
-      const cell = el("div", { class: "ml-band outline-level", style: {
-        position: "absolute", left: x + "px", top: y + "px", width: this.levelW(band.level) + "px", height: h + "px",
-        borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
-        display: "flex", alignItems: "flex-start", padding: "2px 4px 0 4px", fontSize: "11px", color: COLORS.headerFg,
-        overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis",
-      } }, [band.label]) as HTMLElement;
-      this.wireRowBandCell(cell, band, bi);
-      layer.appendChild(cell);
-    }
-
-    this.renderRowLeafHeaders(layer);
-  }
-
-  /** Band-cell interactions shared by both renderers — collapse toggle,
+  /** Band-cell interactions — collapse toggle,
    *  group select/rename, item-band edit, context menu, drag/drop. Stamps
    *  dataset.bandIdx for the context menu's Indent ▸ targeting (Y2). */
   private wireRowBandCell(cell: HTMLElement, band: Band, bandIdx: number) {
@@ -1426,11 +1357,8 @@ export class MultilevelGrid {
   private renderRowLeafHeaders(layer: HTMLElement) {
     // Render leaf headers (rightmost column)
     const xLeaf = this.rowLevelOffsets[this.rowBandLevels] ?? this.rowBandLevels * METRICS.rowHeaderW;
-    // Normal-mode indent: leaf labels are children of the deepest grouping
-    // level — shift text right inside the fixed column (S2 cap). Outline
-    // already places the column geometrically; don't double-apply.
-    const leafIndent = this.isOutline() ? 0
-      : Math.min(this.indentSumPx(this.rowBandLevels), Math.max(0, this.rowLevelW(this.rowBandLevels) - 28));
+    // levelIndent shifts leaf text right inside the fixed column (S2 cap).
+    const leafIndent = Math.min(this.indentSumPx(this.rowBandLevels), Math.max(0, this.rowLevelW(this.rowBandLevels) - 28));
     for (let r = 0; r < this.rows.length; r++) {
       const row = this.rows[r];
       const label = row.labels[row.labels.length - 1] || "";
@@ -2011,7 +1939,7 @@ export class MultilevelGrid {
       const x = this.rowLevelOffsets[band.level] ?? 0;
       const hl = el("div", { class: "ml-drop-highlight", style: {
         position: "absolute", left: x + "px", top: y + "px",
-        width: this.levelW(band.level) + "px", height: h + "px",
+        width: this.rowLevelW(band.level) + "px", height: h + "px",
         background: "rgba(42,118,210,0.15)", outline: "2px solid rgba(42,118,210,0.5)",
         zIndex: "19", pointerEvents: "none",
       } }, []) as HTMLElement;
@@ -2818,7 +2746,7 @@ export class MultilevelGrid {
       const y0 = kind === "leaf" ? index : start;
       const h = kind === "leaf" ? METRICS.rowH : (end - start + 1) * METRICS.rowH;
       // Row header layer at canvas (0, colHeaderH), pinned horizontally
-      return { x: sr.left + x, y: sr.top + colHeaderH + y0 * METRICS.rowH - scroll.scrollTop, w: this.levelW(lvl), h };
+      return { x: sr.left + x, y: sr.top + colHeaderH + y0 * METRICS.rowH - scroll.scrollTop, w: this.rowLevelW(lvl), h };
     }
     const x0 = kind === "leaf" ? index : start;
     const w = kind === "leaf" ? this.colW(index) : (this.colOffsets[end + 1] ?? 0) - (this.colOffsets[start] ?? 0);
