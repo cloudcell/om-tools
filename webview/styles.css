@@ -1332,6 +1332,11 @@ body.ml-resizing, body.ml-resizing * { cursor: col-resize !important; }
 .ml-leaf-header { position: absolute; box-sizing: border-box; }
 .ml-leaf-header:hover { background-color: var(--hover-bg) !important; }
 .ml-leaf-header.selected { background-color: var(--ml-sel-bg) !important; color: var(--ml-sel-fg) !important; }
+/* Outline presentation — single-column tree label row (group/item labels).
+   findGroupBandAt resolves group menus via this marker + data-row-idx. */
+.ml-outline-label { position: absolute; box-sizing: border-box; }
+.ml-outline-label:hover { background-color: var(--hover-bg) !important; }
+.ml-outline-label.selected { background-color: var(--ml-sel-bg) !important; color: var(--ml-sel-fg) !important; }
 .ml-cell { position: absolute; box-sizing: border-box; }
 .ml-cell:hover { background-color: var(--hover-soft) !important; }
 /* hardnumber before selected, both !important with equal specificity: the later one wins. Selected must come last,
