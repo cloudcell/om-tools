@@ -6,7 +6,7 @@
 entry point for all project documentation across repos. Canonical
 standards/architecture/handbook (`a-*`, `b-*`, `c-*`) live there; the
 vendored copy under `docs/` here may lag — the canonical tree wins.
-Project docs here: `docs/design-guidelines.md`, `docs/design-rules.md`,
+Project docs here: `docs/a-standards/a-12-design-guidelines.md`, `docs/a-standards/a-13-design-rules.md`,
 `docs/e-plans`, `docs/i-reviews`, `docs/h-decisions`.
 
 ## What this is
@@ -86,6 +86,11 @@ over its newline-delimited JSON envelope socket protocol.
 - `set_cell_hardvalue_by_addr` addr is a list of item IDs in dimension order, **including
   the `@` channel first** (e.g. `["at_value", month_item_id, metric_item_id]`).
 - `delete_rule` uses `rule_id` only (no `cube_id`).
+- `view_rule_coverage` (rule shading): `{view_id, rule_id, row_keys, col_keys}` →
+  `{statuses[]}` row-major like `cell_range`, closed enum
+  `live|eclipsed|unreachable|masked|out`. The session layer routes it to the zig
+  `rule_coverage` RPC; the python runtime accepts both names. Engines lacking
+  it fall back to the client classifier (`webview/ruleMarks.ts`).
 - Calculation modes (engine `set_calculation_mode`/`get_calculation_mode`,
   surfaced as `calculation_mode_state`): `set_dep_tracking`/`get_dep_tracking`
   and `diagnostics_dependency_tracking_state` are legacy compat — superseded by
@@ -136,10 +141,10 @@ All components follow the OM build-string standard `docs/a-standards/a-11-versio
 never auto-bump. Display short form is always `{tag} {semver}·{git7}`.
 
 ## Design guidelines
-All GUI work must follow `docs/design-guidelines.md` (derived from Apple HIG).
-Quick-reference rules in `docs/design-rules.md`. Devin skill in `.devin/skills/hig-design/`.
+All GUI work must follow `docs/a-standards/a-12-design-guidelines.md` (derived from Apple HIG).
+Quick-reference rules in `docs/a-standards/a-13-design-rules.md`. Devin skill in `.devin/skills/hig-design/`.
 Before writing or modifying any UI code, read the guidelines and run through the checklist
-at the bottom of `docs/design-guidelines.md`.
+at the bottom of `docs/a-standards/a-12-design-guidelines.md`.
 
 ## Model files are forbidden
 

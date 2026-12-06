@@ -646,11 +646,23 @@ function createEngineSession(om, hooks) {
             value: empty ? null : value,
             display_value: empty ? "" : String(value),
             kind: empty ? "empty" : res?._type === "error" ? "error" : typeof value === "number" ? "number" : "text",
-            explain: { source, rule_body: null, error: null, depends: null }
+            explain: { source, rule_body: res?.rule_expression ?? null, error: null, depends: null }
           });
         }
       }
       return { view_id: p.view_id, cube_id: vd.cube_id ?? "", row_start: 0, col_start: 0, row_end: rows.length, col_end: cols.length, cells, row_keys: rows, col_keys: cols };
+    },
+    // Webview vocabulary view_rule_coverage → zig rule_coverage (DM4 —
+    // cell_range isn't a zig RPC either). Old engines without the RPC
+    // throw → the webview falls back to the client-side classifier.
+    async view_rule_coverage(p) {
+      const res = await rpcResult("rule_coverage", {
+        view_id: p.view_id,
+        rule_id: p.rule_id,
+        row_keys: p.row_keys ?? [],
+        col_keys: p.col_keys ?? []
+      });
+      return { statuses: res?.statuses ?? [] };
     },
     async cell_detail(p) {
       const [rk, ck] = await Promise.all([

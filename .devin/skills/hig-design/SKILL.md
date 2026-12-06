@@ -1,12 +1,12 @@
 ---
 name: hig-design
-description: Apply Apple Human Interface Guidelines principles when designing or modifying any GUI element in the OM Core webview. Always consult docs/design-guidelines.md before writing UI code.
+description: Apply Apple Human Interface Guidelines principles when designing or modifying any GUI element in the OM Core webview. Always consult docs/a-standards/a-12-design-guidelines.md before writing UI code.
 ---
 
 # HIG Design Skill
 
 When designing, building, or modifying any GUI element or interaction in this project,
-follow the design guidelines in `docs/design-guidelines.md`.
+follow the design guidelines in `docs/a-standards/a-12-design-guidelines.md`.
 
 ## When to invoke
 

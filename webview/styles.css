@@ -22,6 +22,7 @@
   --menu-item-hover: #f1f3f4;   /* dropdown item hover on white */
   --row-alt: #f7f7f9;
   --selection: #cde8f7;
+  --selection-text: #1e1e1e;   /* pale --selection wash takes dark text */
   --selection-border: #2a7ab0;
   --text: #1e1e1e;
   --text-muted: #6a6a6a;
@@ -78,6 +79,16 @@
   --ml-current: rgb(80, 80, 80);
   --ml-error: #cc0000;
   --ml-shade: rgba(0, 0, 0, 0.10);
+  --ml-rule-live-wash: rgba(42, 118, 210, 0.10);
+  --ml-rule-dormant-hatch: rgba(0, 0, 0, 0.14);
+  /* User-overridable mark colours (Tools → Options presets): cellFill follows
+     the selection colour, cellHatch follows the rule hatch by default — a
+     ruleHatch override propagates to pane rows unless separately overridden. */
+  --ml-cell-selection: var(--selection);
+  --ml-cell-claimant-hatch: var(--ml-rule-dormant-hatch);
+  /* Hatch shape — a 6px SVG tile, one -45° hairline per tile; used as a
+     mask-image so --ml-rule-dormant-hatch supplies the colour per theme. */
+  --ml-hatch-tile: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6'%3E%3Cpath d='M0 6 L6 0' stroke='%23000' stroke-width='1'/%3E%3C/svg%3E");
   --hover-soft: #f0f4fa;
   --dirty: #c04000;
   /* Pivot: frame, zones, dimension chips, drop targets (T-039 D5). */
@@ -160,6 +171,7 @@
   --menu-item-hover: #2b303a;
   --row-alt: #1f232a;
   --selection: #283056;
+  --selection-text: #fff;      /* dark --selection block takes light text */
   --selection-border: #8ea2ff;
   --text: #e6e9f0;
   --text-muted: #9aa3b6;
@@ -200,6 +212,8 @@
   --ml-current: #e6e9f0;
   --ml-error: #ff6b6b;
   --ml-shade: rgba(255, 255, 255, 0.08);
+  --ml-rule-live-wash: rgba(96, 150, 230, 0.16);
+  --ml-rule-dormant-hatch: rgba(255, 255, 255, 0.14);
   --hover-soft: #232836;
   --dirty: #ff8a50;
   --pv-bg: #14161b;
@@ -605,7 +619,7 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   white-space: nowrap;
 }
 .tree-row:hover { background: var(--hover-bg); }
-.tree-row.selected { background: var(--selection); color: #fff; }
+.tree-row.selected { background: var(--selection); color: var(--selection-text); }
 /* The view that is open in the active tab. */
 .tree-row.active { background: var(--name-badge-bg); color: var(--name-badge-fg); font-weight: 500; }
 .tree-twisty { width: 12px; text-align: center; color: var(--tree-twisty); font-size: 10px; cursor: pointer; flex-shrink: 0; }
@@ -914,7 +928,7 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   white-space: nowrap;
   color: var(--text);
 }
-.ctx-item:hover { background: var(--selection); color: #fff; }
+.ctx-item:hover { background: var(--selection); color: var(--selection-text); }
 .ctx-item.disabled { color: var(--text-disabled); cursor: default; }
 
 /* First-use tip toast (T-tips): non-modal, bottom-right; acknowledged only via "Got it". */
@@ -1087,9 +1101,30 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   padding: 2px 8px;
   border-bottom: 1px solid var(--hairline);
   cursor: pointer;
+  position: relative; /* anchors the .cell-claimant ::before hatch overlay */
 }
 .rule-row:hover { background: var(--hover-soft); }
-.rule-row.selected { background: var(--selection); color: #fff; }
+/* Selected rule row — the wash follows the mark colour family of the gesture
+   that produced it: a pane click paints the focused rule in the rule-highlight
+   colour (its computed cells share the tint); a cell click paints the winning
+   rule in the cell-highlight colour (the selected cell shares the tint). */
+.rule-row.selected { background: var(--ml-rule-live-wash); color: var(--selection-text); }
+.rule-row.selected.cell-winner { background: var(--ml-cell-selection); }
+/* Claimant hatch (plan-20261206): the rule's mask covers the selected cell
+   but the rule doesn't compute it — dormant claimants only; a unique/winner
+   claim paints nothing. The focused row keeps the wash: .selected suppresses
+   the overlay. */
+.rule-row.cell-claimant::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  /* Diagonal hairlines as an SVG mask tile: the browser rasterizes the tile at
+     device resolution, so the 1px stroke is a uniform anti-aliased hairline at
+     every zoom (gradient stops round unevenly). Mask supplies the line shape,
+     background supplies the theme token colour. */
+  background: var(--ml-cell-claimant-hatch);
+  -webkit-mask-image: var(--ml-hatch-tile);
+  mask-image: var(--ml-hatch-tile);
+}
+.rule-row.cell-claimant.selected::before { content: none; }
 .rule-row .rule-grip { color: var(--rule-grip); cursor: grab; }
 /* Number (the `#N` of the status lines) and the two-line body: the rule, then its precedence status (issue #7). */
 .rule-row .rule-num { flex-shrink: 0; min-width: 22px; text-align: right; color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -1211,7 +1246,7 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 .timeline-list { flex: 1; overflow: auto; font-size: 12px; }
 .timeline-item { padding: 4px 12px; cursor: pointer; border-bottom: 1px solid #f0f0f0; }
 .timeline-item:hover { background: #f0f4fa; }
-.timeline-item.active { background: var(--selection); color: #fff; }
+.timeline-item.active { background: var(--selection); color: var(--selection-text); }
 .timeline-info { padding: 6px 10px; font-size: 11px; background: #f8f8f8; border-top: 1px solid var(--border); }
 
 /* ---- Format toolbox ---- */
@@ -1248,7 +1283,7 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 .fn-list:focus { outline: none; }
 .fn-row { height: 22px; padding: 0 8px; display: flex; align-items: center; border-radius: 6px; cursor: default; white-space: nowrap; }
 .fn-row:hover { background: var(--hover-bg); }
-.fn-row.selected { background: var(--selection); color: #fff; }
+.fn-row.selected { background: var(--selection); color: var(--selection-text); }
 .fn-empty { padding: 8px; font-size: 12px; }
 .fn-doc { flex: 1; overflow: auto; padding: 6px 10px; font-size: 13px; line-height: 1.4; display: flex; flex-direction: column; user-select: text; cursor: text; }
 .fn-doc-details p.math-block { text-align: center; font-size: 1.5em; padding: 4px 0; }
@@ -1303,6 +1338,27 @@ body.ml-resizing, body.ml-resizing * { cursor: col-resize !important; }
 .ml-cell.error { color: var(--ml-error) !important; }
 .ml-cell.text { justify-content: flex-start !important; }
 
+/* ---- Rule coverage marks (plan-20261206) ----
+   ::before overlays so the cell's own background, selection, and hardnumber
+   styling stay untouched; the overlay sits above the text but below the
+   hardnumber triangle (a later sibling in the cell). */
+.ml-cell.rule-live::before,
+.ml-cell.rule-dormant::before,
+.ml-cell.rule-partner::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+}
+.ml-cell.rule-live::before { background: var(--ml-rule-live-wash); }
+.ml-cell.rule-dormant::before,
+.ml-cell.rule-partner::before {
+  background: var(--ml-rule-dormant-hatch);
+  -webkit-mask-image: var(--ml-hatch-tile);
+  mask-image: var(--ml-hatch-tile);
+}
+/* The selected cell and the cell-gesture latch (.ml-grid.cell-active)
+   suppress all coverage marks. */
+.ml-cell.selected::before,
+.ml-grid.cell-active .ml-cell::before { content: none; }
+
 /* ---- Matrix grid ---- */
 .grid-wrap { flex: 1; overflow: auto; position: relative; background: #fff; }
 table.matrix { border-collapse: collapse; table-layout: fixed; width: 100%; }
@@ -1320,7 +1376,7 @@ table.matrix th.colhdr { background: var(--grid-header); border-color: var(--gri
 table.matrix th.rowhdr { background: var(--grid-header); border-color: var(--grid-header-border); text-align: left; font-weight: 600; min-width: 140px; }
 table.matrix td.cell { background: #fff; cursor: cell; }
 table.matrix tr.alt td.cell { background: var(--row-alt); }
-table.matrix td.cell.selected { background: var(--selection) !important; outline: 2px solid var(--selection-border); }
+table.matrix td.cell.selected { background: var(--ml-cell-selection) !important; outline: 2px solid var(--selection-border); }
 table.matrix td.cell.error { color: var(--error); }
 table.matrix td.cell.text { text-align: left; }
 table.matrix td.cell.empty { color: var(--text-muted); }
@@ -1588,3 +1644,8 @@ body.dock-dragging, body.dock-dragging * { cursor: grabbing !important; user-sel
 
 /* ── Server-side file browser dialog (bridge mode) ─────────────── */
 .browse-item:hover { background: var(--hover-bg); }
+
+/* Options dialog — mark-colour swatches (HIG: hover feedback on every
+   interactive element; box-shadow ring marks the chosen preset). */
+.mc-swatch:hover { transform: scale(1.12); }
+.mc-swatch:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

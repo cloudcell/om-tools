@@ -3,6 +3,7 @@ import { mark as rpcMark, measure as rpcMeasure } from "./rpcStats";
 import { formatCellValue } from "./formatting";
 import { alertDialog, confirmDialog } from "./components/dialogs";
 import { newItemName } from "./itemNames";
+import { applyMarkColors } from "./markColors";
 import { DEFAULT_DOCK, DEFAULT_OPTIONS, unitGid, unitOfPanel, unitOfViews, unitPanel, type DockPanelId, type DockZoneId, type PaneUnit, type ToolPaneState, type UiLayout, type UiOptions, type WorkspaceAreaNode } from "../shared/messages";
 import { SESSION_SCHEMA, sessionModelKind, type SessionAreaNode, type SessionDescriptor, type SessionViewState } from "../shared/session";
 
@@ -63,6 +64,16 @@ export interface ViewGroupState {
   /** The pane's lower-panel tab ("rules" | "calcflow" | "circrefs") — per-pane,
    *  unset groups fall back to the shared state.rulesTab default. */
   rulesTab?: string;
+  /** Rule-shading: the pane-focused rule row (its cell coverage shades the
+   *  grid). Transient inspection state — never serialized (serializeGroups
+   *  allowlist must not add it). */
+  selectedRuleId?: string | null;
+  /** Rule-shading latch — which gesture came last: "rule" = a pane row click
+   *  (grid coverage marks may show), "cell" = a grid selection (grid marks
+   *  suppressed, pane claimant hatch shows). Always >=0 selection means marks
+   *  can't be gated on selection existence — this latch is the gate.
+   *  Transient — never serialized. */
+  ruleMarkSource?: "rule" | "cell";
 }
 
 /** Where a dropped view tab lands relative to its target pane. */
@@ -246,11 +257,13 @@ export class Store {
   constructor(api: OmApi) {
     this.api = api;
     this.state.options = { ...DEFAULT_OPTIONS, ...(api.loadUiState()?.options ?? {}) };
+    applyMarkColors(this.state.options);
   }
 
   /** Persist + apply display options; a set() repaint follows via subscribers. */
   setOptions(patch: UiOptions) {
     this.set({ options: { ...this.state.options, ...patch } });
+    applyMarkColors(this.state.options);
     this.api.updateUiState({ options: this.state.options });
     // App-level listeners outside the webview bundle (om-tools-web Assistant
     // panel) get a DOM event — it is a no-op where nothing listens.
@@ -1162,11 +1175,39 @@ export class Store {
     }
   }
 
+  /** Rule-shading latch (plan-20261206): set on the view's group BEFORE the
+   *  notify fires — a listener-set latch would re-render against stale state.
+   *  A cell gesture also clears the pane focus wash: selecting cells, not rules,
+   *  means no rule is "selected" (claimant hatch still shows on the rows whose
+   *  mask covers the cell). */
+  private markCellGesture(v: ViewState, gid?: string) {
+    const g = this.group(gid ?? this.groupForView(v.viewId) ?? "");
+    if (g) { g.ruleMarkSource = "cell"; g.selectedRuleId = null; }
+  }
+
+  /** Rule-shading: pane row click — selects the rule (re-click clears) and
+   *  flips the latch so grid coverage marks may show; pane claimant hatch
+   *  clears. "rule-selection" is deliberately outside the soft reason set —
+   *  the grid needs a full refresh() to paint marks. */
+  setRuleSelection(ruleId: string | null, gid?: string) {
+    const g = this.group(gid ?? this.state.focusedGroup);
+    if (!g) return;
+    g.selectedRuleId = g.selectedRuleId === ruleId ? null : ruleId;
+    g.ruleMarkSource = "rule";
+    this.notify("rule-selection");
+  }
+
+  /** Pane-focused rule (grid coverage source) for a group. */
+  selectedRule(gid?: string): string | null {
+    return this.group(gid ?? this.state.focusedGroup)?.selectedRuleId ?? null;
+  }
+
   setSelection(row: number, col: number, gid?: string) {
     const v = this.viewOf(gid);
     if (!v) return;
     v.selectedRow = row;
     v.selectedCol = col;
+    this.markCellGesture(v, gid);
     this.notify("selection");
     this.updateSelectionStats();
   }
@@ -1181,6 +1222,7 @@ export class Store {
     v.selIndices = indices;
     v.anchorRow = anchorRow ?? row;
     v.anchorCol = anchorCol ?? col;
+    this.markCellGesture(v, gid);
     this.notify("selection");
     this.updateSelectionStats();
     try { this.api.setSelection(row, col, mode, v.anchorRow, v.anchorCol, [...indices] as any, v.viewId); } catch {}

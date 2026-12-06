@@ -17,7 +17,10 @@ export interface ViewDetail {
   /** Saved column/row-header widths, string keys (engine-emitted, like the Qt GUI). */
   col_widths?: Record<string, number>; row_header_widths?: Record<string, number>;
 }
-export interface CellExplain { source: string; rule_body: string | null; error: string | null; depends: any }
+export interface CellExplain { source: string; rule_body: string | null; error: string | null; depends: any;
+  /** The rule that produced this cell (engine-reported; optional forever —
+   *  engines that never emit it work via the client-side mask classifier). */
+  rule_id?: string | null }
 export interface CellDTO {
   view_id: string; cube_id: string;
   row_key: string[]; col_key: string[]; addr: string[];
@@ -120,6 +123,14 @@ export class OmApi {
   }
   cellDetail(viewId: string, rowKey: string[], colKey: string[]): Promise<CellDTO> {
     return this.t.request("query", { query_id: "cell_detail", params: { view_id: viewId, row_key: rowKey, col_key: colKey } });
+  }
+  /** Engine-computed coverage statuses for one rule over a rect — webview
+   *  vocabulary `view_rule_coverage`, routed by the session layer to the zig
+   *  `rule_coverage` RPC. statuses[i] indexes exactly like cells[i] (row-major
+   *  over rowKeys × colKeys). Old engines error → caller falls back to the
+   *  client-side classifier (ruleMarks.ts). */
+  ruleCoverage(viewId: string, ruleId: string, rowKeys: string[][], colKeys: string[][]): Promise<{ statuses: string[] }> {
+    return this.t.request("query", { query_id: "view_rule_coverage", params: { view_id: viewId, rule_id: ruleId, row_keys: rowKeys, col_keys: colKeys } });
   }
   workspaceRules(): Promise<WorkspaceRules> { return this.t.request("query", { query_id: "workspace_rules" }); }
   cubeRuleCounts(cubeId: string): Promise<{ cell_rules: number; rules: number }> { return this.t.request("query", { query_id: "cube_rule_counts", params: { cube_id: cubeId } }); }

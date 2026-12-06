@@ -221,6 +221,10 @@ export type UiTheme = "light" | "dark";
 export interface UiOptions {
   /** Pale-yellow fill + red corner triangle on hardvalue cells (Qt "hardnumber" style). */
   markHardvalues?: boolean;
+  /** Quantrix formula-coverage highlight: selecting a rule row shades the cells it
+   *  computes (wash), claims-but-loses (hatch), plus beaten-rule ranges (hatch);
+   *  selecting a cell hatches its claiming rules' pane rows. */
+  shadeSelectedRule?: boolean;
   /** Sign marking aggregate items in row/column headers, e.g. "Σ". */
   aggregateSign?: string;
   /** Show the AI Assistant panel toggle (om-tools-web). */
@@ -236,17 +240,23 @@ export interface UiOptions {
    *  Relative, paste growth). Names only — item ids are always engine uuids.
    *  See NEW_ITEM_NAME_CHOICES. */
   newItemNaming?: string;
+  /** Mark-colour overrides (Tools → Options, curated presets only). Keys are
+   *  MarkColorKey; values are CSS colour strings written onto <html> as custom
+   *  properties. Absent key = theme default. */
+  markColors?: { ruleWash?: string; ruleHatch?: string; cellFill?: string; cellHatch?: string };
 }
 
 /** What a fresh install uses — shown next to each control in the Options dialog. */
 export const DEFAULT_OPTIONS: Required<UiOptions> = {
   markHardvalues: true,
+  shadeSelectedRule: true,
   aggregateSign: "Σ",
   assistant: true,
   docking: true,
   advancedPanels: false,
   showTips: true,
   newItemNaming: "random5",
+  markColors: {},
 };
 
 /** Auto-created dimension-item naming schemas offered in Tools → Options.

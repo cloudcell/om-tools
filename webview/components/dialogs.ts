@@ -1,4 +1,5 @@
 import { el } from "../dom";
+import { customMarkColor, MARK_COLOR_LABELS, MARK_COLOR_PRESETS, markColorToHex, type MarkColorKey } from "../markColors";
 import { AGGREGATE_SIGN_CHOICES, DEFAULT_OPTIONS, NEW_ITEM_NAME_CHOICES, type UiOptions } from "../../shared/messages";
 import type { OmApi } from "../api";
 
@@ -551,7 +552,7 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
     clear(ov);
     const dlg = el("div", { class: "dlg dlg-options", role: "dialog", "aria-label": "Options", style: {
       background: "var(--popup-bg)", borderRadius: "10px", padding: "20px",
-      minWidth: "360px", maxWidth: "440px", boxShadow: "var(--dlg-shadow)",
+      minWidth: "420px", maxWidth: "480px", boxShadow: "var(--dlg-shadow)",
       fontFamily: "-apple-system, system-ui, sans-serif",
     } }) as HTMLElement;
     dlg.appendChild(el("div", { style: { fontSize: "13px", fontWeight: "600", marginBottom: "12px", color: "var(--dlg-title)" } }, ["Options"]));
@@ -599,6 +600,77 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
       el("span", { style: { fontSize: "11px", color: "var(--text-label)" } }, ["yellow fill + red corner"]),
       hvDefault,
     ]));
+
+    // — Shade cells for the selected rule —
+    const srCb = document.createElement("input");
+    srCb.type = "checkbox"; srCb.checked = current.shadeSelectedRule;
+    const srDefault = el("span", { style: { fontSize: "11px", color: "var(--text-label)", marginLeft: "auto" } },
+      [`default: ${DEFAULT_OPTIONS.shadeSelectedRule ? "on" : "off"}`]);
+    dlg.appendChild(el("label", { style: { display: "flex", gap: "6px", alignItems: "center", fontSize: "13px", marginBottom: "12px", cursor: "pointer" } }, [
+      srCb,
+      document.createTextNode("Shade cells for the selected rule"),
+      el("span", { style: { fontSize: "11px", color: "var(--text-label)" } }, ["wash + hatch marks"]),
+      srDefault,
+    ]));
+
+    // — Highlight colours —
+    // Preset swatches + a custom colour input. Custom colours go through
+    // customMarkColor which keeps the role's fixed alpha — the user chooses
+    // the hue, never the opacity, so a chosen colour can't bury cell text
+    // (HIG: a user-chosen colour must never break usability). "Default"
+    // restores the theme value.
+    dlg.appendChild(el("div", { style: { fontSize: "13px", fontWeight: "600", margin: "2px 0 8px" } }, ["Highlight colours"]));
+    const markPicked: Partial<Record<MarkColorKey, string>> = { ...(current.markColors ?? {}) };
+    const markRows: { key: MarkColorKey; btns: HTMLButtonElement[]; customIn: HTMLInputElement }[] = [];
+    for (const key of ["ruleWash", "ruleHatch", "cellFill", "cellHatch"] as MarkColorKey[]) {
+      const meta = MARK_COLOR_LABELS[key];
+      const btns: HTMLButtonElement[] = [];
+      const customIn = el("input", {
+        type: "color", title: "Custom colour — transparency is fixed so text stays readable", class: "mc-swatch mc-custom",
+        style: { width: "20px", height: "20px", padding: "0", border: "1px dashed var(--hairline)", borderRadius: "5px", background: "none", cursor: "pointer", flexShrink: "0" },
+      }) as HTMLInputElement;
+      const repaint = () => {
+        const cur = markPicked[key];
+        for (const b of btns) b.style.boxShadow = b.dataset.sel === "1" ? "0 0 0 2px var(--accent)" : "inset 0 0 0 1px var(--hairline)";
+        customIn.style.boxShadow = cur !== undefined && !MARK_COLOR_PRESETS[key].includes(cur)
+          ? "0 0 0 2px var(--accent)" : "inset 0 0 0 1px var(--hairline)";
+      };
+      const mk = (value: string | undefined, bg: string | null, title: string, wide = false) => {
+        const b = el("button", {
+          type: "button", title, class: "mc-swatch",
+          style: { height: "20px", width: wide ? "auto" : "20px", padding: wide ? "0 8px" : "0", borderRadius: "5px", border: "none", background: bg ?? "var(--input-bg)", color: "var(--text)", fontSize: "11px", cursor: "pointer", flexShrink: "0" },
+        }, wide && title === "Theme default" ? ["Default"] : []) as HTMLButtonElement;
+        b.dataset.sel = (value === undefined ? markPicked[key] === undefined : markPicked[key] === value) ? "1" : "0";
+        b.addEventListener("click", () => {
+          if (value === undefined) delete markPicked[key]; else markPicked[key] = value;
+          for (const x of btns) x.dataset.sel = x === b ? "1" : "0";
+          repaint();
+        });
+        btns.push(b);
+        return b;
+      };
+      mk(undefined, null, "Theme default", true);
+      for (const preset of MARK_COLOR_PRESETS[key]) mk(preset, preset, preset);
+      // Pre-fill the picker with the picked hue (custom or preset — alpha drops
+      // out), else a neutral blue — a bare input defaults to #000000 which would
+      // read as a chosen colour.
+      customIn.value = markColorToHex(markPicked[key] ?? MARK_COLOR_PRESETS[key][1]) ?? "#2a76d2";
+      customIn.addEventListener("input", () => {
+        const v = customMarkColor(key, customIn.value);
+        if (!v) return;
+        markPicked[key] = v;
+        for (const x of btns) x.dataset.sel = "0";
+        repaint();
+      });
+      markRows.push({ key, btns, customIn });
+      dlg.appendChild(el("div", { style: { display: "flex", alignItems: "center", gap: "5px", fontSize: "13px", marginBottom: "8px" } }, [
+        el("span", { style: { minWidth: "96px" } }, [meta.label]),
+        ...btns,
+        customIn,
+        el("span", { style: { fontSize: "11px", color: "var(--text-label)", marginLeft: "auto", width: "118px", textAlign: "right", flexShrink: "0" } }, [meta.hint]),
+      ]));
+      repaint();
+    }
 
     // — Aggregate sign —
     const signSelect = document.createElement("select");
@@ -715,12 +787,19 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
       autoRb.checked = true;
       manualRb.checked = false;
       hvCb.checked = DEFAULT_OPTIONS.markHardvalues;
+      srCb.checked = DEFAULT_OPTIONS.shadeSelectedRule;
       signSelect.value = DEFAULT_OPTIONS.aggregateSign;
       aiCb.checked = DEFAULT_OPTIONS.assistant;
       dockCb.checked = DEFAULT_OPTIONS.docking;
       advCb.checked = DEFAULT_OPTIONS.advancedPanels;
       tipsCb.checked = DEFAULT_OPTIONS.showTips;
       nameSelect.value = DEFAULT_OPTIONS.newItemNaming;
+      for (const k of Object.keys(markPicked) as MarkColorKey[]) delete markPicked[k];
+      for (const { btns, customIn } of markRows) {
+        for (const b of btns) b.dataset.sel = btns.indexOf(b) === 0 ? "1" : "0";
+        for (const b of btns) b.style.boxShadow = b.dataset.sel === "1" ? "0 0 0 2px var(--accent)" : "inset 0 0 0 1px var(--hairline)";
+        customIn.style.boxShadow = "inset 0 0 0 1px var(--hairline)";
+      }
       signTag.textContent = "(default)";
       nameTag.textContent = "(default)";
     });
@@ -734,7 +813,7 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
     const done = (v: { options: UiOptions; calculationMode: "automatic" | "manual" } | null) => { closeOverlay(); resolve(v); };
     cancelBtn.addEventListener("click", () => done(null));
     okBtn.addEventListener("click", () => done({
-      options: { markHardvalues: hvCb.checked, aggregateSign: signSelect.value, assistant: aiCb.checked, docking: dockCb.checked, advancedPanels: advCb.checked, showTips: tipsCb.checked, newItemNaming: nameSelect.value },
+      options: { markHardvalues: hvCb.checked, shadeSelectedRule: srCb.checked, aggregateSign: signSelect.value, assistant: aiCb.checked, docking: dockCb.checked, advancedPanels: advCb.checked, showTips: tipsCb.checked, newItemNaming: nameSelect.value, markColors: { ...markPicked } },
       calculationMode: manualRb.checked ? "manual" : "automatic",
     }));
     dlg.addEventListener("keydown", (e) => {

@@ -4,6 +4,7 @@ import { RuleDTO } from "../api";
 import { confirmDialog, alertDialog } from "./dialogs";
 import { materialIconSvg } from "../menuIcons";
 import { RULE_CHANNELS, computeRuleInfos, toggleChannel, type RuleInfo } from "../ruleInfo";
+import { computingRuleForCell, dormantClaimantsForCell } from "../ruleMarks";
 import { CalcFlowView } from "./calcFlowView";
 
 /** RulePanel — bottom panel with 3 tabs: Rules, Calculation Flow, Circular References.
@@ -142,20 +143,38 @@ export class RulePanel {
     }
     content.appendChild(filterBar);
 
+    // Rule-shading (Phase E): while the last selection gesture was a cell, the
+    // computing rule takes the solid .selected wash (cellWinnerId) and every
+    // rule whose mask covers the cell's addr but doesn't compute it hatches —
+    // dormant claimants only (dormantClaimantsForCell subtracts the winner).
+    const grp = this.store.group(this.gid ?? this.store.state.focusedGroup);
+    if (grp?.selectedRuleId && !rules.some((r) => r.id === grp.selectedRuleId)) grp.selectedRuleId = null;
+    let claimants: Set<string> | null = null;
+    let cellWinnerId: string | null = null;
+    if (this.store.state.options.shadeSelectedRule && grp?.ruleMarkSource === "cell"
+        && v.selectedRow >= 0 && v.selectedCol >= 0 && v.cells) {
+      const cell = this.store.cellAtVisual(v, v.selectedRow, v.selectedCol);
+      if (cell?.addr) {
+        const atSlot = dimIds ? (dimIds.indexOf("@") >= 0 ? dimIds.indexOf("@") : null) : 0;
+        cellWinnerId = computingRuleForCell(rules, cell, atSlot);
+        claimants = new Set(dormantClaimantsForCell(rules, cell, atSlot));
+      }
+    }
+
     const shown = rules.map((rule, i) => ({ rule, info: infos[i] })).filter((x) => !this.selectedChannels.size || this.selectedChannels.has(x.info.channel));
     const list = el("div", { class: "rule-list" });
-    for (const x of shown) list.appendChild(this.renderRuleRow(x.rule, x.info));
+    for (const x of shown) list.appendChild(this.renderRuleRow(x.rule, x.info, grp?.selectedRuleId ?? null, claimants, cellWinnerId));
     if (!shown.length) list.appendChild(el("div", { class: "muted", style: { padding: "8px" } }, [rules.length ? "No rules in the selected channels." : "No rules. Use the rule bar above to create one."]));
     content.appendChild(list);
   }
 
-  private renderRuleRow(rule: RuleDTO, info: RuleInfo): HTMLElement {
+  private renderRuleRow(rule: RuleDTO, info: RuleInfo, selectedRuleId: string | null = null, claimants: Set<string> | null = null, cellWinnerId: string | null = null): HTMLElement {
     if (this.editingRuleId === rule.id) {
       const row = el("div", { class: "rule-row selected" });
       const input = el("input", { class: "rule-edit", type: "text", value: this.ruleToText(rule) }) as HTMLInputElement;
       input.addEventListener("keydown", (e) => {
         if (e.key === "Enter") { e.preventDefault(); this.commitRuleEdit(rule, input.value); }
-        else if (e.key === "Escape") { this.editingRuleId = null; this.refresh(document.querySelector(".rule-panel") as HTMLElement); }
+        else if (e.key === "Escape") { this.editingRuleId = null; this.panelEl && this.refresh(this.panelEl); }
       });
       input.addEventListener("blur", () => { if (this.editingRuleId === rule.id) this.commitRuleEdit(rule, input.value); });
       row.appendChild(input);
@@ -164,7 +183,15 @@ export class RulePanel {
     }
 
     // Two lines as in Qt: the rule, then its precedence status; the tooltip has mask, specificity and the precedence rules.
-    const row = el("div", { class: "rule-row" });
+    // Classes: .selected = pane focus (rule-highlight wash) OR the selected
+    // cell's computing rule (+ .cell-winner → cell-highlight wash; both win
+    // over the claimant hatch via the ::before gate). .cell-claimant = the
+    // rule covers but doesn't compute the cell (hatch).
+    const cls = "rule-row"
+      + (selectedRuleId === rule.id || cellWinnerId === rule.id ? " selected" : "")
+      + (cellWinnerId === rule.id ? " cell-winner" : "")
+      + (claimants?.has(rule.id) ? " cell-claimant" : "");
+    const row = el("div", { class: cls, tabindex: "0" });
     attachTooltip(row, info.tooltip);   // themed tooltip: a native title is dark inside a dark VS Code even in the light theme
     const grip = el("span", { class: "rule-grip", draggable: "true" }, ["⣿"]);
     grip.addEventListener("dragstart", (e) => { e.dataTransfer!.setData("text/rule-id", rule.id); e.dataTransfer!.effectAllowed = "move"; });
@@ -179,7 +206,14 @@ export class RulePanel {
     body.appendChild(el("div", { class: "rule-status" }, [info.status]));
     row.appendChild(body);
 
-    row.addEventListener("click", () => { /* select */ });
+    // Select = pane focus + grid coverage marks (re-click clears). Quantrix:
+    // clicking a formula line highlights "the cells that are affected by this
+    // formula"; the latch flips to "rule" so cell-gesture suppression ends.
+    const select = () => this.store.setRuleSelection(rule.id, this.gid);
+    row.addEventListener("click", select);
+    row.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(); }
+    });
     row.addEventListener("contextmenu", (e) => { e.preventDefault(); this.showRuleContextMenu(e, rule); });
     row.addEventListener("dragover", (e) => { e.preventDefault(); row.style.borderTop = "2px solid var(--accent)"; });
     row.addEventListener("dragleave", () => { row.style.borderTop = ""; });
@@ -221,7 +255,7 @@ export class RulePanel {
   private async commitRuleEdit(rule: RuleDTO, text: string) {
     this.editingRuleId = null;
     const m = text.trim().match(/^=?\s*(.*?)\s*=\s*(.+)$/);
-    if (!m || text.trim() === this.ruleToText(rule)) { this.refresh(document.querySelector(".rule-panel") as HTMLElement); return; }
+    if (!m || text.trim() === this.ruleToText(rule)) { this.panelEl && this.refresh(this.panelEl); return; }
     let lhs = m[1].trim();
     const rhs = m[2].trim();
     const anchored = lhs.startsWith("$");
@@ -232,7 +266,7 @@ export class RulePanel {
       await this.store.api.updateRule(rule.id, resolved.targets, rhs, anchored);
     } catch (e: any) {
       await alertDialog("Rule error", e?.message || String(e));
-      this.refresh(document.querySelector(".rule-panel") as HTMLElement);
+      this.panelEl && this.refresh(this.panelEl);
       return;
     }
     await this.store.afterRuleChange();
@@ -254,7 +288,7 @@ export class RulePanel {
       item.addEventListener("click", () => { menu.remove(); fn(); });
       menu.appendChild(item);
     };
-    addItem("Edit…", () => { this.editingRuleId = rule.id; this.refresh(document.querySelector(".rule-panel") as HTMLElement); });
+    addItem("Edit…", () => { this.editingRuleId = rule.id; this.panelEl && this.refresh(this.panelEl); });
     addItem("Delete", () => this.deleteRule(rule));
     addItem("Copy Rule", () => { try { navigator.clipboard.writeText(this.ruleToText(rule)); } catch {} });
     menu.style.left = e.clientX + "px";
