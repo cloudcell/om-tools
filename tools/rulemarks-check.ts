@@ -87,5 +87,64 @@ ok(masksOverlap([], []) === false, "masksOverlap([]) false — empty mask overla
   ok(computingRuleForCell(rules, cHard, AT) === null, "winner: hardvalue → none");
 }
 
+// ---- Same-body fixtures (plan-20261206 rule-id-explain): identical expression
+// bodies are endemic — the body match must be coverage-gated + precedence-ordered ----
+const sameBody: RuleDTO[] = [
+  { id: "r8",  cube_id: "c1", expression: "0.05", targets: [], addr_mask: [V, "it_p1", null, null, null] },
+  { id: "r14", cube_id: "c1", expression: "0.05", targets: [], addr_mask: [V, "it_p2", null, null, null] },
+];
+// Two covering same-body rules for the precedence checks (spec tier + ord tie).
+const sameBodyCover: RuleDTO[] = [
+  { id: "g1", cube_id: "c1", expression: "0.05", targets: [], addr_mask: [V, null, null, null, null] },
+  { id: "s1", cube_id: "c1", expression: "0.05", targets: [], addr_mask: [V, "it_p1", null, null, null] },
+  { id: "s2", cube_id: "c1", expression: "0.05", targets: [], addr_mask: [V, null, "it_c1", null, null] },
+];
+const cP2 = cell([V, "it_p2", "it_c1", "it_y1", "it_r1"], "rule", "0.05");
+const cP1C1 = cell([V, "it_p1", "it_c1", "it_y1", "it_r1"], "rule", "0.05");
+
+{
+  // (a) emitted rule_id wins — even when it is NOT the first body match —
+  // and survives pointing at a non-covering rule (id is authoritative).
+  const withId = { ...cP2, explain: { ...cP2.explain!, rule_id: "r14" } };
+  ok(computingRuleForCell(sameBody, withId, AT) === "r14", "rule_id: exact resolution, not first body match");
+  const idR8 = { ...cP2, explain: { ...cP2.explain!, rule_id: "r8" } };
+  ok(computingRuleForCell(sameBody, idR8, AT) === "r8", "rule_id: authoritative over coverage (r8 emits)");
+  // unmatched id → warn + coverage-gated fallback resolves the covering rule.
+  const idBad = { ...cP2, explain: { ...cP2.explain!, rule_id: "nope" } };
+  ok(computingRuleForCell(sameBody, idBad, AT) === "r14", "rule_id: unmatched id falls back to coverage gate");
+
+  // (b) live repro: disjoint same-body masks — covering rule wins, not
+  // the first match in eval order (pre-fix: r8 false-won MRP cells).
+  ok(computingRuleForCell(sameBody, cP2, AT) === "r14", "same-body disjoint: covering r14 wins, not first-match r8");
+  const cP1 = cell([V, "it_p1", "it_c1", "it_y1", "it_r1"], "rule", "0.05");
+  ok(computingRuleForCell(sameBody, cP1, AT) === "r8", "same-body disjoint: covering r8 wins at its own cell");
+
+  // (c) two covering same-body rules → engine mirror: higher spec wins;
+  // spec-tie → later eval order wins.
+  ok(computingRuleForCell(sameBodyCover, cP1C1, AT) === "s2",
+     "same-body covering: spec-tie s1(2)=s2(2) → later ord s2 wins (engine mirror)");
+  const coverOrdSwap = [sameBodyCover[2], sameBodyCover[1], sameBodyCover[0]]; // s2 first → s1 later
+  ok(computingRuleForCell(coverOrdSwap, cP1C1, AT) === "s1",
+     "same-body covering: ord order flipped → s1 wins (later in this order)");
+  const cP1Other = cell([V, "it_p1", "it_cX", "it_y1", "it_r1"], "rule", "0.05");
+  ok(computingRuleForCell(sameBodyCover, cP1Other, AT) === "s1", "same-body covering: s1 outspecs generic g1");
+
+  // (d) invariant: source=rule with a covering same-body candidate →
+  // winner ∈ claimants (rule 8 can never wash an MRP cell again).
+  const winners = [cP2, cP1, cP1C1].map((c) => computingRuleForCell(
+    c === cP1C1 ? sameBodyCover : sameBody, c, AT));
+  ok(winners.every((w) => w !== null), "invariant: every rule-source cell resolves a winner");
+  ok(claimantsForCell(sameBody, cP2.addr, AT).includes("r14"), "invariant: winner ∈ claimants (r14 claims its cell)");
+  ok(!claimantsForCell(sameBody, cP2.addr, AT).includes("r8"), "invariant: non-covering r8 is NOT a claimant");
+
+  // (e) user's live repro: claimants={r14}, winner=r14 → dormant={} —
+  // nothing hatches, the real winner gets the wash.
+  ok(dormantClaimantsForCell(sameBody, cP2, AT).join(",") === "", "dormant: winner is the only claimant → no hatch");
+  const m = classifyCellsForRule(sameBody, "r14", [cP2], AT);
+  ok(m[0] === "live", "selected true winner renders live wash");
+  const m8 = classifyCellsForRule(sameBody, "r8", [cP2], AT);
+  ok(m8[0] === "out", "non-covering same-body rule renders out on MRP cell");
+}
+
 console.log(fail === 0 ? `\n${pass} passed` : `\n${pass} passed, ${fail} FAILED`);
 process.exit(fail === 0 ? 0 : 1);
