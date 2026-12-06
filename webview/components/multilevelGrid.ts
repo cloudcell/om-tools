@@ -238,7 +238,13 @@ export class MultilevelGrid {
     const zoneEnd = Math.max(8, textIndent);
     let zoneStart = Math.max(0, textIndent - INDENT_STEP);
     const toggle = cell.querySelector(".ml-collapse-toggle") as HTMLElement | null;
-    if (toggle) zoneStart = Math.max(zoneStart, toggle.getBoundingClientRect().right - rect.left);
+    if (toggle) {
+      // The zone starts right of a collapse toggle only when they actually
+      // overlap (a right-edge chevron never covers the left-side grip).
+      const tr = toggle.getBoundingClientRect();
+      const tLeft = tr.left - rect.left, tRight = tr.right - rect.left;
+      if (tLeft < zoneEnd && tRight > zoneStart) zoneStart = Math.max(zoneStart, tRight);
+    }
     return x >= zoneStart && x < zoneEnd;
   }
 
@@ -1258,18 +1264,17 @@ export class MultilevelGrid {
         overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis",
       } }, [band.label]) as HTMLElement;
 
-      // Collapse toggle for group bands
+      // Collapse toggle for group bands — double chevron on the LEFT edge of
+      // col cells; hover-revealed, always visible while collapsed.
       if (band.is_group) {
         const pathKey = `${band.dim ?? 0}:${band.path!.join(",")}`;
         const isCollapsed = this.colCollapsed.has(pathKey);
-        const toggle = el("span", { class: "ml-collapse-toggle", style: {
-          cursor: "pointer", marginRight: "4px", fontWeight: "bold", fontSize: "10px", flexShrink: "0",
-        } }, [isCollapsed ? "▸" : "▼"]) as HTMLElement;
+        const toggle = el("span", { class: "ml-collapse-toggle side-left" + (isCollapsed ? " collapsed" : "") }, [isCollapsed ? "»" : "«"]) as HTMLElement;
         toggle.addEventListener("click", (e) => {
           e.stopPropagation();
           this.toggleCollapse("col", pathKey);
         });
-        cell.insertBefore(toggle, cell.firstChild);
+        cell.appendChild(toggle);
 
         // Group selection
         cell.addEventListener("click", (e) => {
@@ -1367,17 +1372,15 @@ export class MultilevelGrid {
       } }, [label]) as HTMLElement;
       this.selPaintColHeaders.set(c, cell);
 
-      // Collapse/expand arrow for collapsed groups
+      // Collapse/expand chevron for collapsed groups (col leaf cells)
       if (isCollapsedGroup) {
         const pathKey = col.path.join(",");
-        const toggle = el("span", { class: "ml-collapse-toggle", style: {
-          cursor: "pointer", marginRight: "4px", fontWeight: "bold", fontSize: "10px", flexShrink: "0",
-        } }, ["▸"]) as HTMLElement;
+        const toggle = el("span", { class: "ml-collapse-toggle side-left collapsed" }, ["»"]) as HTMLElement;
         toggle.addEventListener("click", (e) => {
           e.stopPropagation();
           this.toggleCollapse("col", pathKey);
         });
-        cell.insertBefore(toggle, cell.firstChild);
+        cell.appendChild(toggle);
       }
 
       if (col.is_aggregate) {
@@ -1497,14 +1500,12 @@ export class MultilevelGrid {
     if (band.is_group) {
       const pathKey = `${band.dim ?? 0}:${band.path!.join(",")}`;
       const isCollapsed = this.rowCollapsed.has(pathKey);
-      const toggle = el("span", { class: "ml-collapse-toggle", style: {
-        cursor: "pointer", marginRight: "4px", fontWeight: "bold", fontSize: "10px", flexShrink: "0",
-      } }, [isCollapsed ? "▸" : "▼"]) as HTMLElement;
+      const toggle = el("span", { class: "ml-collapse-toggle side-right" + (isCollapsed ? " collapsed" : "") }, [isCollapsed ? "»" : "«"]) as HTMLElement;
       toggle.addEventListener("click", (e) => {
         e.stopPropagation();
         this.toggleCollapse("row", pathKey);
       });
-      cell.insertBefore(toggle, cell.firstChild);
+      cell.appendChild(toggle);
 
       cell.addEventListener("click", (e) => {
         e.preventDefault();
@@ -1607,17 +1608,15 @@ export class MultilevelGrid {
       } }, [label]) as HTMLElement;
       this.selPaintRowHeaders.set(r, cell);
 
-      // Collapse/expand arrow for collapsed groups
+      // Collapse/expand chevron for collapsed groups (row leaf cells)
       if (isCollapsedGroup) {
         const pathKey = row.path.join(",");
-        const toggle = el("span", { class: "ml-collapse-toggle", style: {
-          cursor: "pointer", marginRight: "4px", fontWeight: "bold", fontSize: "10px", flexShrink: "0",
-        } }, ["▸"]) as HTMLElement;
+        const toggle = el("span", { class: "ml-collapse-toggle side-right collapsed" }, ["»"]) as HTMLElement;
         toggle.addEventListener("click", (e) => {
           e.stopPropagation();
           this.toggleCollapse("row", pathKey);
         });
-        cell.insertBefore(toggle, cell.firstChild);
+        cell.appendChild(toggle);
       }
 
       if (row.is_aggregate) {
@@ -3859,13 +3858,13 @@ export class MultilevelGrid {
         if (parent?.classList.contains("ml-row-headers")) {
           // Find the matching row band
           for (const band of this.rowBands) {
-            if (band.is_group && band.path && band.label === el.textContent?.replace(/[▼▶▸]/g, "").trim()) {
+            if (band.is_group && band.path && band.label === el.textContent?.replace(/[▼▶▸«»]/g, "").trim()) {
               return { axis: "row", path: band.path, band };
             }
           }
         } else if (parent?.classList.contains("ml-col-headers")) {
           for (const band of this.colBands) {
-            if (band.is_group && band.path && band.label === el.textContent?.replace(/[▼▶▸]/g, "").trim()) {
+            if (band.is_group && band.path && band.label === el.textContent?.replace(/[▼▶▸«»]/g, "").trim()) {
               return { axis: "col", path: band.path, band };
             }
           }

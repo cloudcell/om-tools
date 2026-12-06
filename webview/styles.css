@@ -1327,7 +1327,22 @@ body.ml-resizing, body.ml-resizing * { cursor: col-resize !important; }
   background-size: 7px 7px;
 }
 .ml-band:hover { background-color: var(--hover-bg) !important; }
-.ml-collapse-toggle { user-select: none; }
+/* Collapse affordance — double chevron anchored to the cell edge (right on
+   row headers, left on col headers). Hidden until hover; always shown while
+   the group is collapsed (Quantrix «/» convention). */
+.ml-collapse-toggle {
+  position: absolute; top: 50%; transform: translateY(-50%);
+  font-weight: bold; font-size: 11px; line-height: 1;
+  cursor: pointer; user-select: none; padding: 0 2px; z-index: 2;
+  color: var(--text-label);
+  opacity: 0; transition: opacity 0.12s ease-in-out;
+}
+.ml-collapse-toggle.side-left { left: 2px; }
+.ml-collapse-toggle.side-right { right: 2px; }
+.ml-band:hover .ml-collapse-toggle,
+.ml-leaf-header:hover .ml-collapse-toggle,
+.ml-outline-label:hover .ml-collapse-toggle,
+.ml-collapse-toggle.collapsed { opacity: 1; }
 .ml-collapse-toggle:hover { color: var(--accent); }
 .ml-leaf-header { position: absolute; box-sizing: border-box; }
 .ml-leaf-header:hover { background-color: var(--hover-bg) !important; }
