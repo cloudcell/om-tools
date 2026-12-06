@@ -1684,12 +1684,14 @@ export class Store {
     this.notify("view-layout");
   }
 
-  setLevelIndent(viewId: string, level: number, delta: number) {
+  /** Absolute set — the mouse-drag indent gesture commits final step counts
+   *  (callers compute `startVal + round(dx/INDENT_STEP)` themselves). */
+  setLevelIndent(viewId: string, level: number, steps: number) {
     const v = this.state.viewStates[viewId];
     if (!v) return;
     const key = String(level);
     const cur = v.levelIndent?.[key] ?? 0;
-    const next = Math.max(0, Math.min(8, Math.trunc(cur + delta)));
+    const next = Math.max(0, Math.min(8, Math.trunc(steps)));
     if (next === cur) return;
     v.levelIndent = { ...(v.levelIndent ?? {}) };
     if (next === 0) delete v.levelIndent[key]; else v.levelIndent[key] = next;

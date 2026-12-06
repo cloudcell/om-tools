@@ -1239,8 +1239,7 @@ export class MultilevelGrid {
   // ---- Row headers (bands + leaf) ----
   private renderRowHeaders(layer: HTMLElement, colHeaderH: number) {
     // Render bands (including empty placeholders so grid lines stay continuous)
-    for (let bi = 0; bi < this.rowBands.length; bi++) {
-      const band = this.rowBands[bi];
+    for (const band of this.rowBands) {
       const y = band.start * METRICS.rowH;
       const h = (band.end - band.start + 1) * METRICS.rowH;
       const x = this.rowLevelOffsets[band.level] ?? 0;
@@ -1254,7 +1253,7 @@ export class MultilevelGrid {
       // capped at content width so labels never bleed past the column (S2).
       const tIndent = Math.min(this.indentSumPx(band.level), Math.max(0, this.rowLevelW(band.level) - 28));
       if (tIndent > 0) cell.style.paddingLeft = (4 + tIndent) + "px";
-      this.wireRowBandCell(cell, band, bi);
+      this.wireRowBandCell(cell, band);
       layer.appendChild(cell);
     }
 
@@ -1262,10 +1261,8 @@ export class MultilevelGrid {
   }
 
   /** Band-cell interactions — collapse toggle,
-   *  group select/rename, item-band edit, context menu, drag/drop. Stamps
-   *  dataset.bandIdx for the context menu's Indent ▸ targeting (Y2). */
-  private wireRowBandCell(cell: HTMLElement, band: Band, bandIdx: number) {
-    cell.dataset.bandIdx = String(bandIdx);
+   *  group select/rename, item-band edit, context menu, drag/drop. */
+  private wireRowBandCell(cell: HTMLElement, band: Band) {
     if (band.is_group) {
       const pathKey = `${band.dim ?? 0}:${band.path!.join(",")}`;
       const isCollapsed = this.rowCollapsed.has(pathKey);
@@ -3450,18 +3447,6 @@ export class MultilevelGrid {
         { label: "Normal", checked: curMode === "normal", fn: () => this.store.setPresentation(v.viewId, "normal") },
         { label: "Outline", checked: curMode === "outline", fn: () => this.store.setPresentation(v.viewId, "outline") },
       ]);
-      // Indent ▸ on real band cells only (group + stacked-dim-item bands —
-      // never leaf headers, never empty placeholders). Targets via the
-      // dataset.bandIdx stamped at paint time; edits the band's level so all
-      // same-depth groupings shift together.
-      const band = this.bandAtPoint(e.clientX, e.clientY, "row");
-      if (band && band.path != null) {
-        const cur = v.levelIndent?.[String(band.level)] ?? 0;
-        addSubmenu("Indent", [
-          { label: "Increase", fn: () => this.store.setLevelIndent(v.viewId, band.level, 1) },
-          { label: "Decrease", enabled: cur > 0, fn: () => this.store.setLevelIndent(v.viewId, band.level, -1) },
-        ]);
-      }
     } else if (axis === "col") {
       addAxisActions("col");
     } else {
@@ -3507,23 +3492,6 @@ export class MultilevelGrid {
     menu.style.top = e.clientY + "px";
     document.body.appendChild(menu);
     setTimeout(() => document.addEventListener("mousedown", close), 0);
-  }
-
-  /** Band under a point via the dataset.bandIdx stamped at paint time — covers
-   *  group AND stacked-dim-item bands (findGroupBandAt only matches is_group
-   *  labels via textContent, too fragile for the Indent ▸ affordance). */
-  private bandAtPoint(clientX: number, clientY: number, axis: "row" | "col"): Band | null {
-    let el = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
-    const layerClass = axis === "row" ? "ml-row-headers" : "ml-col-headers";
-    const bands = axis === "row" ? this.rowBands : this.colBands;
-    while (el) {
-      if (el.dataset?.bandIdx !== undefined) {
-        if (el.parentElement?.classList.contains(layerClass)) return bands[Number(el.dataset.bandIdx)] ?? null;
-        return null;
-      }
-      el = el.parentElement;
-    }
-    return null;
   }
 
   private findGroupBandAt(clientX: number, clientY: number): { axis: "row" | "col"; path: number[]; band: Band } | null {
