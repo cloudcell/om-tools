@@ -91,6 +91,11 @@ over its newline-delimited JSON envelope socket protocol.
   `live|eclipsed|unreachable|masked|out`. The session layer routes it to the zig
   `rule_coverage` RPC; the python runtime accepts both names. Engines lacking
   it fall back to the client classifier (`webview/ruleMarks.ts`).
+- `evaluate_cells` emits `rule_id` alongside `rule_expression` on
+  rule-covered cells (wildcard AND anchored paths) — `explain.rule_id`
+  is the authoritative winner attribution; the body-text match in
+  `ruleMarks.winnerId` is a coverage-gated fallback only. Identical
+  expression bodies (e.g. two `= 0.05` rules) mis-attribute without it.
 - Calculation modes (engine `set_calculation_mode`/`get_calculation_mode`,
   surfaced as `calculation_mode_state`): `set_dep_tracking`/`get_dep_tracking`
   and `diagnostics_dependency_tracking_state` are legacy compat — superseded by
