@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.49
+
+- **Outline presentation**: header renders as single-column indented
+  label rows (laddered band columns + per-level indent).
+- **Indentation by mouse drag** — the Indent ▸ menu is gone; smooth
+  indent drag with strip-width resize; the drag grip is Outline-only.
+- Double-chevron collapse affordance — hover-revealed, edge-anchored.
+- Label-row placeholders strip vertical separators; consecutive label
+  rows merge cleanly; row separators kept in the label column.
+- `viewprefs` bundle member merges into session text on open
+  (`shared/viewprefs.ts`); AGENTS documents view-presentation prefs.
+
 ## 0.1.48
 
 - **ruleMarks**: trusts the engine's `explain.rule_id` emission — the
