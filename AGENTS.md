@@ -122,6 +122,17 @@ Marked inline `// Legacy, kept for compat — remove when …`. Current list:
 `view_row_keys`/`view_col_keys` -> `view_row_header`/`view_col_header` (per section index) ->
 `cell_range` (row-major `cells`, index = `row * colKeys.length + col`).
 
+## View presentation prefs (outline headers)
+Per-view `presentation` ("normal"|"outline") + `levelIndent` live on
+`ViewState`, persist via the `viewprefs.json` .omz member / session
+`viewprefs` key (`shared/viewprefs.ts`, `om.viewprefs/1`) — **not** model
+data (no engine RPC, no markDirty). `levelW()` in multilevelGrid.ts is the
+single width funnel; outline band-level columns are fixed pref widths —
+their resize grips are gated so they can't write `row_header_widths` →
+model.json (the leaf column stays resizable). Prefs apply at viewStates
+skeleton init, carry through loadView's replacement literal, and clear on
+non-session workspace loads.
+
 ## Build
 ```
 npm install
