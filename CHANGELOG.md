@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.50
+
+- **Engine**: vendored wasm @`db19d97` (`166d9a1b`, provenance verified) —
+  aggregate-flatten fix.
+
 ## 0.1.49
 
 - **Outline presentation**: header renders as single-column indented
