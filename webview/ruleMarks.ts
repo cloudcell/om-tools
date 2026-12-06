@@ -39,11 +39,17 @@ function ruleMeta(rules: RuleDTO[], atSlot: number | null): RuleMeta[] {
   });
 }
 
+/** The engine's own winner rule (`findRuleForKeyUncached`: "best specificity,
+ *  last wins on ties") — A outranks B on higher spec, or later ord on a tie. */
+function outranks(a: RuleMeta, b: RuleMeta): boolean {
+  return a.spec > b.spec || (a.spec === b.spec && a.ord > b.ord);
+}
+
 /** S eclipses R: masks can address the same cell AND S wins precedence —
  *  `spec_S > spec_R` or, on a specificity tie, S is later in evaluation order. */
 function eclipses(s: RuleMeta, r: RuleMeta): boolean {
   if (!masksOverlap(s.mask, r.mask)) return false;
-  return s.spec > r.spec || (s.spec === r.spec && s.ord > r.ord);
+  return outranks(s, r);
 }
 
 /** Strip a leading `=` and collapse whitespace — compares `explain.rule_body`
@@ -55,15 +61,28 @@ function norm(s: string | null | undefined): string {
 interface RuleMetaWithBody extends RuleMeta { body: string }
 
 /** Which rule computed a cell, by `explain.rule_id` (preferred) or body-text match.
- *  Returns the rule's id, or null for non-computed cells / unresolved bodies. */
+ *  Returns the rule's id, or null for non-computed cells / unresolved bodies.
+ *  An emitted id that matches no pane rule warns and falls through — a stale or
+ *  foreign-namespace id must not crown a dead winner. The body match is
+ *  coverage-gated (a rule can't win a cell its mask doesn't cover) and resolves
+ *  same-body ambiguity by the engine's own precedence (`outranks`). */
 function winnerId(cell: CellDTO, metas: RuleMetaWithBody[]): string | null {
   const ex = cell.explain;
   if (!ex || (ex.source !== "rule" && ex.source !== "error")) return null;
   const rid = (ex as any).rule_id;
-  if (rid != null) return rid;
+  if (rid != null) {
+    if (metas.some((m) => m.id === rid)) return rid;
+    console.warn("[ruleMarks] explain.rule_id matches no pane rule:", rid);
+  }
   const body = norm(ex.rule_body);
   if (!body) return null;
-  return metas.find((m) => m.body === body)?.id ?? null;
+  const addr = cell.addr || [];
+  let best: RuleMetaWithBody | null = null;
+  for (const m of metas) {
+    if (m.body !== body || !maskCoversAddr(m.mask, addr)) continue;
+    if (!best || outranks(m, best)) best = m;
+  }
+  return best?.id ?? null;
 }
 
 /** The rule that computed `cell` (explain attribution), or null when the cell

@@ -646,7 +646,7 @@ function createEngineSession(om, hooks) {
             value: empty ? null : value,
             display_value: empty ? "" : String(value),
             kind: empty ? "empty" : res?._type === "error" ? "error" : typeof value === "number" ? "number" : "text",
-            explain: { source, rule_body: res?.rule_expression ?? null, error: null, depends: null }
+            explain: { source, rule_body: res?.rule_expression ?? null, rule_id: res?.rule_id ?? null, error: null, depends: null }
           });
         }
       }
