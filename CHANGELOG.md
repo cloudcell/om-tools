@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.48
+
+- **ruleMarks**: trusts the engine's `explain.rule_id` emission — the
+  heuristic body fallback now runs only when coverage is absent;
+  `AGENTS.md` documents the emission + fallback semantics.
+- **Engine**: vendored wasm @`29dfabb` (provenance verified) — emits
+  `explain.rule_id` on rule cells.
+
 ## 0.1.47
 
 - **Rule-selection shading**: cells compute which rules claim them and the
