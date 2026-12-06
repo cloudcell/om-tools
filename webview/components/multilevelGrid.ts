@@ -249,9 +249,10 @@ export class MultilevelGrid {
   }
 
   /** Wire the indent-drag affordance onto a header cell stamped data-depth.
-   *  depth ≥ 1 only — a depth-0 element has no parent gap to adjust. */
+   *  depth ≥ 1 only — a depth-0 element has no parent gap to adjust.
+   *  Outline mode only — Normal's per-level columns size by their own grips. */
   private attachIndentGrip(cell: HTMLElement, depth: number) {
-    if (depth < 1) return;
+    if (depth < 1 || !this.isOutline()) return;
     const origCursor = cell.style.cursor;
     cell.addEventListener("mousemove", (e) => {
       if (this.indentDrag) return;
