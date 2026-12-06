@@ -1723,10 +1723,14 @@ export class MultilevelGrid {
       const y = r * METRICS.rowH;
       const isSelected = this.isRowSelected(r);
       const pad = 4 + depth * INDENT_STEP + this.indentSumPx(depth);
+      // Consecutive label rows form one uninterrupted band — no separator
+      // between a label row and the label row beneath it.
+      const mergedDown = !row.is_leaf && r + 1 < this.rows.length && !this.rows[r + 1].is_leaf;
       const cell = el("div", { class: (row.is_leaf ? "ml-leaf-header" : "ml-outline-label") + (isSelected ? " selected" : ""), style: {
         position: "absolute", left: "0px", top: y + "px", width: w + "px", height: METRICS.rowH + "px",
         background: isSelected ? COLORS.selBg : COLORS.headerBg,
-        borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
+        borderRight: `1px solid ${COLORS.gridline}`,
+        borderBottom: mergedDown ? "none" : `1px solid ${COLORS.gridline}`,
         display: "flex", alignItems: "center", padding: "0 4px", paddingLeft: pad + "px", fontSize: "11px",
         color: isSelected ? COLORS.selFg : COLORS.headerFg,
         overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis", cursor: "pointer",
@@ -1780,7 +1784,9 @@ export class MultilevelGrid {
             // Label rows render as a continuous strip — no vertical separators
             // inside the band (Quantrix look); col placeholders keep theirs.
             borderRight: isPlaceholder ? "none" : `1px solid ${COLORS.gridline}`,
-            borderBottom: `1px solid ${COLORS.gridline}`,
+            // …and no separator between consecutive placeholder rows.
+            borderBottom: (isPlaceholder && r + 1 < this.rows.length && !this.rows[r + 1].is_leaf)
+              ? "none" : `1px solid ${COLORS.gridline}`,
             background: COLORS.headerBg,
           } }, []) as HTMLElement;
           layer.appendChild(cellEl);
