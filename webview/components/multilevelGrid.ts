@@ -280,8 +280,10 @@ export class MultilevelGrid {
     cell.addEventListener("pointermove", (e) => {
       const d = this.indentDrag;
       if (!d || d.pointerId !== e.pointerId) return;
-      d.newVal = Math.max(0, Math.min(8, d.startVal + Math.round((e.clientX - d.startX) / INDENT_STEP)));
-      const delta = (d.newVal - d.startVal) * INDENT_STEP;
+      // Smooth preview — follow the raw pixel delta (clamped to the valid
+      // step range); only the pointerup commit snaps to whole steps.
+      const delta = Math.max(-d.startVal * INDENT_STEP, Math.min((8 - d.startVal) * INDENT_STEP, e.clientX - d.startX));
+      d.newVal = d.startVal + Math.round(delta / INDENT_STEP);
       if (delta !== d.appliedDelta) {
         d.appliedDelta = delta;
         for (const p of d.previews) p.el.style.paddingLeft = Math.max(4, Math.min(p.cap, p.base + delta)) + "px";
@@ -333,7 +335,12 @@ export class MultilevelGrid {
     ro[this.rowHeaderLevels] = rx;
     this.rowLevelOffsets = ro;
   }
-  private rowHeaderWTotal() { return this.rowLevelOffsets[this.rowHeaderLevels] ?? this.rowHeaderLevels * METRICS.rowHeaderW; }
+  private rowHeaderWTotal() {
+    // Outline: the strip IS the leaf-level column (O2 — the leaf grip resizes
+    // the whole strip; inner level widths only exist in Normal).
+    if (this.isOutline()) return this.rowLevelW(this.rowBandLevels);
+    return this.rowLevelOffsets[this.rowHeaderLevels] ?? this.rowHeaderLevels * METRICS.rowHeaderW;
+  }
   private dataWTotal() { return this.colOffsets[this.cols.length] ?? this.cols.length * METRICS.colW; }
 
   // Drag state (mirrors native matrix_grid.py drag/drop)
@@ -1109,7 +1116,10 @@ export class MultilevelGrid {
         // Outline: inner level edges are invisible columns — dragging one
         // would write a model width for a boundary the user can't see (R2/Y1).
         if (outline && l < this.rowBandLevels) continue;
-        if (Math.abs(viewX - (this.rowLevelOffsets[l + 1] ?? 0)) <= 6) return { kind: "rowLevel", index: l };
+        // Outline's visible right edge is the strip width itself (the leaf
+        // level width), not the Normal-laddered offset total.
+        const edge = outline ? this.rowHeaderWTotal() : (this.rowLevelOffsets[l + 1] ?? 0);
+        if (Math.abs(viewX - edge) <= 6) return { kind: "rowLevel", index: l };
       }
     }
     return null;
