@@ -1298,7 +1298,8 @@ export class AppShell {
     }
     const session = this.store.captureSession(currentTheme());
     session.model = { bundle: BUNDLE_MODEL_MEMBER };
-    const bytes = await makeBundle(new TextEncoder().encode(snap.json), JSON.stringify(session, null, 2));
+    const vp = this.store.captureViewPrefs();
+    const bytes = await makeBundle(new TextEncoder().encode(snap.json), JSON.stringify(session, null, 2), vp ? JSON.stringify(vp) : null);
     // Workspace bundles always default to OM_Workspace_<ts>.omz — a fixed
     // name collides on every save and a model-derived name misdescribes
     // the bundle (model + session, not the model file).
@@ -1346,7 +1347,8 @@ export class AppShell {
         }
         const s = JSON.parse(json) as SessionDescriptor;
         s.model = { bundle: BUNDLE_MODEL_MEMBER };
-        const bytes = await makeBundle(new TextEncoder().encode(snap.json), JSON.stringify(s, null, 2));
+        const vp = this.store.captureViewPrefs();
+        const bytes = await makeBundle(new TextEncoder().encode(snap.json), JSON.stringify(s, null, 2), vp ? JSON.stringify(vp) : null);
         const res = await this.store.api.saveBinaryFile(suggested.replace(/\.omsession\.json$/i, "") + BUNDLE_EXT, bytes).catch(() => null);
         if (res?.downloaded)
           await alertDialog("Saved to Downloads", "Your browser doesn't support choosing a save location — the bundle was downloaded to your default Downloads folder.");

@@ -12,6 +12,7 @@ import { DiagRing, formatDiagnosticsReport } from "../shared/diagnostics";
 import { EXAMPLE_SCHEME, resolveExampleRef, type ExampleCatalog } from "./fileParams";
 import catalogData from "../shared/catalog.json";
 import { isZip, readBundle } from "../shared/omz";
+import { mergeViewPrefsIntoSessionText } from "../shared/viewprefs";
 import * as os from "os";
 import * as fs from "fs";
 import * as path from "path";
@@ -888,7 +889,7 @@ async function handleRequest(req: HostRequest): Promise<HostToWebview> {
           if (isZip(bytes)) {
             const b = await readBundle(bytes);
             if (!b.sessionText) return { type: "response", id: req.id, ok: false, error: "readTextFile: bundle has no session member" };
-            return { type: "response", id: req.id, ok: true, data: { text: b.sessionText } };
+            return { type: "response", id: req.id, ok: true, data: { text: mergeViewPrefsIntoSessionText(b.sessionText, b.viewprefsText) } };
           }
           return { type: "response", id: req.id, ok: true, data: { text: bytes.toString("utf8") } };
         } catch (e: any) {

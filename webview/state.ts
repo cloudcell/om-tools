@@ -6,6 +6,7 @@ import { newItemName } from "./itemNames";
 import { applyMarkColors } from "./markColors";
 import { DEFAULT_DOCK, DEFAULT_OPTIONS, unitGid, unitOfPanel, unitOfViews, unitPanel, type DockPanelId, type DockZoneId, type PaneUnit, type ToolPaneState, type UiLayout, type UiOptions, type WorkspaceAreaNode } from "../shared/messages";
 import { SESSION_SCHEMA, sessionModelKind, type SessionAreaNode, type SessionDescriptor, type SessionViewState } from "../shared/session";
+import { VIEWPREFS_SCHEMA, viewPrefsFromObject, type ViewPrefsDescriptor, type ViewPrefsView, type ViewPresentation } from "../shared/viewprefs";
 
 /** Default panel sizes, px (T-045); same as the CSS variables in styles.css. */
 export const DEFAULT_LAYOUT: Required<UiLayout> = {
@@ -46,6 +47,10 @@ export interface ViewState {
   colWidths: Record<number, number>;
   /** Per-view row-header level pixel widths (depth_or_index → px). */
   rowHeaderWidths: Record<number, number>;
+  /** Header presentation — bundle pref (viewprefs.json), never model data. */
+  presentation?: "normal" | "outline";
+  /** Row-axis nesting level → extra child-depth indent steps (bundle pref). */
+  levelIndent?: Record<string, number>;
   loading: boolean;
 }
 
@@ -634,7 +639,8 @@ export class Store {
   async loadView(viewId: string) {
     const cur = this.state.viewStates[viewId];
     if (!cur) {
-      this.state.viewStates[viewId] = { viewId, viewName: "", cubeId: "", rowDimIds: [], colDimIds: [], pageDimIds: [], pageSelections: {}, rowKeys: [], colKeys: [], rowHeaders: [], colHeaders: [], cells: null, selectedRow: -1, selectedCol: -1, selMode: "cell", selIndices: new Set(), anchorRow: 0, anchorCol: 0, colWidths: {}, rowHeaderWidths: {}, loading: true };
+      const prefs = this.viewPrefsByView[viewId];
+      this.state.viewStates[viewId] = { viewId, viewName: "", cubeId: "", rowDimIds: [], colDimIds: [], pageDimIds: [], pageSelections: {}, rowKeys: [], colKeys: [], rowHeaders: [], colHeaders: [], cells: null, selectedRow: -1, selectedCol: -1, selMode: "cell", selIndices: new Set(), anchorRow: 0, anchorCol: 0, colWidths: {}, rowHeaderWidths: {}, presentation: prefs?.presentation, levelIndent: prefs?.levelIndent ? { ...prefs.levelIndent } : undefined, loading: true };
     } else {
       cur.loading = true;
     }
@@ -686,6 +692,8 @@ export class Store {
         // Native: engine-emitted col_widths/row_header_widths use string keys.
         colWidths: Object.fromEntries(Object.entries(detail.col_widths ?? {}).map(([k, w]) => [Number(k), w as number])),
         rowHeaderWidths: Object.fromEntries(Object.entries(detail.row_header_widths ?? {}).map(([k, w]) => [Number(k), w as number])),
+        presentation: prev?.presentation,
+        levelIndent: prev?.levelIndent,
         loading: false,
       };
       // The rule bar / window title describe the focused pane — a background pane
@@ -1599,6 +1607,7 @@ export class Store {
   private async resetWorkspaceUi(filePath: string | null, ensureView: boolean, autoOpen = true) {
     this.dimCache.clear();
     this.cubeCache.clear();
+    this.viewPrefsByView = {};
     Object.assign(this.state, {
       selectionStats: {}, filePath, dirty: false, pendingEditsWhileUntracked: 0,
       viewGroups: [{ id: "g0", tabs: [], activeTab: null, rulesOpen: true, rulesCollapsed: false }],
@@ -1642,6 +1651,12 @@ export class Store {
   /** Scroll offsets waiting for a session-restored view's first grid render — viewId → px.
    *  Consumed by MultilevelGrid at its scroll-restore points. */
   pendingScrollByView = new Map<string, { left: number; top: number }>();
+  /** Session-seeded per-view presentation prefs (viewprefs.json member /
+   *  session `viewprefs` key), consulted at viewStates[viewId] skeleton init.
+   *  Persists for the session's lifetime — viewStates GC'd on tab-close must
+   *  re-find prefs on reopen — and clears in resetWorkspaceUi so a later
+   *  non-session open never inherits them. */
+  private viewPrefsByView: Record<string, ViewPrefsView> = {};
   /** Set by the app shell: returns a mounted grid's scroll offsets, or null when the
    *  view is not any group's rendered tab (inactive tabs have no live scroll). */
   scrollProbe: ((viewId: string) => { left: number; top: number } | null) | null = null;
@@ -1657,6 +1672,44 @@ export class Store {
     const p = this.pendingScrollByView.get(viewId) ?? null;
     if (p) this.pendingScrollByView.delete(viewId);
     return p;
+  }
+
+  /** Per-view header presentation + indent — bundle prefs, NOT model data:
+   *  no engine RPC, no markDirty (quitting without a session/.omz save drops
+   *  them, same standing risk as selection/scroll). */
+  setPresentation(viewId: string, mode: ViewPresentation) {
+    const v = this.state.viewStates[viewId];
+    if (!v || v.presentation === mode || (mode === "normal" && !v.presentation)) return;
+    v.presentation = mode;
+    this.notify("view-layout");
+  }
+
+  /** Absolute set — the mouse-drag indent gesture commits final step counts
+   *  (callers compute `startVal + round(dx/INDENT_STEP)` themselves). */
+  setLevelIndent(viewId: string, level: number, steps: number) {
+    const v = this.state.viewStates[viewId];
+    if (!v) return;
+    const key = String(level);
+    const cur = v.levelIndent?.[key] ?? 0;
+    const next = Math.max(0, Math.min(8, Math.trunc(steps)));
+    if (next === cur) return;
+    v.levelIndent = { ...(v.levelIndent ?? {}) };
+    if (next === 0) delete v.levelIndent[key]; else v.levelIndent[key] = next;
+    this.notify("view-layout");
+  }
+
+  /** Non-default view prefs → the `om.viewprefs/1` descriptor for capture.
+   *  null when every view is default, so bundles/sessions stay unchanged. */
+  captureViewPrefs(): ViewPrefsDescriptor | null {
+    const views: Record<string, ViewPrefsView> = {};
+    for (const v of Object.values(this.state.viewStates)) {
+      const vp: ViewPrefsView = {};
+      if (v.presentation && v.presentation !== "normal") vp.presentation = v.presentation;
+      if (v.levelIndent && Object.keys(v.levelIndent).length) vp.levelIndent = { ...v.levelIndent };
+      if (vp.presentation || vp.levelIndent) views[v.viewId] = vp;
+    }
+    if (!Object.keys(views).length) return null;
+    return { schema: VIEWPREFS_SCHEMA, views };
   }
 
   /** Resolve `session.model` to the `load_workspace` path arg: `om-example:` refs and
@@ -1709,6 +1762,10 @@ export class Store {
     // autoOpen=false: the descriptor's own tabs open — the saved-default-view tail
     // would flash a stray tab and load a view the session may not even list.
     await this.resetWorkspaceUi(target, false, false);
+    // Session-seeded view prefs (viewprefs member merged into the descriptor by
+    // the host, or the standalone `viewprefs` key) — consulted at each view's
+    // skeleton init in loadView, and re-consulted on tab reopens.
+    this.viewPrefsByView = viewPrefsFromObject(session.viewprefs)?.views ?? {};
 
     const views = this.visibleViews();
     const byId = new Map(views.map((v) => [v.id, v]));
@@ -1958,6 +2015,7 @@ export class Store {
       focusedGroup: s.focusedGroup,
       views,
       lower: { tab: s.rulesTab, collapsed: s.layout.rulePanelCollapsed },
+      ...(this.captureViewPrefs() ? { viewprefs: this.captureViewPrefs()! } : {}),
     };
   }
 

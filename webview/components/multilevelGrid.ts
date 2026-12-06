@@ -45,6 +45,8 @@ interface GridMetrics {
 }
 
 const METRICS: GridMetrics = { rowHeaderW: 100, colHeaderH: 24, rowH: 22, colW: 90 };
+/** --ml-indent-step token (styles.css) mirrored for px math — theme-independent. */
+const INDENT_STEP = 14;
 const COLORS = {
   gridline: "var(--ml-line)",
   headerBg: "var(--ml-header-bg)",
@@ -188,6 +190,125 @@ export class MultilevelGrid {
   private colW(c: number) { return this.colWidths[c] ?? METRICS.colW; }
   private rowLevelW(l: number) { return this.rowLevelWidths[l] ?? METRICS.rowHeaderW; }
 
+  private isOutline(): boolean { return this.store.viewOf(this.gid)?.presentation === "outline"; }
+
+  /** Σ levelIndent[0..d-1] in px — a label at depth d's accumulated indent.
+   *  O6: clamped so the deepest label stays inside the header strip. */
+  private indentSumPx(d: number): number {
+    const li = this.store.viewOf(this.gid)?.levelIndent;
+    if (!li) return 0;
+    let sum = 0;
+    for (let i = 0; i < d; i++) sum += (li[String(i)] ?? 0) * INDENT_STEP;
+    const maxDepth = Math.max(0, this.rowHeaderLevels - 1);
+    const cap = Math.max(0, this.rowHeaderWTotal() - 4 - maxDepth * INDENT_STEP - 8);
+    return Math.min(sum, cap);
+  }
+
+  /** The item under a band — LL1 shared resolver: a label row at `band.start`
+   *  carries `item_id` of its own dim; a leaf's item_id is the last dim's. */
+  private bandItemId(entries: AxisEntry[], band: Band, dimIdx: number): string | null {
+    const e = entries[band.start];
+    if (!e) return null;
+    return e.dim === dimIdx && !e.is_leaf ? e.item_id : (e.key?.[dimIdx] ?? null);
+  }
+
+  /** Entry at `index` if leaf, else the next leaf in `dir` (NN1 — arrow nav
+   *  must never park the cursor on a label row). */
+  private nearestLeaf(axis: "row" | "col", index: number, dir: 1 | -1): number | null {
+    const entries = axis === "row" ? this.rows : this.cols;
+    if (index < 0 || index >= entries.length) return null;
+    if (entries[index].is_leaf) return index;
+    for (let i = index + dir; i >= 0 && i < entries.length; i += dir) if (entries[i].is_leaf) return i;
+    for (let i = index - dir; i >= 0 && i < entries.length; i -= dir) if (entries[i].is_leaf) return i;
+    return null;
+  }
+
+  // ---- Drag-to-indent gesture (Phase C — mouse-only levelIndent editing) ----
+  private indentDrag: {
+    level: number; startX: number; startVal: number; newVal: number; pointerId: number;
+    previews: { el: HTMLElement; base: number; cap: number }[]; appliedDelta: number;
+  } | null = null;
+
+  /** Grip zone = the last INDENT_STEP of the cell's indent run, clamped to a
+   *  minimum 8px sliver and starting right of a collapse toggle (HH1/HH2). */
+  private inIndentGripZone(cell: HTMLElement, e: MouseEvent): boolean {
+    const rect = cell.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const textIndent = parseFloat(cell.style.paddingLeft || "4") || 4;
+    const zoneEnd = Math.max(8, textIndent);
+    let zoneStart = Math.max(0, textIndent - INDENT_STEP);
+    const toggle = cell.querySelector(".ml-collapse-toggle") as HTMLElement | null;
+    if (toggle) {
+      // The zone starts right of a collapse toggle only when they actually
+      // overlap (a right-edge chevron never covers the left-side grip).
+      const tr = toggle.getBoundingClientRect();
+      const tLeft = tr.left - rect.left, tRight = tr.right - rect.left;
+      if (tLeft < zoneEnd && tRight > zoneStart) zoneStart = Math.max(zoneStart, tRight);
+    }
+    return x >= zoneStart && x < zoneEnd;
+  }
+
+  /** Wire the indent-drag affordance onto a header cell stamped data-depth.
+   *  depth ≥ 1 only — a depth-0 element has no parent gap to adjust.
+   *  Outline mode only — Normal's per-level columns size by their own grips. */
+  private attachIndentGrip(cell: HTMLElement, depth: number) {
+    if (depth < 1 || !this.isOutline()) return;
+    const origCursor = cell.style.cursor;
+    cell.addEventListener("mousemove", (e) => {
+      if (this.indentDrag) return;
+      cell.style.cursor = this.inIndentGripZone(cell, e) ? "ew-resize" : origCursor;
+    });
+    cell.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || this.indentDrag || !this.inIndentGripZone(cell, e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.suppressClickOnce = true; // swallow the click the cell wiring would select on
+      const level = depth - 1;
+      const v = this.store.viewOf(this.gid);
+      const startVal = v?.levelIndent?.[String(level)] ?? 0;
+      // Live preview targets every header cell deeper than the dragged level —
+      // Σ-accumulation shifts all deeper elements, not just this one (HH3).
+      const layer = cell.closest(".ml-row-headers") as HTMLElement | null;
+      const previews: { el: HTMLElement; base: number; cap: number }[] = [];
+      if (layer) {
+        const outline = this.isOutline();
+        for (const hc of layer.querySelectorAll<HTMLElement>("[data-depth]")) {
+          const d = Number(hc.dataset.depth);
+          if (d > level) {
+            const base = parseFloat(hc.style.paddingLeft || "4") || 4;
+            const cap = outline ? Infinity : Math.max(4, this.rowLevelW(d) - 28 + 4);
+            previews.push({ el: hc, base, cap });
+          }
+        }
+      }
+      this.indentDrag = { level, startX: e.clientX, startVal, newVal: startVal, pointerId: e.pointerId, previews, appliedDelta: 0 };
+      cell.setPointerCapture(e.pointerId);
+    });
+    cell.addEventListener("pointermove", (e) => {
+      const d = this.indentDrag;
+      if (!d || d.pointerId !== e.pointerId) return;
+      // Smooth preview — follow the raw pixel delta (clamped to the valid
+      // step range); only the pointerup commit snaps to whole steps.
+      const delta = Math.max(-d.startVal * INDENT_STEP, Math.min((8 - d.startVal) * INDENT_STEP, e.clientX - d.startX));
+      d.newVal = d.startVal + Math.round(delta / INDENT_STEP);
+      if (delta !== d.appliedDelta) {
+        d.appliedDelta = delta;
+        for (const p of d.previews) p.el.style.paddingLeft = Math.max(4, Math.min(p.cap, p.base + delta)) + "px";
+      }
+    });
+    const finish = (e: PointerEvent, commit: boolean) => {
+      const d = this.indentDrag;
+      if (!d || d.pointerId !== e.pointerId) return;
+      this.indentDrag = null;
+      try { cell.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+      const v = this.store.viewOf(this.gid);
+      if (commit && v && d.newVal !== d.startVal) this.store.setLevelIndent(v.viewId, d.level, d.newVal);
+      else for (const p of d.previews) p.el.style.paddingLeft = p.base + "px";
+    };
+    cell.addEventListener("pointerup", (e) => finish(e, true));
+    cell.addEventListener("pointercancel", (e) => finish(e, false));
+  }
+
   // Convert client coordinates to (r, c) cell coordinates (for drag-select)
   private cellAtPoint(clientX: number, clientY: number): { r: number; c: number } | null {
     const scroll = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement;
@@ -221,7 +342,12 @@ export class MultilevelGrid {
     ro[this.rowHeaderLevels] = rx;
     this.rowLevelOffsets = ro;
   }
-  private rowHeaderWTotal() { return this.rowLevelOffsets[this.rowHeaderLevels] ?? this.rowHeaderLevels * METRICS.rowHeaderW; }
+  private rowHeaderWTotal() {
+    // Outline: the strip IS the leaf-level column (O2 — the leaf grip resizes
+    // the whole strip; inner level widths only exist in Normal).
+    if (this.isOutline()) return this.rowLevelW(this.rowBandLevels);
+    return this.rowLevelOffsets[this.rowHeaderLevels] ?? this.rowHeaderLevels * METRICS.rowHeaderW;
+  }
   private dataWTotal() { return this.colOffsets[this.cols.length] ?? this.cols.length * METRICS.colW; }
 
   // Drag state (mirrors native matrix_grid.py drag/drop)
@@ -450,8 +576,13 @@ export class MultilevelGrid {
     // Check if we have outline data
     const hasOutline = dimDetails.some((d) => d?.outline && d.outline.length > 0);
 
+    // Outline presentation emits label rows — row axis only (i-review 26 II1:
+    // an ungated flag would flatten the col axis's headers too; Normal stays
+    // byte-identical).
+    const outlineMode = axis === "row" && this.isOutline();
+
     if (dimIds.length === 1 && hasOutline) {
-      return this.buildOutlinedEntries(dimIds[0], dimDetails[0], keys, headers, axis);
+      return this.buildOutlinedEntries(dimIds[0], dimDetails[0], keys, headers, axis, outlineMode);
     }
 
     if (dimIds.length === 1) {
@@ -527,7 +658,7 @@ export class MultilevelGrid {
     // Drop keys containing items hidden inside collapsed groups
     const visibleKeys = keys.filter((k) => !k.some((iid, d) => dimInfos[d].hidden.has(iid)));
 
-    return visibleKeys.map((k, i) => {
+    const leafEntries = visibleKeys.map((k, i) => {
       const labels: string[] = [];
       const labelPaths: (number[] | null)[] = [];
       const labelDims: (number | null)[] = [];
@@ -552,9 +683,71 @@ export class MultilevelGrid {
       const leafPath = dimInfos[lastDim].info.get(k[lastDim])?.ownPath ?? [i];
       return { is_leaf: true, item_id: k[k.length - 1], key: k, labels, label_paths: labelPaths, label_dims: labelDims, path: leafPath, dim: lastDim, is_aggregate: isAggregate };
     });
+    if (!outlineMode) return leafEntries;
+    return this.interleaveLabelRows(leafEntries, dimIds, dimMaxDepths, dimInfos, dimDetails);
   }
 
-  private buildOutlinedEntries(dimId: string, dim: DimDetail, keys: string[][], headers: string[], axis: "row" | "col"): AxisEntry[] {
+  /** Outline presentation (stacked dims): interleave a label row for every
+   *  new prefix — `(dim, outline path)` for group levels, `(dim, item id)`
+   *  for item levels — on first divergence from the previous row; deeper
+   *  levels re-emit under a diverged ancestor regardless (i-review 26 II2). */
+  private interleaveLabelRows(
+    leafEntries: AxisEntry[], dimIds: string[], dimMaxDepths: number[],
+    dimInfos: { info: Map<string, { ownPath: number[] }> }[],
+    dimDetails: DimDetail[],
+  ): AxisEntry[] {
+    // Item-label positions within each dim's level block: offset(d)+depth(d).
+    const itemLevelIdx = new Set<number>();
+    let off = 0;
+    for (let d = 0; d < dimIds.length; d++) { off += dimMaxDepths[d]; itemLevelIdx.add(off); off += 1; }
+    const nodeAtPath = (d: number, p: number[] | null | undefined): any | null => {
+      if (!Array.isArray(p)) return null;
+      let ns = dimDetails[d]?.outline; let node: any = null;
+      for (const i of p) { node = ns?.[i] ?? null; ns = node?.children; }
+      return node;
+    };
+    const entries: AxisEntry[] = [];
+    let prevIds: (string | null)[] = [];
+    for (const leaf of leafEntries) {
+      const depth = leaf.labels.length - 1;
+      const ids: (string | null)[] = [];
+      for (let l = 0; l < depth; l++) {
+        const ld = leaf.label_dims?.[l];
+        const lp = leaf.label_paths?.[l];
+        if (Array.isArray(lp)) ids.push(`g:${ld}:${lp.join(",")}`);
+        else if (ld != null && itemLevelIdx.has(l)) ids.push(`i:${ld}:${leaf.key?.[ld]}`);
+        else ids.push(null);
+      }
+      let firstDiv = -1;
+      for (let l = 0; l < ids.length; l++) if (ids[l] !== prevIds[l]) { firstDiv = l; break; }
+      if (firstDiv >= 0) {
+        for (let l = firstDiv; l < depth; l++) {
+          if (ids[l] == null) continue;
+          const ld = leaf.label_dims![l]!;
+          const isItemLvl = itemLevelIdx.has(l);
+          const lp = leaf.label_paths?.[l];
+          entries.push({
+            is_leaf: false,
+            item_id: isItemLvl ? (leaf.key?.[ld] ?? null) : null,
+            node_id: isItemLvl ? undefined : (nodeAtPath(ld, lp)?.node_id ?? null),
+            labels: leaf.labels.slice(0, l + 1),
+            label_paths: leaf.label_paths.slice(0, l + 1),
+            label_dims: leaf.label_dims?.slice(0, l + 1),
+            path: isItemLvl
+              ? (dimInfos[ld]?.info.get(leaf.key?.[ld] ?? "")?.ownPath ?? [0])
+              : (Array.isArray(lp) ? lp : [0]),
+            dim: ld,
+            is_aggregate: false,
+          });
+        }
+      }
+      prevIds = ids;
+      entries.push(leaf);
+    }
+    return entries;
+  }
+
+  private buildOutlinedEntries(dimId: string, dim: DimDetail, keys: string[][], headers: string[], axis: "row" | "col", outlineMode = false): AxisEntry[] {
     const outline = dim.outline || [];
     if (!outline.length) {
       const nameMap = new Map<string, string>();
@@ -594,6 +787,31 @@ export class MultilevelGrid {
     };
     collectHidden(outline, [], false);
 
+    // Outline mode: a group emits a label row only when its subtree yields a
+    // visible leaf (i-review 26 II3 — empty groups stay invisible, collapsed
+    // groups keep their row followed by aggregate leaves). Mirrors walk's
+    // collapse branches exactly.
+    const subtreeHasVisibleLeaf = (nodes: any[], prefixPath: number[], hidden: boolean): boolean => {
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        const path = [...prefixPath, i];
+        const isGroup = n.item_id === null && typeof n.node_id === "string";
+        if (isGroup) {
+          const children = n.children || [];
+          const isCollapsed = collapsed.has(`0:${path.join(",")}`);
+          if (isCollapsed && children.length > 0) {
+            const aggregates = children.filter((c: any) => c.is_aggregate);
+            if (aggregates.length
+              ? subtreeHasVisibleLeaf(aggregates, path, false)
+              : subtreeHasVisibleLeaf(children, path, hidden)) return true;
+          } else if (children.length > 0 && subtreeHasVisibleLeaf(children, path, hidden || isCollapsed)) return true;
+          continue;
+        }
+        if (typeof n.item_id === "string" && keyMap.has(n.item_id) && !hidden) return true;
+      }
+      return false;
+    };
+
     const walk = (nodes: any[], prefixLabels: string[], prefixPaths: (number[] | null)[], prefixPath: number[], hidden: boolean) => {
       for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
@@ -609,6 +827,17 @@ export class MultilevelGrid {
 
         if (isGroup) {
           const children = n.children || [];
+          if (outlineMode && !hidden && addLabel) {
+            const aggregates = isCollapsed ? children.filter((c: any) => c.is_aggregate) : [];
+            const childHidden = isCollapsed && aggregates.length ? false : hidden;
+            const scan = isCollapsed && aggregates.length ? aggregates : children;
+            if (subtreeHasVisibleLeaf(scan, path, childHidden)) {
+              entries.push({
+                is_leaf: false, item_id: null, node_id: n.node_id ?? null,
+                labels, label_paths: labelPaths, path, is_aggregate: false,
+              });
+            }
+          }
           if (isCollapsed && children.length > 0) {
             // Collapsed group: show only aggregate items (native behavior).
             // If no aggregates exist, don't collapse — show all children.
@@ -685,7 +914,11 @@ export class MultilevelGrid {
       for (let i = 0; i < entries.length; i++) {
         const e = entries[i];
         const labels = e.labels || [];
-        const lab = level < Math.max(0, labels.length - 1) ? (labels[level] || "") : "";
+        // A label row's own label IS a band level — it joins the run at
+        // labels.length-1 so band.start covers the label row (GG4). Leaf
+        // entries still exclude their last label (it's the item, not a band).
+        const labelCeil = e.is_leaf ? labels.length - 1 : labels.length;
+        const lab = level < Math.max(0, labelCeil) ? (labels[level] || "") : "";
         const paths = e.label_paths || [];
         let path: number[] | null = null;
         if (lab && level >= 0 && level < paths.length) {
@@ -801,7 +1034,10 @@ export class MultilevelGrid {
       width: rowHeaderW + "px", height: dataH + "px", zIndex: "4",
       background: COLORS.headerBg, overflow: "hidden",
     } }) as HTMLElement;
-    this.renderRowHeaders(rowHeaderLayer, rowHeaderW, colHeaderH);
+    const outlineMode = v.presentation === "outline";
+    this.root.classList.toggle("presentation-outline", outlineMode);
+    if (outlineMode) this.renderRowHeadersOutline(rowHeaderLayer);
+    else this.renderRowHeaders(rowHeaderLayer, colHeaderH);
     canvas.appendChild(rowHeaderLayer);
 
     // 4. Corner (pinned to top-left, doesn't scroll)
@@ -882,8 +1118,15 @@ export class MultilevelGrid {
     }
     // Row-header level edge: inside the row header strip (pinned horizontally), below col headers
     if (viewY >= colHeaderH && viewX < rowHeaderW) {
+      const outline = this.isOutline();
       for (let l = 0; l < this.rowHeaderLevels; l++) {
-        if (Math.abs(viewX - (this.rowLevelOffsets[l + 1] ?? 0)) <= 6) return { kind: "rowLevel", index: l };
+        // Outline: inner level edges are invisible columns — dragging one
+        // would write a model width for a boundary the user can't see (R2/Y1).
+        if (outline && l < this.rowBandLevels) continue;
+        // Outline's visible right edge is the strip width itself (the leaf
+        // level width), not the Normal-laddered offset total.
+        const edge = outline ? this.rowHeaderWTotal() : (this.rowLevelOffsets[l + 1] ?? 0);
+        if (Math.abs(viewX - edge) <= 6) return { kind: "rowLevel", index: l };
       }
     }
     return null;
@@ -1022,18 +1265,17 @@ export class MultilevelGrid {
         overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis",
       } }, [band.label]) as HTMLElement;
 
-      // Collapse toggle for group bands
+      // Collapse toggle for group bands — double chevron on the LEFT edge of
+      // col cells; hover-revealed, always visible while collapsed.
       if (band.is_group) {
         const pathKey = `${band.dim ?? 0}:${band.path!.join(",")}`;
         const isCollapsed = this.colCollapsed.has(pathKey);
-        const toggle = el("span", { class: "ml-collapse-toggle", style: {
-          cursor: "pointer", marginRight: "4px", fontWeight: "bold", fontSize: "10px", flexShrink: "0",
-        } }, [isCollapsed ? "▸" : "▼"]) as HTMLElement;
+        const toggle = el("span", { class: "ml-collapse-toggle side-left" + (isCollapsed ? " collapsed" : "") }, [isCollapsed ? "»" : "«"]) as HTMLElement;
         toggle.addEventListener("click", (e) => {
           e.stopPropagation();
           this.toggleCollapse("col", pathKey);
         });
-        cell.insertBefore(toggle, cell.firstChild);
+        cell.appendChild(toggle);
 
         // Group selection
         cell.addEventListener("click", (e) => {
@@ -1050,6 +1292,7 @@ export class MultilevelGrid {
         // Group band drag (native: drag group header moves the whole group)
         cell.draggable = true;
         cell.addEventListener("dragstart", (e) => {
+          if (this.indentDrag) { e.preventDefault(); return; }
           const node = this.getNodeAtPath(this.dimOutlineFor("col", band.dim ?? 0), band.path!);
           console.log("[dragstart] col group band:", band.label, "path:", band.path, "dim:", band.dim, "node:", node?.label, "node_id:", node?.node_id);
           this.dragPayload = {
@@ -1067,7 +1310,7 @@ export class MultilevelGrid {
         // Item band (stacked-axis outer item): click selects the span,
         // dblclick opens the inline item editor — same UX as leaf headers.
         const dimIdx = band.dim ?? 0;
-        const itemId = this.cols[band.start]?.key?.[dimIdx];
+        const itemId = this.bandItemId(this.cols, band, dimIdx);
         if (itemId) {
           cell.style.cursor = "pointer";
           cell.addEventListener("click", (e) => {
@@ -1130,17 +1373,15 @@ export class MultilevelGrid {
       } }, [label]) as HTMLElement;
       this.selPaintColHeaders.set(c, cell);
 
-      // Collapse/expand arrow for collapsed groups
+      // Collapse/expand chevron for collapsed groups (col leaf cells)
       if (isCollapsedGroup) {
         const pathKey = col.path.join(",");
-        const toggle = el("span", { class: "ml-collapse-toggle", style: {
-          cursor: "pointer", marginRight: "4px", fontWeight: "bold", fontSize: "10px", flexShrink: "0",
-        } }, ["▸"]) as HTMLElement;
+        const toggle = el("span", { class: "ml-collapse-toggle side-left collapsed" }, ["»"]) as HTMLElement;
         toggle.addEventListener("click", (e) => {
           e.stopPropagation();
           this.toggleCollapse("col", pathKey);
         });
-        cell.insertBefore(toggle, cell.firstChild);
+        cell.appendChild(toggle);
       }
 
       if (col.is_aggregate) {
@@ -1169,9 +1410,10 @@ export class MultilevelGrid {
       if (col.is_leaf && col.item_id) {
         cell.draggable = true;
         cell.addEventListener("dragstart", (e) => {
+          if (this.indentDrag) { e.preventDefault(); return; }
           // Only use multi-selection if the dragged item is part of it
           const selItems = (this.selMode === "col" && this.selIndices.size > 1 && this.selIndices.has(c))
-            ? [...this.selIndices].map((i: number) => this.cols[i]?.item_id).filter(Boolean) as string[]
+            ? [...this.selIndices].map((i: number) => { const en = this.cols[i]; return en?.is_leaf ? en.item_id : null; }).filter(Boolean) as string[]
             : null;
           this.dragPayload = { axis: "col", itemId: col.item_id, groupPath: null, groupDim: col.dim, groupNodeId: null, selectedItems: selItems };
           e.dataTransfer?.setData("text/plain", col.item_id!);
@@ -1225,10 +1467,7 @@ export class MultilevelGrid {
   }
 
   // ---- Row headers (bands + leaf) ----
-  private renderRowHeaders(layer: HTMLElement, rowHeaderW: number, colHeaderH: number) {
-    const v = this.store.viewOf(this.gid)!;
-
-    // Render bands
+  private renderRowHeaders(layer: HTMLElement, colHeaderH: number) {
     // Render bands (including empty placeholders so grid lines stay continuous)
     for (const band of this.rowBands) {
       const y = band.start * METRICS.rowH;
@@ -1240,99 +1479,120 @@ export class MultilevelGrid {
         display: "flex", alignItems: "center", padding: "0 4px", fontSize: "11px", color: COLORS.headerFg,
         overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis",
       } }, [band.label]) as HTMLElement;
+      // Normal-mode indent is a text offset inside the fixed column (R1),
+      // capped at content width so labels never bleed past the column (S2).
+      const tIndent = Math.min(this.indentSumPx(band.level), Math.max(0, this.rowLevelW(band.level) - 28));
+      if (tIndent > 0) cell.style.paddingLeft = (4 + tIndent) + "px";
+      cell.dataset.depth = String(band.level);
+      this.wireRowBandCell(cell, band);
+      this.attachIndentGrip(cell, band.level);
+      layer.appendChild(cell);
+    }
 
-      if (band.is_group) {
-        const pathKey = `${band.dim ?? 0}:${band.path!.join(",")}`;
-        const isCollapsed = this.rowCollapsed.has(pathKey);
-        const toggle = el("span", { class: "ml-collapse-toggle", style: {
-          cursor: "pointer", marginRight: "4px", fontWeight: "bold", fontSize: "10px", flexShrink: "0",
-        } }, [isCollapsed ? "▸" : "▼"]) as HTMLElement;
-        toggle.addEventListener("click", (e) => {
-          e.stopPropagation();
-          this.toggleCollapse("row", pathKey);
-        });
-        cell.insertBefore(toggle, cell.firstChild);
+    this.renderRowLeafHeaders(layer);
+  }
 
+  /** Band-cell interactions — collapse toggle,
+   *  group select/rename, item-band edit, context menu, drag/drop.
+   *  `labelRow` = the cell is an Outline-mode label row: drop zones collapse
+   *  to whole-row semantics (JJ2 — the quarter-split is meaningless at one
+   *  row's height) and indicators anchor on the single row. */
+  private wireRowBandCell(cell: HTMLElement, band: Band, labelRow?: number) {
+    if (band.is_group) {
+      const pathKey = `${band.dim ?? 0}:${band.path!.join(",")}`;
+      const isCollapsed = this.rowCollapsed.has(pathKey);
+      const toggle = el("span", { class: "ml-collapse-toggle side-right" + (isCollapsed ? " collapsed" : "") }, [isCollapsed ? "»" : "«"]) as HTMLElement;
+      toggle.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.toggleCollapse("row", pathKey);
+      });
+      cell.appendChild(toggle);
+
+      cell.addEventListener("click", (e) => {
+        e.preventDefault();
+        if (this.headerDblClick("row", `group:${pathKey}`)) { this.startGroupHeaderEdit("row", band.path!, band.dim); return; }
+        this.selectGroup("row", band.start, band.end, band.path!, e.ctrlKey || e.metaKey);
+      });
+      cell.addEventListener("dblclick", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.startGroupHeaderEdit("row", band.path!, band.dim);
+      });
+
+      // Group band drag (native: drag group header moves the whole group)
+      cell.draggable = true;
+      cell.addEventListener("dragstart", (e) => {
+        if (this.indentDrag) { e.preventDefault(); return; }
+        console.log("[dragstart] row group:", band.label, "path:", band.path, "dim:", band.dim, "is_group:", band.is_group);
+        const node = this.getNodeAtPath(this.dimOutlineFor("row", band.dim ?? 0), band.path!);
+        this.dragPayload = {
+          axis: "row",
+          itemId: null,
+          groupPath: band.path!,
+          groupDim: band.dim ?? 0,
+          groupNodeId: node?.node_id ?? null,
+          selectedItems: null,
+        };
+        if (e.dataTransfer) { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", band.label); }
+      });
+      cell.addEventListener("dragend", () => { this.dragPayload = null; this.clearDropIndicator(); this.clearDropHighlight(); });
+    } else if (band.label) {
+      // Item band (stacked-axis outer item, e.g. y2024): click selects the
+      // span, dblclick opens the inline item editor — same UX as leaf headers.
+      const dimIdx = band.dim ?? 0;
+      const itemId = this.bandItemId(this.rows, band, dimIdx);
+      if (itemId) {
+        cell.style.cursor = "pointer";
         cell.addEventListener("click", (e) => {
           e.preventDefault();
-          if (this.headerDblClick("row", `group:${pathKey}`)) { this.startGroupHeaderEdit("row", band.path!, band.dim); return; }
-          this.selectGroup("row", band.start, band.end, band.path!, e.ctrlKey || e.metaKey);
+          if (!e.shiftKey && !e.ctrlKey && !e.metaKey && this.headerDblClick("row", `band:${dimIdx}:${itemId}`)) {
+            this.startBandItemEdit("row", band);
+            return;
+          }
+          this.selectGroup("row", band.start, band.end, [], e.ctrlKey || e.metaKey);
         });
         cell.addEventListener("dblclick", (e) => {
           e.preventDefault();
           e.stopPropagation();
-          this.startGroupHeaderEdit("row", band.path!, band.dim);
+          this.startBandItemEdit("row", band);
         });
-
-        // Group band drag (native: drag group header moves the whole group)
-        cell.draggable = true;
-        cell.addEventListener("dragstart", (e) => {
-          console.log("[dragstart] row group:", band.label, "path:", band.path, "dim:", band.dim, "is_group:", band.is_group);
-          const node = this.getNodeAtPath(this.dimOutlineFor("row", band.dim ?? 0), band.path!);
-          this.dragPayload = {
-            axis: "row",
-            itemId: null,
-            groupPath: band.path!,
-            groupDim: band.dim ?? 0,
-            groupNodeId: node?.node_id ?? null,
-            selectedItems: null,
-          };
-          if (e.dataTransfer) { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", band.label); }
-        });
-        cell.addEventListener("dragend", () => { this.dragPayload = null; this.clearDropIndicator(); this.clearDropHighlight(); });
-      } else if (band.label) {
-        // Item band (stacked-axis outer item, e.g. y2024): click selects the
-        // span, dblclick opens the inline item editor — same UX as leaf headers.
-        const dimIdx = band.dim ?? 0;
-        const itemId = this.rows[band.start]?.key?.[dimIdx];
-        if (itemId) {
-          cell.style.cursor = "pointer";
-          cell.addEventListener("click", (e) => {
-            e.preventDefault();
-            if (!e.shiftKey && !e.ctrlKey && !e.metaKey && this.headerDblClick("row", `band:${dimIdx}:${itemId}`)) {
-              this.startBandItemEdit("row", band);
-              return;
-            }
-            this.selectGroup("row", band.start, band.end, [], e.ctrlKey || e.metaKey);
-          });
-          cell.addEventListener("dblclick", (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            this.startBandItemEdit("row", band);
-          });
-        }
       }
-
-      cell.addEventListener("contextmenu", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this.showContextMenu(e, "row");
-      });
-
-      // Band drop zone (native: top/bottom quarter = reorder, center = into group)
-      cell.addEventListener("dragover", (e) => {
-        if (!this.dragPayload || this.dragPayload.axis !== "row") return;
-        e.preventDefault();
-        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-        this.showRowBandDropZone(band, e);
-      });
-      cell.addEventListener("drop", (e) => {
-        console.log("[bandDrop] row band:", band.label, "path:", band.path, "is_group:", band.is_group, "payload:", this.dragPayload);
-        if (!this.dragPayload || this.dragPayload.axis !== "row") return;
-        e.preventDefault();
-        const zone = this.rowBandDropZone(band, e);
-        console.log("[bandDrop] zone:", zone);
-        this.clearDropIndicator();
-        this.clearDropHighlight();
-        this.executeDrop("row", zone);
-        this.dragPayload = null;
-      });
-
-      layer.appendChild(cell);
     }
 
+    cell.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.showContextMenu(e, "row");
+    });
+
+    // Band drop zone (native: top/bottom quarter = reorder, center = into group).
+    // On an Outline label row the zone is whole-row: group → "into", stacked
+    // item label → insert-before the block's first leaf (JJ2).
+    cell.addEventListener("dragover", (e) => {
+      if (!this.dragPayload || this.dragPayload.axis !== "row") return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      if (labelRow !== undefined) this.showOutlineLabelDropZone(labelRow, band);
+      else this.showRowBandDropZone(band, e);
+    });
+    cell.addEventListener("drop", (e) => {
+      console.log("[bandDrop] row band:", band.label, "path:", band.path, "is_group:", band.is_group, "payload:", this.dragPayload);
+      if (!this.dragPayload || this.dragPayload.axis !== "row") return;
+      e.preventDefault();
+      const zone = labelRow !== undefined ? this.outlineLabelDropZone(band) : this.rowBandDropZone(band, e);
+      console.log("[bandDrop] zone:", zone);
+      this.clearDropIndicator();
+      this.clearDropHighlight();
+      this.executeDrop("row", zone);
+      this.dragPayload = null;
+    });
+  }
+
+  private renderRowLeafHeaders(layer: HTMLElement) {
     // Render leaf headers (rightmost column)
     const xLeaf = this.rowLevelOffsets[this.rowBandLevels] ?? this.rowBandLevels * METRICS.rowHeaderW;
+    // levelIndent shifts leaf text right inside the fixed column (S2 cap).
+    const leafIndent = Math.min(this.indentSumPx(this.rowBandLevels), Math.max(0, this.rowLevelW(this.rowBandLevels) - 28));
     for (let r = 0; r < this.rows.length; r++) {
       const row = this.rows[r];
       const label = row.labels[row.labels.length - 1] || "";
@@ -1343,23 +1603,21 @@ export class MultilevelGrid {
         position: "absolute", left: xLeaf + "px", top: y + "px", width: this.rowLevelW(this.rowBandLevels) + "px", height: METRICS.rowH + "px",
         background: isSelected ? COLORS.selBg : COLORS.headerBg,
         borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
-        display: "flex", alignItems: "center", padding: "0 4px", fontSize: "11px",
+        display: "flex", alignItems: "center", padding: "0 4px", paddingLeft: (4 + leafIndent) + "px", fontSize: "11px",
         color: isSelected ? COLORS.selFg : COLORS.headerFg,
         overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis", cursor: "pointer",
       } }, [label]) as HTMLElement;
       this.selPaintRowHeaders.set(r, cell);
 
-      // Collapse/expand arrow for collapsed groups
+      // Collapse/expand chevron for collapsed groups (row leaf cells)
       if (isCollapsedGroup) {
         const pathKey = row.path.join(",");
-        const toggle = el("span", { class: "ml-collapse-toggle", style: {
-          cursor: "pointer", marginRight: "4px", fontWeight: "bold", fontSize: "10px", flexShrink: "0",
-        } }, ["▸"]) as HTMLElement;
+        const toggle = el("span", { class: "ml-collapse-toggle side-right collapsed" }, ["»"]) as HTMLElement;
         toggle.addEventListener("click", (e) => {
           e.stopPropagation();
           this.toggleCollapse("row", pathKey);
         });
-        cell.insertBefore(toggle, cell.firstChild);
+        cell.appendChild(toggle);
       }
 
       if (row.is_aggregate) {
@@ -1368,78 +1626,132 @@ export class MultilevelGrid {
         cell.appendChild(sigma);
       }
 
-      cell.addEventListener("click", (e) => {
-        e.preventDefault();
-        if (!e.shiftKey && !e.ctrlKey && !e.metaKey && this.headerDblClick("row", `leaf:${r}`)) {
-          if (isCollapsedGroup && row.path.length) this.startGroupHeaderEdit("row", row.path);
-          else this.startHeaderLeafEdit("row", r);
-          return;
-        }
-        this.selectRow(r, e.shiftKey, e.ctrlKey || e.metaKey);
-      });
-      cell.addEventListener("dblclick", (e) => { e.preventDefault(); this.startHeaderLeafEdit("row", r); });
-      cell.addEventListener("contextmenu", (e) => {
-        e.preventDefault();
-        if (!(this.selMode === "row" && (this.selIndices as Set<number>).has(r))) this.selectRow(r, false, false);
-        this.showContextMenu(e, "row");
-      });
+      cell.dataset.depth = String(this.rowBandLevels);
+      this.wireRowLeafCell(cell, r, row);
+      this.attachIndentGrip(cell, this.rowBandLevels);
+      layer.appendChild(cell);
+    }
+  }
 
-      // Drag-and-drop for row reordering (native: leaf drag carries item_id + selected_items)
-      if (row.is_leaf && row.item_id) {
-        cell.draggable = true;
-        cell.addEventListener("dragstart", (e) => {
-          // Only use multi-selection if the dragged item is part of it
-          const selItems = (this.selMode === "row" && this.selIndices.size > 1 && this.selIndices.has(r))
-            ? [...this.selIndices].map((i: number) => this.rows[i]?.item_id).filter(Boolean) as string[]
-            : null;
-          this.dragPayload = { axis: "row", itemId: row.item_id, groupPath: null, groupDim: row.dim, groupNodeId: null, selectedItems: selItems };
-          e.dataTransfer?.setData("text/plain", row.item_id!);
-          if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-        });
-        cell.addEventListener("dragend", () => {
-          this.dragPayload = null;
-          this.clearDropIndicator();
-          this.clearDropHighlight();
-        });
-        cell.addEventListener("dragover", (e) => {
-          if (!this.dragPayload || this.dragPayload.axis !== "row") return;
-          e.preventDefault();
-          if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-          this.showRowDropIndicator(r, e);
-        });
-        cell.addEventListener("drop", (e) => {
-          e.preventDefault();
-          console.log("[leafDrop] row leaf:", r, row.labels, "payload:", this.dragPayload);
-          if (!this.dragPayload || this.dragPayload.axis !== "row") return;
-          const after = this.dropIsAfter(r, e);
-          this.clearDropIndicator();
-          this.clearDropHighlight();
-          this.executeDrop("row", { mode: "reorder", index: r, after, dim: row.dim });
-          this.dragPayload = null;
-        });
-      } else if (isCollapsedGroup && row.path.length) {
-        // Collapsed group leaf: acts as "into" drop target (native behavior)
-        cell.addEventListener("dragover", (e) => {
-          if (!this.dragPayload || this.dragPayload.axis !== "row") return;
-          e.preventDefault();
-          if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-          cell.style.outline = "2px solid rgba(42,118,210,0.5)";
-          cell.style.background = "rgba(42,118,210,0.15)";
-        });
-        cell.addEventListener("dragleave", () => {
-          cell.style.outline = "";
-          cell.style.background = isSelected ? COLORS.selBg : COLORS.headerBg;
-        });
-        cell.addEventListener("drop", (e) => {
-          e.preventDefault();
-          if (!this.dragPayload || this.dragPayload.axis !== "row") return;
-          cell.style.outline = "";
-          cell.style.background = isSelected ? COLORS.selBg : COLORS.headerBg;
-          this.executeDrop("row", { mode: "into", groupPath: row.path, dim: row.dim });
-          this.dragPayload = null;
-        });
+  /** Leaf-row header wiring — click/dblclick/contextmenu + reorder drag/drop.
+   *  Shared by the Normal leaf column and the Outline single column (x=0,
+   *  full-width — the wiring is identical). */
+  private wireRowLeafCell(cell: HTMLElement, r: number, row: AxisEntry) {
+    const isCollapsedGroup = !row.is_leaf && row.item_id === null && row.node_id !== null && row.node_id !== undefined;
+    cell.addEventListener("click", (e) => {
+      e.preventDefault();
+      if (!e.shiftKey && !e.ctrlKey && !e.metaKey && this.headerDblClick("row", `leaf:${r}`)) {
+        if (isCollapsedGroup && row.path.length) this.startGroupHeaderEdit("row", row.path);
+        else this.startHeaderLeafEdit("row", r);
+        return;
+      }
+      this.selectRow(r, e.shiftKey, e.ctrlKey || e.metaKey);
+    });
+    cell.addEventListener("dblclick", (e) => { e.preventDefault(); this.startHeaderLeafEdit("row", r); });
+    cell.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      if (!(this.selMode === "row" && (this.selIndices as Set<number>).has(r))) this.selectRow(r, false, false);
+      this.showContextMenu(e, "row");
+    });
+
+    // Drag-and-drop for row reordering (native: leaf drag carries item_id + selected_items)
+    if (row.is_leaf && row.item_id) {
+      cell.draggable = true;
+      cell.addEventListener("dragstart", (e) => {
+        if (this.indentDrag) { e.preventDefault(); return; }
+        // Only use multi-selection if the dragged item is part of it
+        const selItems = (this.selMode === "row" && this.selIndices.size > 1 && this.selIndices.has(r))
+          ? [...this.selIndices].map((i: number) => { const en = this.rows[i]; return en?.is_leaf ? en.item_id : null; }).filter(Boolean) as string[]
+          : null;
+        this.dragPayload = { axis: "row", itemId: row.item_id, groupPath: null, groupDim: row.dim, groupNodeId: null, selectedItems: selItems };
+        e.dataTransfer?.setData("text/plain", row.item_id!);
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+      });
+      cell.addEventListener("dragend", () => {
+        this.dragPayload = null;
+        this.clearDropIndicator();
+        this.clearDropHighlight();
+      });
+      cell.addEventListener("dragover", (e) => {
+        if (!this.dragPayload || this.dragPayload.axis !== "row") return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+        this.showRowDropIndicator(r, e);
+      });
+      cell.addEventListener("drop", (e) => {
+        e.preventDefault();
+        console.log("[leafDrop] row leaf:", r, row.labels, "payload:", this.dragPayload);
+        if (!this.dragPayload || this.dragPayload.axis !== "row") return;
+        const after = this.dropIsAfter(r, e);
+        this.clearDropIndicator();
+        this.clearDropHighlight();
+        this.executeDrop("row", { mode: "reorder", index: r, after, dim: row.dim });
+        this.dragPayload = null;
+      });
+    } else if (isCollapsedGroup && row.path.length) {
+      // Collapsed group leaf: acts as "into" drop target (native behavior)
+      cell.addEventListener("dragover", (e) => {
+        if (!this.dragPayload || this.dragPayload.axis !== "row") return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+        cell.style.outline = "2px solid rgba(42,118,210,0.5)";
+        cell.style.background = "rgba(42,118,210,0.15)";
+      });
+      cell.addEventListener("dragleave", () => {
+        cell.style.outline = "";
+        cell.style.background = this.isRowSelected(r) ? COLORS.selBg : COLORS.headerBg;
+      });
+      cell.addEventListener("drop", (e) => {
+        e.preventDefault();
+        if (!this.dragPayload || this.dragPayload.axis !== "row") return;
+        cell.style.outline = "";
+        cell.style.background = this.isRowSelected(r) ? COLORS.selBg : COLORS.headerBg;
+        this.executeDrop("row", { mode: "into", groupPath: row.path, dim: row.dim });
+        this.dragPayload = null;
+      });
+    }
+  }
+
+  /** Outline presentation — one header cell per row spanning the whole strip,
+   *  text indented by depth + Σ levelIndent (single-column tree list). */
+  private renderRowHeadersOutline(layer: HTMLElement) {
+    const w = this.rowHeaderWTotal();
+    for (let r = 0; r < this.rows.length; r++) {
+      const row = this.rows[r];
+      const depth = row.labels.length - 1;
+      const label = row.labels[depth] || "";
+      const y = r * METRICS.rowH;
+      const isSelected = this.isRowSelected(r);
+      const pad = 4 + depth * INDENT_STEP + this.indentSumPx(depth);
+      const cell = el("div", { class: (row.is_leaf ? "ml-leaf-header" : "ml-outline-label") + (isSelected ? " selected" : ""), style: {
+        position: "absolute", left: "0px", top: y + "px", width: w + "px", height: METRICS.rowH + "px",
+        background: isSelected ? COLORS.selBg : COLORS.headerBg,
+        borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
+        display: "flex", alignItems: "center", padding: "0 4px", paddingLeft: pad + "px", fontSize: "11px",
+        color: isSelected ? COLORS.selFg : COLORS.headerFg,
+        overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis", cursor: "pointer",
+      } }, [label]) as HTMLElement;
+      cell.dataset.depth = String(depth);
+      cell.dataset.rowIdx = String(r);
+      this.selPaintRowHeaders.set(r, cell);
+
+      if (row.is_aggregate) {
+        const sigma = el("span", { style: { position: "absolute", top: "1px", right: "2px", fontSize: "9px", color: "var(--text-label)" } }, [this.store.state.options.aggregateSign]);
+        cell.appendChild(sigma);
       }
 
+      if (row.is_leaf) {
+        this.wireRowLeafCell(cell, r, row);
+      } else {
+        // Label row — band machinery still runs over enriched entries; the
+        // row's own band starts at it (band.start === r under pre-order
+        // emission + computeBands' non-leaf label-join). wireRowBandCell
+        // supplies the collapse toggle + group/item-band affordances; the
+        // labelRow arg switches its drop zones to whole-row (JJ2).
+        const band = this.rowBands.find((b) => b.level === depth && b.start === r);
+        if (band) this.wireRowBandCell(cell, band, r);
+      }
+      this.attachIndentGrip(cell, depth);
       layer.appendChild(cell);
     }
   }
@@ -1465,7 +1777,12 @@ export class MultilevelGrid {
           const cellEl = el("div", { class: "ml-cell empty", style: {
             position: "absolute", left: x + "px", top: y + "px",
             width: this.colW(c) + "px", height: METRICS.rowH + "px",
-            borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
+            // Label rows render as a continuous strip — no vertical separators
+            // inside the band (Quantrix look); col placeholders keep theirs.
+            borderRight: isPlaceholder ? "none" : `1px solid ${COLORS.gridline}`,
+            // …and no separator between consecutive placeholder rows.
+            borderBottom: (isPlaceholder && r + 1 < this.rows.length && !this.rows[r + 1].is_leaf)
+              ? "none" : `1px solid ${COLORS.gridline}`,
             background: COLORS.headerBg,
           } }, []) as HTMLElement;
           layer.appendChild(cellEl);
@@ -1759,8 +2076,11 @@ export class MultilevelGrid {
   }
 
   private selectGroup(axis: "row" | "col", start: number, end: number, path: number[], ctrl = false) {
+    // Include label rows (GG4): they paint selected with their block. All
+    // selIndices→item collectors filter is_leaf (MM1); cell-space consumers
+    // resolve them to cellRowMap -1 (i-review 32).
     const groupIndices = new Set<number>();
-    for (let i = start; i <= end; i++) if ((axis === "row" ? this.rows : this.cols)[i].is_leaf) groupIndices.add(i);
+    for (let i = start; i <= end; i++) groupIndices.add(i);
     if (axis === "row") {
       if (ctrl && this.selMode === "row") {
         const idx = new Set(this.selIndices as Set<number>);
@@ -1884,6 +2204,42 @@ export class MultilevelGrid {
     }
     // Non-group band (stacked dim placeholder): top half = before first row, bottom half = after last row
     return { mode: "reorder", index: relY < 0.5 ? band.start : band.end, after: relY >= 0.5, dim: band.dim };
+  }
+
+  /** Outline label-row drop zone — whole-row (JJ2): group label row → into;
+   *  stacked item label row → insert-before the block's first leaf. */
+  private outlineLabelDropZone(band: Band): DropZone {
+    if (band.is_group && band.path) return { mode: "into", groupPath: band.path, dim: band.dim };
+    let i = band.start + 1;
+    while (i <= band.end && !this.rows[i]?.is_leaf) i++;
+    // -1 fails closed: executeDrop's dstEntry lookup yields undefined → bail
+    return { mode: "reorder", index: i <= band.end ? i : -1, after: false, dim: band.dim };
+  }
+
+  private showOutlineLabelDropZone(rowIdx: number, band: Band) {
+    const zone = this.outlineLabelDropZone(band);
+    this.clearDropIndicator();
+    this.clearDropHighlight();
+    const layer = this.gridMount?.querySelector(".ml-row-headers") as HTMLElement;
+    if (!layer) return;
+    if (zone.mode === "into") {
+      const hl = el("div", { class: "ml-drop-highlight", style: {
+        position: "absolute", left: "0px", top: (rowIdx * METRICS.rowH) + "px",
+        width: this.rowHeaderWTotal() + "px", height: METRICS.rowH + "px",
+        background: "rgba(42,118,210,0.15)", outline: "2px solid rgba(42,118,210,0.5)",
+        zIndex: "19", pointerEvents: "none",
+      } }, []) as HTMLElement;
+      layer.appendChild(hl);
+      this.dropHighlight = hl;
+    } else {
+      const ind = el("div", { class: "ml-drop-indicator", style: {
+        position: "absolute", left: "0px", top: (rowIdx * METRICS.rowH - 1) + "px",
+        width: "100%", height: "2px", background: "#2a76d2",
+        zIndex: "19", pointerEvents: "none",
+      } }, []) as HTMLElement;
+      layer.appendChild(ind);
+      this.dropIndicator = ind;
+    }
   }
 
   private colBandDropZone(band: Band, e: DragEvent): DropZone {
@@ -2532,11 +2888,11 @@ export class MultilevelGrid {
       else if (key === "ArrowDown") dr = 1;
 
       if (ctrl && shift) {
-        const nr = dr < 0 ? 0 : dr > 0 ? this.rows.length - 1 : this.selRow;
+        const nr = dr < 0 ? (this.nearestLeaf("row", 0, 1) ?? 0) : dr > 0 ? (this.nearestLeaf("row", this.rows.length - 1, -1) ?? this.rows.length - 1) : this.selRow;
         const nc = dc < 0 ? 0 : dc > 0 ? this.cols.length - 1 : this.selCol;
         this.extendSelection(nr, nc);
       } else if (ctrl) {
-        const nr = dr < 0 ? 0 : dr > 0 ? this.rows.length - 1 : this.selRow;
+        const nr = dr < 0 ? (this.nearestLeaf("row", 0, 1) ?? 0) : dr > 0 ? (this.nearestLeaf("row", this.rows.length - 1, -1) ?? this.rows.length - 1) : this.selRow;
         const nc = dc < 0 ? 0 : dc > 0 ? this.cols.length - 1 : this.selCol;
         this.setSelectionFull(nr, nc, "cell", new Set<string>());
       } else if (shift) {
@@ -2556,13 +2912,15 @@ export class MultilevelGrid {
   }
 
   private moveSel(dr: number, dc: number) {
-    const nr = Math.max(0, Math.min(this.rows.length - 1, this.selRow + dr));
+    const raw = Math.max(0, Math.min(this.rows.length - 1, this.selRow + dr));
+    const nr = this.nearestLeaf("row", raw, dr > 0 ? 1 : -1) ?? this.selRow;
     const nc = Math.max(0, Math.min(this.cols.length - 1, this.selCol + dc));
     this.setSelectionFull(nr, nc, "cell", new Set<string>());
   }
 
   private extendSelection(r: number, c: number) {
-    const nr = Math.max(0, Math.min(this.rows.length - 1, r));
+    const raw = Math.max(0, Math.min(this.rows.length - 1, r));
+    const nr = this.nearestLeaf("row", raw, r >= this.selRow ? 1 : -1) ?? raw;
     const nc = Math.max(0, Math.min(this.cols.length - 1, c));
     const r0 = Math.min(this.anchorRow, nr), r1 = Math.max(this.anchorRow, nr);
     const c0 = Math.min(this.anchorCol, nc), c1 = Math.max(this.anchorCol, nc);
@@ -2715,9 +3073,15 @@ export class MultilevelGrid {
     const rowHeaderW = this.rowHeaderWTotal();
     const colHeaderH = this.colHeaderLevels * METRICS.colHeaderH;
     if (axis === "row") {
+      const y0 = kind === "leaf" ? index : start;
+      if (this.isOutline()) {
+        // Outline: every header cell spans the single column; a "band" rect is
+        // the label row itself — band.start is the label row under pre-order
+        // emission (JJ1/JJ3).
+        return { x: sr.left, y: sr.top + colHeaderH + y0 * METRICS.rowH - scroll.scrollTop, w: rowHeaderW, h: METRICS.rowH };
+      }
       const lvl = kind === "leaf" ? this.rowBandLevels : level;
       const x = this.rowLevelOffsets[lvl] ?? lvl * METRICS.rowHeaderW;
-      const y0 = kind === "leaf" ? index : start;
       const h = kind === "leaf" ? METRICS.rowH : (end - start + 1) * METRICS.rowH;
       // Row header layer at canvas (0, colHeaderH), pinned horizontally
       return { x: sr.left + x, y: sr.top + colHeaderH + y0 * METRICS.rowH - scroll.scrollTop, w: this.rowLevelW(lvl), h };
@@ -2903,7 +3267,7 @@ export class MultilevelGrid {
     const dimIdx = band.dim ?? 0;
     const dimId = this.dimIdFor(axis, dimIdx);
     const entries = this.entriesFor(axis);
-    const itemId = entries[band.start]?.key?.[dimIdx] ?? null;
+    const itemId = this.bandItemId(entries, band, dimIdx);
     if (!dimId || !itemId) return;
     if (this.headerEdit?.type === "band" && this.headerEdit.axis === axis && this.headerEdit.itemId === itemId) return;
 
@@ -2923,7 +3287,7 @@ export class MultilevelGrid {
   private bandForItem(axis: "row" | "col", level: number, dimIdx: number, itemId: string): Band | null {
     const bands = axis === "row" ? this.rowBands : this.colBands;
     const entries = this.entriesFor(axis);
-    return bands.find((b) => b.level === level && (b.dim ?? 0) === dimIdx && !b.is_group && entries[b.start]?.key?.[dimIdx] === itemId) ?? null;
+    return bands.find((b) => b.level === level && (b.dim ?? 0) === dimIdx && !b.is_group && this.bandItemId(entries, b, dimIdx) === itemId) ?? null;
   }
 
   // Next/prev item id in the dim's item sequence at band level — group and
@@ -2932,7 +3296,7 @@ export class MultilevelGrid {
     const bands = axis === "row" ? this.rowBands : this.colBands;
     const entries = this.entriesFor(axis);
     const dimIdx = he.dimIdx ?? 0;
-    const keyOf = (b: Band) => (b.is_group || !b.label ? null : entries[b.start]?.key?.[dimIdx] ?? null);
+    const keyOf = (b: Band) => (b.is_group || !b.label ? null : this.bandItemId(entries, b, dimIdx));
     const peers = bands
       .filter((b) => b.level === he.bandLevel && (b.dim ?? 0) === dimIdx)
       .sort((a, b) => a.start - b.start);
@@ -3362,8 +3726,11 @@ export class MultilevelGrid {
     };
     const addSep = () => menu.appendChild(el("div", { class: "ctx-sep" }));
 
-    // Count selected items for label suffixes
-    const selCount = this.selIndices.size || 1;
+    // Count selected items for label suffixes — leaf rows only (NN2: a
+    // selectGroup range under Outline includes label rows, which aren't items)
+    const selCount = ((this.selMode === "row" || this.selMode === "col")
+      ? [...(this.selIndices as Set<number>)].filter((i) => (this.selMode === "row" ? this.rows : this.cols)[i]?.is_leaf).length
+      : this.selIndices.size) || 1;
     const selSuffix = selCount > 1 ? ` (${selCount} items)` : "";
 
     // Check if right-clicking on a group band — native shows only these items
@@ -3376,6 +3743,33 @@ export class MultilevelGrid {
     }
 
     // Axis-specific actions (native: row header → row actions, col header → col actions)
+    // Submenu builder — shared by all branches. `checked` emits the existing
+    // .ctx-checkmark span (status-bar pattern); items without it stay untouched.
+    const addSubmenu = (label: string, items: { label: string; fn: () => void; enabled?: boolean; title?: string; checked?: boolean }[]) => {
+      const sub = el("div", { class: "ctx-item ctx-submenu" }, [label + " ▸"]) as HTMLElement;
+      const subMenu = el("div", { class: "ctx-menu", style: { display: "none", position: "absolute", left: "100%", top: "0" } });
+      for (const it of items) {
+        const parts: (string | HTMLElement)[] = [];
+        if (typeof it.checked === "boolean") parts.push(el("span", { class: "ctx-checkmark" }, [it.checked ? "✓" : ""]) as HTMLElement);
+        parts.push(it.label);
+        const mi = el("div", { class: "ctx-item" + (it.enabled === false ? " disabled" : ""), title: it.title || it.label }, parts);
+        if (it.enabled !== false) {
+          mi.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
+          mi.addEventListener("click", (ev) => {
+            ev.preventDefault(); ev.stopPropagation();
+            menu.remove();
+            document.removeEventListener("mousedown", close);
+            it.fn();
+          });
+        }
+        subMenu.appendChild(mi);
+      }
+      sub.appendChild(subMenu);
+      sub.addEventListener("mouseenter", () => { subMenu.style.display = "block"; });
+      sub.addEventListener("mouseleave", () => { subMenu.style.display = "none"; });
+      menu.appendChild(sub);
+    };
+
     const addAxisActions = (ax: "row" | "col") => {
       const dimIds = ax === "row" ? v.rowDimIds : v.colDimIds;
       if (!dimIds.length) return;
@@ -3390,32 +3784,17 @@ export class MultilevelGrid {
 
     if (axis === "row") {
       addAxisActions("row");
+      addSep();
+      // Per-view header presentation (bundle pref, not model data).
+      const curMode = v.presentation === "outline" ? "outline" : "normal";
+      addSubmenu("Presentation", [
+        { label: "Normal", checked: curMode === "normal", fn: () => this.store.setPresentation(v.viewId, "normal") },
+        { label: "Outline", checked: curMode === "outline", fn: () => this.store.setPresentation(v.viewId, "outline") },
+      ]);
     } else if (axis === "col") {
       addAxisActions("col");
     } else {
       // Cell context: native shows Row / Column / Mode submenus
-      const addSubmenu = (label: string, items: { label: string; fn: () => void; enabled?: boolean; title?: string }[]) => {
-        const sub = el("div", { class: "ctx-item ctx-submenu" }, [label + " ▸"]) as HTMLElement;
-        const subMenu = el("div", { class: "ctx-menu", style: { display: "none", position: "absolute", left: "100%", top: "0" } });
-        for (const it of items) {
-          const mi = el("div", { class: "ctx-item" + (it.enabled === false ? " disabled" : ""), title: it.title || it.label }, [it.label]);
-          if (it.enabled !== false) {
-            mi.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
-            mi.addEventListener("click", (ev) => {
-              ev.preventDefault(); ev.stopPropagation();
-              menu.remove();
-              document.removeEventListener("mousedown", close);
-              it.fn();
-            });
-          }
-          subMenu.appendChild(mi);
-        }
-        sub.appendChild(subMenu);
-        sub.addEventListener("mouseenter", () => { subMenu.style.display = "block"; });
-        sub.addEventListener("mouseleave", () => { subMenu.style.display = "none"; });
-        menu.appendChild(sub);
-      };
-
       const rowDimIds = v.rowDimIds;
       const colDimIds = v.colDimIds;
       const hasRow = rowDimIds.length > 0;
@@ -3463,6 +3842,19 @@ export class MultilevelGrid {
     // Check if the click is within a group band element
     const target = document.elementFromPoint(clientX, clientY) as HTMLElement;
     if (!target) return null;
+    // Outline mode: label rows aren't .ml-band — resolve deterministically
+    // via dataset.rowIdx → entry → matching group band (KK1, no textContent).
+    let oe: HTMLElement | null = target;
+    while (oe) {
+      if (oe.classList?.contains("ml-outline-label")) {
+        const row = this.rows[Number(oe.dataset.rowIdx)];
+        const band = row
+          ? this.rowBands.find((b) => b.is_group && (b.dim ?? 0) === (row.dim ?? 0) && this.pathKey(b.path) === this.pathKey(row.path)) ?? null
+          : null;
+        return band ? { axis: "row", path: band.path!, band } : null;
+      }
+      oe = oe.parentElement;
+    }
     // Walk up to find a band element
     let el: HTMLElement | null = target;
     while (el) {
@@ -3472,13 +3864,13 @@ export class MultilevelGrid {
         if (parent?.classList.contains("ml-row-headers")) {
           // Find the matching row band
           for (const band of this.rowBands) {
-            if (band.is_group && band.path && band.label === el.textContent?.replace(/[▼▶▸]/g, "").trim()) {
+            if (band.is_group && band.path && band.label === el.textContent?.replace(/[▼▶▸«»]/g, "").trim()) {
               return { axis: "row", path: band.path, band };
             }
           }
         } else if (parent?.classList.contains("ml-col-headers")) {
           for (const band of this.colBands) {
-            if (band.is_group && band.path && band.label === el.textContent?.replace(/[▼▶▸]/g, "").trim()) {
+            if (band.is_group && band.path && band.label === el.textContent?.replace(/[▼▶▸«»]/g, "").trim()) {
               return { axis: "col", path: band.path, band };
             }
           }
@@ -3775,12 +4167,12 @@ export class MultilevelGrid {
     const entries = axis === "row" ? this.rows : this.cols;
     const selEntry = entries[sel];
     const itemIds: string[] = [];
-    if (selEntry?.item_id) {
+    if (selEntry?.is_leaf && selEntry.item_id) {
       if (this.selMode === axis) {
         const idxs = this.selIndices.size ? [...this.selIndices] : [sel];
         for (const i of idxs) {
           const e = entries[i];
-          if (e?.item_id) itemIds.push(e.item_id);
+          if (e?.is_leaf && e.item_id) itemIds.push(e.item_id);
         }
       } else {
         itemIds.push(selEntry.item_id);
@@ -3820,11 +4212,11 @@ export class MultilevelGrid {
     if (this.selMode === axis) {
       for (const idx of this.selIndices as Set<number>) {
         const entry = entries[idx];
-        if (entry?.item_id) selectedItemIds.push(entry.item_id);
+        if (entry?.is_leaf && entry.item_id) selectedItemIds.push(entry.item_id);
       }
     } else if (this.selMode === "cell") {
       const entry = entries[axis === "row" ? this.selRow : this.selCol];
-      if (entry?.item_id) selectedItemIds.push(entry.item_id);
+      if (entry?.is_leaf && entry.item_id) selectedItemIds.push(entry.item_id);
     }
     if (!selectedItemIds.length) { await alertDialog("No Selection", "No items selected."); return; }
     try {
@@ -3850,11 +4242,11 @@ export class MultilevelGrid {
     if (this.selMode === axis) {
       for (const idx of this.selIndices as Set<number>) {
         const entry = entries[idx];
-        if (entry?.item_id) selectedItemIds.push(entry.item_id);
+        if (entry?.is_leaf && entry.item_id) selectedItemIds.push(entry.item_id);
       }
     } else if (this.selMode === "cell") {
       const entry = entries[axis === "row" ? this.selRow : this.selCol];
-      if (entry?.item_id) selectedItemIds.push(entry.item_id);
+      if (entry?.is_leaf && entry.item_id) selectedItemIds.push(entry.item_id);
     }
     if (!selectedItemIds.length) { await alertDialog("No Selection", "No items selected."); return; }
     try {
