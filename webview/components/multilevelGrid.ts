@@ -1777,7 +1777,10 @@ export class MultilevelGrid {
           const cellEl = el("div", { class: "ml-cell empty", style: {
             position: "absolute", left: x + "px", top: y + "px",
             width: this.colW(c) + "px", height: METRICS.rowH + "px",
-            borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
+            // Label rows render as a continuous strip — no vertical separators
+            // inside the band (Quantrix look); col placeholders keep theirs.
+            borderRight: isPlaceholder ? "none" : `1px solid ${COLORS.gridline}`,
+            borderBottom: `1px solid ${COLORS.gridline}`,
             background: COLORS.headerBg,
           } }, []) as HTMLElement;
           layer.appendChild(cellEl);
