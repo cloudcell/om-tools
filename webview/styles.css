@@ -81,6 +81,11 @@
   --ml-shade: rgba(0, 0, 0, 0.10);
   --ml-rule-live-wash: rgba(42, 118, 210, 0.10);
   --ml-rule-dormant-hatch: rgba(0, 0, 0, 0.14);
+  /* Outline presentation — laddered band columns. The TS side mirrors
+     --ml-indent-step as INDENT_STEP for px math (multilevelGrid.ts). */
+  --ml-indent-step: 14px;
+  --ml-outline-level-w: 48px;
+  --ml-outline-band-bg: var(--ml-header-bg);
   /* User-overridable mark colours (Tools → Options presets): cellFill follows
      the selection colour, cellHatch follows the rule hatch by default — a
      ruleHatch override propagates to pane rows unless separately overridden. */
@@ -214,6 +219,9 @@
   --ml-shade: rgba(255, 255, 255, 0.08);
   --ml-rule-live-wash: rgba(96, 150, 230, 0.16);
   --ml-rule-dormant-hatch: rgba(255, 255, 255, 0.14);
+  --ml-indent-step: 14px;
+  --ml-outline-level-w: 48px;
+  --ml-outline-band-bg: var(--ml-header-bg);
   --hover-soft: #232836;
   --dirty: #ff8a50;
   --pv-bg: #14161b;
@@ -1324,6 +1332,9 @@ body.ml-resizing, body.ml-resizing * { cursor: col-resize !important; }
   background-size: 7px 7px;
 }
 .ml-band:hover { background-color: var(--hover-bg) !important; }
+/* Outline presentation: one band background source per mode — the
+   --ml-outline-band-bg token replaces .shaded hatching outright. */
+.ml-grid.presentation-outline .ml-band.outline-level { background-color: var(--ml-outline-band-bg); }
 .ml-collapse-toggle { user-select: none; }
 .ml-collapse-toggle:hover { color: var(--accent); }
 .ml-leaf-header { position: absolute; box-sizing: border-box; }

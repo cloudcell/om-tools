@@ -15,6 +15,7 @@ export const BUNDLE_EXT = ".omz";
 export const BUNDLE_MODEL_MEMBER = "model.json";
 export const BUNDLE_SESSION_MEMBER = "session.omsession.json";
 export const BUNDLE_MANIFEST_MEMBER = "manifest.json";
+export const BUNDLE_VIEWPREFS_MEMBER = "viewprefs.json";
 
 export function isZip(u8: Uint8Array): boolean {
   return u8.length > 4 && u8[0] === 0x50 && u8[1] === 0x4b && u8[2] === 0x03 && u8[3] === 0x04;
@@ -152,9 +153,10 @@ export async function makeZip(entries: [string, Uint8Array][]): Promise<Uint8Arr
 
 // ── bundle ──
 export interface BundleContents {
-  manifest: { schema?: string; model?: string; session?: string } | null;
+  manifest: { schema?: string; model?: string; session?: string; viewprefs?: string } | null;
   modelBytes: Uint8Array | null;
   sessionText: string | null;
+  viewprefsText: string | null;
   members: string[];
 }
 
@@ -181,17 +183,25 @@ export async function readBundle(u8: Uint8Array): Promise<BundleContents> {
       ?? [...files.entries()].find(([n]) => /\.omsession\.json$/i.test(n))?.[1];
     return b && b.length <= MAX_SESSION_TEXT_BYTES ? td.decode(b) : null;
   };
-  return { manifest, modelBytes: pickModel(), sessionText: pickSession(), members: [...files.keys()] };
+  const pickViewPrefs = () => {
+    const name = manifest?.viewprefs;
+    const b = (name && files.get(name)) ?? files.get(BUNDLE_VIEWPREFS_MEMBER);
+    return b && b.length <= MAX_SESSION_TEXT_BYTES ? td.decode(b) : null;
+  };
+  return { manifest, modelBytes: pickModel(), sessionText: pickSession(), viewprefsText: pickViewPrefs(), members: [...files.keys()] };
 }
 
 /** Wrap model bytes + a session descriptor into a single .omz. The session's
  *  `model` field should be `{bundle: "model.json"}` — the caller sets it. */
-export async function makeBundle(modelBytes: Uint8Array, sessionJson: string): Promise<Uint8Array> {
+export async function makeBundle(modelBytes: Uint8Array, sessionJson: string, viewprefsJson?: string | null): Promise<Uint8Array> {
   const te = new TextEncoder();
-  const manifest = JSON.stringify({ schema: BUNDLE_SCHEMA, model: BUNDLE_MODEL_MEMBER, session: BUNDLE_SESSION_MEMBER });
-  return makeZip([
-    [BUNDLE_MANIFEST_MEMBER, te.encode(manifest)],
+  const manifestObj: Record<string, string> = { schema: BUNDLE_SCHEMA, model: BUNDLE_MODEL_MEMBER, session: BUNDLE_SESSION_MEMBER };
+  if (viewprefsJson) manifestObj.viewprefs = BUNDLE_VIEWPREFS_MEMBER;
+  const members: [string, Uint8Array][] = [
+    [BUNDLE_MANIFEST_MEMBER, te.encode(JSON.stringify(manifestObj))],
     [BUNDLE_MODEL_MEMBER, modelBytes],
     [BUNDLE_SESSION_MEMBER, te.encode(sessionJson)],
-  ]);
+  ];
+  if (viewprefsJson) members.push([BUNDLE_VIEWPREFS_MEMBER, te.encode(viewprefsJson)]);
+  return makeZip(members);
 }

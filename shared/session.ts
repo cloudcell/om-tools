@@ -89,6 +89,10 @@ export interface SessionDescriptor {
   /** Shared lower panel (Rules / Calculation Flow): which tab is shown and
    *  whether the panel is collapsed. Unknown tab ids fall back to Rules. */
   lower?: { tab?: string; collapsed?: boolean };
+  /** Per-view presentation prefs (`om.viewprefs/1` shape) — same descriptor
+   *  that travels as the .omz `viewprefs.json` member. Hosts merge the member
+   *  in here when serving the session; standalone saves embed it directly. */
+  viewprefs?: unknown;
 }
 
 export type SessionParseResult =
