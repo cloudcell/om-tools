@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.47
+
+- **Rule-selection shading**: cells compute which rules claim them and the
+  grid shades the marks — the selected cell's computing rule takes the
+  `.selected` wash; a latch option keeps the shading on; hatch marks
+  dormant claimants only (the winner never hatches), drawn as an SVG mask
+  tile so hairlines stay uniform at any zoom; selection text stays
+  readable on the wash; a cell gesture clears the wash.
+- **User-choosable mark colours** in Tools → Options — unified highlight
+  palettes with aligned hints and a swatch-size custom colour input; pane
+  selection wash follows the chosen colours; Options dialog widened;
+  selection remap is dim-order-independent on axis-chip reorder.
+- Rule context-menu Edit no longer leaks across panes.
+- **Engine**: vendored wasm @`d3f861e` (`ReleaseSmall`, provenance
+  verified, freshness @`b62d4c2`) — `update_rule` now applies
+  targets/anchored, not just the expression.
+- Docs: design-guideline references point at a-standards a-12/a-13.
+
 ## 0.1.46
 
 - **Paste**: dimensions grow to fit clipboard content; a single combined
