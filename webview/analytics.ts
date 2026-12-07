@@ -22,6 +22,10 @@ export interface AnalyticsConfig {
   release?: string;
   /** Additional super-properties — safe identifiers only (engine_mode, backend). */
   superProps?: Record<string, string>;
+  /** Web only: consent tri-state. 'allow' → persistent profile (opt_in);
+   *  'undecided' → cookieless anonymous (opt_out under cookieless_mode
+   *  'on_reject' — SDK semantics: rejected ⇒ cookieless, undecided ⇒ off). */
+  consent?: "allow" | "undecided" | "deny";
   /** Test hook: point at a capture server instead of the EU host. */
   apiHost?: string;
 }
@@ -93,6 +97,7 @@ function safeReferrer(raw: unknown): string | undefined {
 
 /** Exported for the privacy regression harness (tools/analytics-check.ts). */
 export function cleanEvent(ev: any): any | null {
+  if (!capturing) return null; // hard kill-switch — zero events when disabled
   const name: string | undefined = ev?.event;
   const props = ev?.properties;
   if (!name || typeof props !== "object" || props === null) return null;
@@ -175,6 +180,17 @@ function start(c: AnalyticsConfig): void {
   const sup: Record<string, string> = { host: c.hostKind, ...(c.release ? { release: c.release } : {}), ...(c.superProps ?? {}) };
   posthog.register(sup);
   installSurfaceMasks();
+  // Web consent state: posthog's 'on_reject' keeps undecided sessions fully
+  // opted out — opt_out_capturing() is what ACTIVATES cookieless anonymous
+  // capture; opt_in upgrades to the persistent profile.
+  if (c.hostKind === "web") applyWebConsent(c.consent ?? "undecided");
+}
+
+function applyWebConsent(consent: string): void {
+  try {
+    if (consent === "allow") posthog.opt_in_capturing();
+    else posthog.opt_out_capturing();
+  } catch { /* never break the app */ }
 }
 
 /** First contact point: hosts call this once with their consent decision. */
@@ -203,6 +219,17 @@ export function disableAnalytics(): void {
 /** Convenience for hosts: flip to match a boolean gate. */
 export function setAnalyticsEnabled(enabled: boolean): void {
   if (enabled) enableAnalytics(); else disableAnalytics();
+}
+
+/** Web host live consent (privacy.js → window.omAnalyticsConsent).
+ *  'allow' → persistent profile; null/other → cookieless anonymous;
+ *  'deny' → hard off (kill-switch in before_send drops everything). */
+export function setWebConsent(choice: string | null): void {
+  if (choice === "deny") { disableAnalytics(); return; }
+  if (cfg) cfg.consent = choice === "allow" ? "allow" : "undecided";
+  if (!inited) { enableAnalytics(); return; } // start() applies cfg.consent
+  capturing = true;
+  applyWebConsent(cfg?.consent ?? "undecided");
 }
 
 /* ---------- custom events (schema-checked at the call site) ---------- */

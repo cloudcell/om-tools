@@ -3,7 +3,7 @@
  *  tools/posthog-stub.ts, so every assertion inspects exactly what the
  *  before_send allowlist would emit — the payload, not the intent. */
 
-import { initAnalytics, enableAnalytics, disableAnalytics, setAnalyticsEnabled, track, cleanEvent, analyticsCapturing } from "../webview/analytics";
+import { initAnalytics, enableAnalytics, disableAnalytics, setWebConsent, track, cleanEvent, analyticsCapturing } from "../webview/analytics";
 import { calls, initConfig } from "./posthog-stub";
 
 const CANARY = "OM_CANARY_S3cretCell_7f3a9";
@@ -22,8 +22,10 @@ initAnalytics({ hostKind: "web", enabled: false });
 check("disabled host: init never called", calls.length === 0);
 check("disabled host: not capturing", !analyticsCapturing());
 
-/* 2. Web host init config — the remote-disable stack + cookieless mode. */
-enableAnalytics(); // consent appears mid-session
+/* 2. Web host init config — the remote-disable stack + cookieless mode.
+ *     posthog 'on_reject' semantics: undecided ⇒ opted out entirely,
+ *     opt_out ⇒ cookieless anonymous, opt_in ⇒ persistent profile. */
+enableAnalytics(); // consent appears mid-session (undecided → cookieless)
 const c = initConfig.cfg ?? {};
 check("web init after enable", calls.some(x => x.init));
 check("session recording hard-off", c.disable_session_recording === true);
@@ -38,6 +40,8 @@ check("cookieless on_reject (web)", c.cookieless_mode === "on_reject");
 check("identified-only profiles", c.person_profiles === "identified_only");
 check("before_send wired", typeof c.before_send === "function");
 check("api host is EU", initConfig.cfg.api_host === "https://eu.i.posthog.com");
+check("undecided → opt_out activates cookieless", calls.some(x => x.opt_out));
+check("undecided → NOT opt_in", !calls.some(x => x.opt_in));
 
 /* 3. cleanEvent — canary through every leak vector. */
 const dirtyAuto = {
@@ -107,9 +111,18 @@ const ce = cleanEvent({ event: "command_run", properties: { method: CANARY, payl
 check("custom event keeps schema prop", ce?.properties?.method === CANARY); // method IS the schema'd key — allowed content is a method id, caller's contract
 check("custom event drops non-schema prop", !("payload" in (ce?.properties ?? {})));
 
-/* 9. Consent withdrawal: opt_out + reset, capture stops. */
+/* 9. setWebConsent transitions. */
+setWebConsent("allow");
+check("allow → opt_in (persistent profile)", calls.some(x => x.opt_in));
+setWebConsent(null);
+check("null → back to cookieless", calls.filter(x => x.opt_out).length >= 2);
+setWebConsent("deny");
+check("deny → not capturing", !analyticsCapturing());
+const dropped = cleanEvent({ event: "$pageview", properties: { $host: "x", $pathname: "/" } });
+check("deny → before_send drops everything (kill-switch)", dropped === null);
+
+/* 10. Consent withdrawal: opt_out + reset, capture stops. */
 disableAnalytics();
-check("opt_out called", calls.some(x => x.opt_out));
 check("reset called", calls.some(x => x.reset));
 check("not capturing after deny", !analyticsCapturing());
 const preTrack = calls.length;

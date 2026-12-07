@@ -8,7 +8,7 @@ import { initTips } from "./tips";
 import { initTour } from "./tour";
 import type { Transport } from "./transport";
 import { VsCodeTransport } from "./transport";
-import { initAnalytics, setAnalyticsEnabled, installSurfaceMasks, track } from "./analytics";
+import { initAnalytics, setAnalyticsEnabled, setWebConsent, installSurfaceMasks, track } from "./analytics";
 import * as rpcStats from "./rpcStats";
 import "./styles.css";
 
@@ -23,6 +23,8 @@ export interface MountOptions {
   analytics?: {
     hostKind?: "vscode" | "web";
     enabled?: boolean;
+    /** Web only: 'allow' → persistent profile; anything else → cookieless. */
+    consent?: "allow" | "undecided" | "deny";
     superProps?: Record<string, string>;
     apiHost?: string;   // test harness override
   };
@@ -95,12 +97,13 @@ export async function mount(root: HTMLElement, opts: MountOptions): Promise<OmGu
     initAnalytics({
       hostKind, enabled, release: cfg.ext_version || cfg.git_sha || undefined,
       apiHost: opts.analytics?.apiHost,
+      consent: opts.analytics?.consent === "allow" ? "allow" : "undecided",
       superProps: { engine_mode: cfg.endpoint?.startsWith("wasm://") ? "embedded" : "socket", ...(opts.analytics?.superProps ?? {}) },
     });
     if (hostKind === "vscode")
       transport.onConfig?.((c) => setAnalyticsEnabled(c.analytics?.enabled === true));
     if (hostKind === "web")
-      (window as any).omAnalyticsConsent = (choice: string | null) => setAnalyticsEnabled(choice !== "deny");
+      (window as any).omAnalyticsConsent = (choice: string | null) => setWebConsent(choice);
     track("gui_mounted", { host: hostKind, engine_mode: cfg.endpoint?.startsWith("wasm://") ? "embedded" : "socket", theme: document.documentElement.dataset.theme === "light" ? "light" : "dark", version: cfg.ext_version || cfg.git_sha || "unknown" });
     store.state.hostInfoLoaded = true;
     store.notify();
