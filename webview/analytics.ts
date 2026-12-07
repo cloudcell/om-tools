@@ -109,6 +109,10 @@ export function cleanEvent(ev: any): any | null {
   for (const [k, v] of Object.entries(props)) {
     if (COMMON_PROPS.has(k)) out[k] = v;
   }
+  // Required for ingestion — the SDK drops events missing these; emit our
+  // own constants rather than trusting whatever the event carried.
+  out.token = POSTHOG_TOKEN;
+  if (cfg?.hostKind === "web") out.$cookieless_mode = "on_reject";
   // Sanitized URL context — never the raw href/referrer.
   const url = safeUrl(props.$current_url);
   if (url) {
