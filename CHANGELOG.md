@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.52
+
+- **Telemetry hardening**: `preserveDocumentTitle` option — webview
+  `setTitle` is gated too (the web backend maps it to `document.title`,
+  which a pageview would capture); heatmap URL keys sanitized.
+
 ## 0.1.51
 
 - **Usage telemetry** (PostHog, EU host): anonymous signals on which
