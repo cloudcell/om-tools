@@ -28,8 +28,8 @@ export interface MountOptions {
     superProps?: Record<string, string>;
     apiHost?: string;   // test harness override
   };
-  /** Web: keep index.html's SEO title — the model-file document.title
-   *  overwrite stays off; setTitle() to the host still fires. */
+  /** Web: keep index.html's SEO title — skips both document.title and the
+   *  setTitle host call (the web backend maps that back to document.title). */
   preserveDocumentTitle?: boolean;
 }
 

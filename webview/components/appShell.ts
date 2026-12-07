@@ -630,13 +630,15 @@ export class AppShell {
   private lastTitle = "";
   /** Qt `_update_window_title`: `OM Core: *<file>`. In VS Code `document.title` does not reach the editor tab,
    *  so the host sets `panel.title` (`setTitle`; a no-op in the bridge). Sent only when the text changes.
-   *  preserveDocumentTitle (web): keep index.html's SEO title — the filename already shows in the statusbar. */
+   *  preserveDocumentTitle (web): keep index.html's SEO title — on the web host `setTitle` ALSO lands on
+   *  document.title (om-web-backend honors the request that way), so both writes must be skipped here. */
   private updateTitle() {
     const s = this.store.state;
     const title = `OM Core: ${s.dirty ? "*" : ""}${this.store.fileName()}`;
     if (title === this.lastTitle) return;
     this.lastTitle = title;
-    if (!this.opts.preserveDocumentTitle) document.title = title;
+    if (this.opts.preserveDocumentTitle) return;
+    document.title = title;
     this.store.api.setTitle(title).catch(() => {});
   }
 
