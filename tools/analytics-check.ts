@@ -89,14 +89,17 @@ const clBad = cleanEvent({ event: "$pageview", properties: {
 }});
 check("cookieless non-true dropped", !("$cookieless_mode" in (clBad?.properties ?? {})));
 
-/* 4. $$heatmap entries: coordinates/type only. */
+/* 4. $$heatmap entries: coordinates/type only; page-URL keys sanitized. */
 const hm = cleanEvent({ event: "$$heatmap", properties: {
-  $heatmap_data: { x: [{ x: 10, y: 20, type: "click", scale: 1, target_fixed: false, id: CANARY, $el_text: CANARY }] },
+  $heatmap_data: {
+    [`https://om.cloudcell.nz/?share=${CANARY}`]: [{ x: 10, y: 20, type: "click", scale: 1, target_fixed: false, id: CANARY, $el_text: CANARY }],
+  },
   $session_id: "s1", $window_id: "w1", distinct_id: "d1",
 }});
 check("heatmap survives", !!hm);
 check("heatmap: no canary", !hasCanary(hm?.properties));
-check("heatmap: coordinates kept", (hm?.properties?.$heatmap_data?.x?.[0]?.x) === 10);
+check("heatmap: page key de-canaried", !!hm?.properties?.$heatmap_data?.["https://om.cloudcell.nz/"]);
+check("heatmap: coordinates kept", (hm?.properties?.$heatmap_data?.["https://om.cloudcell.nz/"]?.[0]?.x) === 10);
 
 /* 5. $web_vitals passthrough of its own namespace only. */
 const wv = cleanEvent({ event: "$web_vitals", properties: {

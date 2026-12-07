@@ -141,7 +141,10 @@ export function cleanEvent(ev: any): any | null {
       const stripped: Record<string, unknown> = {};
       for (const [k, entries] of Object.entries(buf)) {
         if (!Array.isArray(entries)) continue;
-        stripped[k] = (entries as any[]).map((e) => {
+        // Keys are page URLs — sanitize like $current_url or a share-link
+        // query would ride through as the heatmap page key.
+        const pageKey = safeUrl(k) ?? k.split(/[?#]/)[0];
+        stripped[pageKey] = (entries as any[]).map((e) => {
           const o: Record<string, unknown> = {};
           if (e && typeof e === "object")
             for (const [ek, ev2] of Object.entries(e))
