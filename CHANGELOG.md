@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.51
+
+- **Usage telemetry** (PostHog, EU host): anonymous signals on which
+  controls get used + performance timings — model contents (cells, item
+  names, rules, file names) are never collected. Events are allowlist-in
+  with a fail-closed send filter.
+- Sent only when **both** VS Code's own telemetry setting and
+  `omCore.telemetry` are on — either off and the webview SDK never
+  initializes, so zero requests leave the machine. Consent changes take
+  effect live without reload.
+- Help → Privacy Settings… surfaces the `omCore.telemetry` toggle.
+- Cookieless consent mapping fixed; `$pageview` fires only after consent
+  settles.
+
 ## 0.1.50
 
 - **Engine**: vendored wasm @`db19d97` (`166d9a1b`, provenance verified) —
