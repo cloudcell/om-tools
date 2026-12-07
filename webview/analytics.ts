@@ -63,6 +63,7 @@ const COMMON_PROPS = new Set([
   "$device_type", "$viewport_width", "$viewport_height",
   "$lib", "$lib_version", "host", "release",
   "$session_id", "$window_id", "timestamp", "$time", "distinct_id",
+  "$process_person_profile",
 ]);
 
 /** Keep these keys verbatim on $$heatmap entries — coordinates and type only. */
@@ -109,10 +110,13 @@ export function cleanEvent(ev: any): any | null {
   for (const [k, v] of Object.entries(props)) {
     if (COMMON_PROPS.has(k)) out[k] = v;
   }
-  // Required for ingestion — the SDK drops events missing these; emit our
-  // own constants rather than trusting whatever the event carried.
+  // Required for ingestion — the SDK drops events that lose props it set.
+  // token: emit our own constant rather than trusting the event value.
   out.token = POSTHOG_TOKEN;
-  if (cfg?.hostKind === "web") out.$cookieless_mode = "on_reject";
+  // $cookieless_mode: the SDK sets boolean `true` only while cookieless is
+  // active (opted-out under 'on_reject'); the server rejects any other
+  // value, and opted-in events must not carry the prop at all.
+  if (props.$cookieless_mode === true) out.$cookieless_mode = true;
   // Sanitized URL context — never the raw href/referrer.
   const url = safeUrl(props.$current_url);
   if (url) {

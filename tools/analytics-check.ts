@@ -75,6 +75,19 @@ check("utm param survives", clean?.properties?.$current_url?.includes("utm_sourc
 check("query canary gone from url", !clean?.properties?.$current_url?.includes(CANARY));
 check("referrer → origin only", clean?.properties?.$referrer === "https://blog.example.com");
 check("$pathname de-canaried", !String(clean?.properties?.$pathname ?? "").includes(CANARY));
+check("cookieless marker absent when SDK didn't set it", !("$cookieless_mode" in (clean?.properties ?? {})));
+
+/* 3b. $cookieless_mode: boolean true passes through verbatim; anything else
+ *     (incl. the config string 'on_reject') must NOT be emitted — PostHog
+ *     ingestion rejects events with an invalid cookieless mode value. */
+const cl = cleanEvent({ event: "$pageview", properties: {
+  $cookieless_mode: true, distinct_id: "d1", $session_id: "s1", $window_id: "w1",
+}});
+check("cookieless true survives", cl?.properties?.$cookieless_mode === true);
+const clBad = cleanEvent({ event: "$pageview", properties: {
+  $cookieless_mode: CANARY, distinct_id: "d1", $session_id: "s1", $window_id: "w1",
+}});
+check("cookieless non-true dropped", !("$cookieless_mode" in (clBad?.properties ?? {})));
 
 /* 4. $$heatmap entries: coordinates/type only. */
 const hm = cleanEvent({ event: "$$heatmap", properties: {
