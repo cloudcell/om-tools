@@ -717,7 +717,7 @@ function postToWebview(msg: HostToWebview) {
 async function handleRequest(req: HostRequest): Promise<HostToWebview> {
   try {
     const conn = activeConn();
-    if (!conn && !["getConfig", "startRuntime", "reconnect", "setTitle", "saveUiState", "openFeedback", "openExternal", "readTextFile", "saveTextFile", "getDiagnosticsReport"].includes(req.method)) {
+    if (!conn && !["getConfig", "startRuntime", "reconnect", "setTitle", "saveUiState", "openFeedback", "openExternal", "openPrivacySettings", "readTextFile", "saveTextFile", "getDiagnosticsReport"].includes(req.method)) {
       return { type: "response", id: req.id, ok: false, error: "not connected" };
     }
     switch (req.method) {
@@ -870,6 +870,12 @@ async function handleRequest(req: HostRequest): Promise<HostToWebview> {
         // Fixed trusted destination — the request carries no URL, so there is
         // no arbitrary-URL surface for a hostile webview to pivot through.
         void vscode.env.openExternal(vscode.Uri.parse(FEEDBACK_URL));
+        return { type: "response", id: req.id, ok: true };
+      }
+      case "openPrivacySettings": {
+        // Help → Privacy Settings…: surface the omCore.telemetry toggle —
+        // the extension's consent surface is a VS Code setting, not a dialog.
+        void vscode.commands.executeCommand("workbench.action.openSettings", "omCore.telemetry");
         return { type: "response", id: req.id, ok: true };
       }
       case "openExternal": {

@@ -2,7 +2,7 @@
  *  Kept transport-agnostic so the same webview bundle can run in a browser
  *  later (the browser transport would be a WebSocket instead of postMessage). */
 
-export type HostRequestMethod = "ping" | "openSession" | "command" | "query" | "subscribe" | "unsubscribe" | "getConfig" | "startRuntime" | "stopRuntime" | "reconnect" | "pickFile" | "fsList" | "setTitle" | "saveUiState" | "openFeedback" | "openExternal" | "readTextFile" | "saveTextFile" | "getDiagnosticsReport";
+export type HostRequestMethod = "ping" | "openSession" | "command" | "query" | "subscribe" | "unsubscribe" | "getConfig" | "startRuntime" | "stopRuntime" | "reconnect" | "pickFile" | "fsList" | "setTitle" | "saveUiState" | "openFeedback" | "openExternal" | "readTextFile" | "saveTextFile" | "getDiagnosticsReport" | "openPrivacySettings";
 
 /** `getDiagnosticsReport` params — the host cannot know the vendored webview
  *  build, so the GUI sends its own version for the report header.

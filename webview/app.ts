@@ -79,6 +79,13 @@ export async function mount(root: HTMLElement, opts: MountOptions): Promise<OmGu
   // resolves) — ph-no-capture is a collection-time exclusion.
   installSurfaceMasks();
   const hostKind = opts.analytics?.hostKind ?? (transport instanceof VsCodeTransport ? "vscode" : "web");
+  if (hostKind === "vscode") {
+    // Help → Privacy Settings…: the menu item is gated on this flag (the web
+    // host's privacy.js sets it); here it routes to the extension, which
+    // opens the Settings UI at omCore.telemetry.
+    document.documentElement.dataset.omPrivacyAvailable = "true";
+    window.addEventListener("om-show-privacy-settings", () => void api.openPrivacySettings());
+  }
   transport.getConfig().then((cfg) => {
     store.state.showSystemElements = cfg.showSystemElements;
     store.state.endpoint = cfg.endpoint;

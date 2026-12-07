@@ -84,6 +84,7 @@ export class OmApi {
    *  cannot open links natively (`supportsNativeExternalLinks === false`); in a
    *  real browser the feedback control is a plain anchor instead. */
   openFeedback() { return this.t.request("openFeedback"); }
+  openPrivacySettings() { return this.t.request("openPrivacySettings"); }
   openExternal(url: string) { return this.t.request("openExternal", { url }); }
   /** Host reads a picked/given text file (webview cannot touch the filesystem). */
   readTextFile(path: string): Promise<{ text: string | null }> { return this.t.request("readTextFile", { path }); }
