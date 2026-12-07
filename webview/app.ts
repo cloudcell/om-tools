@@ -28,6 +28,9 @@ export interface MountOptions {
     superProps?: Record<string, string>;
     apiHost?: string;   // test harness override
   };
+  /** Web: keep index.html's SEO title — the model-file document.title
+   *  overwrite stays off; setTitle() to the host still fires. */
+  preserveDocumentTitle?: boolean;
 }
 
 /** What the host gets back — mostly for debugging/test hooks; the GUI runs itself. */
@@ -49,7 +52,7 @@ export async function mount(root: HTMLElement, opts: MountOptions): Promise<OmGu
   applyTheme(sanitizeTheme(api.loadUiState()?.theme));
 
   // Render the shell first so the GUI is visible even while connecting.
-  const shell = new AppShell(store);
+  const shell = new AppShell(store, { preserveDocumentTitle: !!opts.preserveDocumentTitle });
   root.replaceWith(shell.render());
 
   // Contextual first-use tips (T-tips): subscribes to the store's UI-event channel.
