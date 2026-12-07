@@ -7,6 +7,8 @@ import { alertDialog } from "./components/dialogs";
 import { initTips } from "./tips";
 import { initTour } from "./tour";
 import type { Transport } from "./transport";
+import { VsCodeTransport } from "./transport";
+import { initAnalytics, setAnalyticsEnabled, setWebConsent, installSurfaceMasks, track } from "./analytics";
 import * as rpcStats from "./rpcStats";
 import "./styles.css";
 
@@ -14,6 +16,18 @@ export interface MountOptions {
   /** The host's transport: VsCodeTransport in the extension webview,
    *  WebSocketTransport (real ws or a WebSocket-like shim) in the browser. */
   transport: Transport;
+  /** Analytics wiring. VS Code supplies nothing — enabled comes from the
+   *  pushed AppConfig. The web host passes `{ hostKind: "web", enabled:
+   *  consent !== 'deny' }` and drives live changes via
+   *  `window.omAnalyticsConsent`. */
+  analytics?: {
+    hostKind?: "vscode" | "web";
+    enabled?: boolean;
+    /** Web only: 'allow' → persistent profile; anything else → cookieless. */
+    consent?: "allow" | "undecided" | "deny";
+    superProps?: Record<string, string>;
+    apiHost?: string;   // test harness override
+  };
 }
 
 /** What the host gets back — mostly for debugging/test hooks; the GUI runs itself. */
@@ -61,6 +75,17 @@ export async function mount(root: HTMLElement, opts: MountOptions): Promise<OmGu
   });
 
   // Pull config (showSystemElements, endpoint) from the host — non-blocking.
+  // Mask model surfaces before anything is captured (or before consent
+  // resolves) — ph-no-capture is a collection-time exclusion.
+  installSurfaceMasks();
+  const hostKind = opts.analytics?.hostKind ?? (transport instanceof VsCodeTransport ? "vscode" : "web");
+  if (hostKind === "vscode") {
+    // Help → Privacy Settings…: the menu item is gated on this flag (the web
+    // host's privacy.js sets it); here it routes to the extension, which
+    // opens the Settings UI at omCore.telemetry.
+    document.documentElement.dataset.omPrivacyAvailable = "true";
+    window.addEventListener("om-show-privacy-settings", () => void api.openPrivacySettings());
+  }
   transport.getConfig().then((cfg) => {
     store.state.showSystemElements = cfg.showSystemElements;
     store.state.endpoint = cfg.endpoint;
@@ -71,6 +96,22 @@ export async function mount(root: HTMLElement, opts: MountOptions): Promise<OmGu
     store.state.extVersion = cfg.ext_version || "";
     store.state.hostGitSha = cfg.git_sha || "";
     store.state.tsRuntimeVersion = cfg.ts_runtime_version || "";
+
+    // Analytics: the host resolves consent — VS Code AND-gates VS Code
+    // telemetry × omCore.telemetry into cfg.analytics.enabled; the web host
+    // passes its own decision via MountOptions. Live pushes keep it in sync.
+    const enabled = hostKind === "vscode" ? cfg.analytics?.enabled === true : opts.analytics?.enabled === true;
+    initAnalytics({
+      hostKind, enabled, release: cfg.ext_version || cfg.git_sha || undefined,
+      apiHost: opts.analytics?.apiHost,
+      consent: opts.analytics?.consent === "allow" ? "allow" : "undecided",
+      superProps: { engine_mode: cfg.endpoint?.startsWith("wasm://") ? "embedded" : "socket", ...(opts.analytics?.superProps ?? {}) },
+    });
+    if (hostKind === "vscode")
+      transport.onConfig?.((c) => setAnalyticsEnabled(c.analytics?.enabled === true));
+    if (hostKind === "web")
+      (window as any).omAnalyticsConsent = (choice: string | null) => setWebConsent(choice);
+    track("gui_mounted", { host: hostKind, engine_mode: cfg.endpoint?.startsWith("wasm://") ? "embedded" : "socket", theme: document.documentElement.dataset.theme === "light" ? "light" : "dark", version: cfg.ext_version || cfg.git_sha || "unknown" });
     store.state.hostInfoLoaded = true;
     store.notify();
   }).catch(() => { store.state.hostInfoLoaded = true; store.notify(); });

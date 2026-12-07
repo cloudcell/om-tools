@@ -179,6 +179,7 @@ All of these are in the command palette (`Ctrl+Shift+P`).
 | `omCore.showSystemElements` | `false` | Show system elements (names starting with `%`) in the Model Browser, tabs and selectors. |
 | `omCore.mcp.enabled` | `true` | Run an MCP server that lets AI agents query and edit the connected workspace (see below). |
 | `omCore.mcp.port` | `0` | Port for the MCP server. `0` picks a free port automatically — recommended. Set a fixed port only if a client needs a stable URL. |
+| `omCore.telemetry` | `true` | Anonymous usage telemetry (PostHog, EU): which controls get used, performance timings. Model contents — cells, item names, rules, file names — are never collected. Telemetry is sent only when this **and** VS Code's own telemetry setting are on; either one off stops it completely. |
 
 ## MCP server (AI agents)
 

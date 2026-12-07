@@ -243,6 +243,11 @@
           "type": "string",
           "default": "",
           "description": "Path to a built ts_runtime checkout (uses <path>/dist/engineWorker.cjs + om_engine.wasm) for the embedded engine. Empty = the extension's bundled copy. OM_TS_RUNTIME_DIR env var also works; the setting wins."
+        },
+        "omCore.telemetry": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Send usage telemetry (clicks, feature usage, performance) to PostHog EU. Never sends model contents — cells, item names, rules, file names are excluded by design. Off by itself is enough; VS Code's own telemetry switch (`telemetry.telemetryLevel`) also disables it entirely."
         }
       }
     },
@@ -414,7 +419,8 @@
     "test:openexample": "esbuild ./tools/openexample-check.ts --bundle --platform=node --format=cjs --outfile=dist/openexample-check.js && node dist/openexample-check.js",
     "test:respawn": "esbuild ./tools/respawn-check.ts --bundle --platform=node --format=cjs --outfile=dist/respawn-check.js && node dist/respawn-check.js",
     "test:rulemarks": "esbuild ./tools/rulemarks-check.ts --bundle --platform=node --format=cjs --outfile=dist/rulemarks-check.js && node dist/rulemarks-check.js",
-    "test:viewprefs": "esbuild ./tools/viewprefs-check.ts --bundle --platform=node --format=cjs --outfile=dist/viewprefs-check.js && node dist/viewprefs-check.js"
+    "test:viewprefs": "esbuild ./tools/viewprefs-check.ts --bundle --platform=node --format=cjs --outfile=dist/viewprefs-check.js && node dist/viewprefs-check.js",
+    "test:analytics": "esbuild ./tools/analytics-check.ts --bundle --platform=node --format=cjs --alias:posthog-js=./tools/posthog-stub.ts --outfile=dist/analytics-check.js && node dist/analytics-check.js && esbuild ./tools/analytics-check-vscode.ts --bundle --platform=node --format=cjs --alias:posthog-js=./tools/posthog-stub.ts --outfile=dist/analytics-check-vscode.js && node dist/analytics-check-vscode.js"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -436,5 +442,8 @@
   },
   "overrides": {
     "minimatch": "^11.0.1"
+  },
+  "dependencies": {
+    "posthog-js": "1.455.4"
   }
 }
