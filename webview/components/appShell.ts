@@ -30,7 +30,10 @@ import { DockDrag } from "./dockDrag";
 /** `icon` is inline SVG markup; a `checked` item shows a check mark in the icon column instead. */
 type DockName = keyof AppState["dockVisible"];
 
-interface MenuItem { label?: string; icon?: string; sep?: boolean; disabled?: boolean; fn?: () => void; submenu?: MenuItem[]; checked?: boolean; title?: string }
+interface MenuItem { label?: string; icon?: string; sep?: boolean; disabled?: boolean; fn?: () => void; submenu?: MenuItem[]; checked?: boolean; title?: string;
+  /** Opt-in autocapture label — set ONLY on items whose id is a compile-time
+   *  static string. Never set it where a label carries view/model names. */
+  analyticsId?: string }
 
 /** `YYYYMMDD_HHMMSS`, local time — Qt's default save name is `New_Model_<this>.json`. */
 function timestamp(d = new Date()): string {
@@ -651,7 +654,7 @@ export class AppShell {
       ["Help", () => this.helpMenuItems()],
     ];
     for (const [label, getItems] of menus) {
-      const mi = el("div", { class: "menu-item", ...(label === "Help" ? { "data-tour": "help-menu" } : {}) }, [label]);
+      const mi = el("div", { class: "menu-item", "data-om-analytics": `menu:${label}`, ...(label === "Help" ? { "data-tour": "help-menu" } : {}) }, [label]);
       let dd = this.buildMenuList(getItems(), "menu-dropdown");
       mi.appendChild(dd);
       const open = () => {
@@ -799,7 +802,7 @@ export class AppShell {
       const iconCol = el("span", { class: "ctx-icon" });
       if (item.checked) iconCol.appendChild(el("span", { class: "ctx-checkmark" }, ["✓"]));
       else if (item.icon) iconCol.innerHTML = item.icon;
-      const entry = el("div", { class: entryCls, title: item.title || item.label || "" }, [
+      const entry = el("div", { class: entryCls, title: item.title || item.label || "", ...(item.analyticsId ? { "data-om-analytics": item.analyticsId } : {}) }, [
         iconCol,
         el("span", { class: "ctx-label" }, [item.label || ""]),
       ]);
@@ -818,12 +821,12 @@ export class AppShell {
 
   private fileMenuItems(): MenuItem[] {
     return [
-      { icon: msym("note_add"), label: "New", fn: () => this.confirmDirty(() => this.store.newWorkspace()) },
-      { icon: msym("folder_open"), label: "Open…", fn: () => this.openAny() },
-      { icon: msym("grid_on"), label: "Open Example…", fn: () => this.openExample() },
+      { icon: msym("note_add"), label: "New", analyticsId: "file:new", fn: () => this.confirmDirty(() => this.store.newWorkspace()) },
+      { icon: msym("folder_open"), label: "Open…", analyticsId: "file:open", fn: () => this.openAny() },
+      { icon: msym("grid_on"), label: "Open Example…", analyticsId: "file:open-example", fn: () => this.openExample() },
       { sep: true },
-      { icon: msym("save"), label: "Save Model (json)…", fn: () => this.saveFile() },
-      { icon: msym("save"), label: "Save Workspace (omz)…", fn: () => this.saveWorkspaceBundle() },
+      { icon: msym("save"), label: "Save Model (json)…", analyticsId: "file:save-json", fn: () => this.saveFile() },
+      { icon: msym("save"), label: "Save Workspace (omz)…", analyticsId: "file:save-omz", fn: () => this.saveWorkspaceBundle() },
       ...(this.store.api.supportsNativeExternalLinks
         ? [{ icon: msym("open_in_new"), label: "Share…", fn: () => this.shareSession() }]
         : []),

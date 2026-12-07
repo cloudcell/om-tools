@@ -101,6 +101,9 @@ export interface AppConfig {
   git_sha?: string;
   /** TS runtime's build string (`runtime_version` session query), when it can report one. */
   ts_runtime_version?: string;
+  /** Analytics gate — the host resolves consent; the webview only mirrors it.
+   *  VS Code: isTelemetryEnabled && omCore.telemetry. Absent → capture stays off. */
+  analytics?: { enabled?: boolean };
 }
 
 /** `fsList` response: directory listing for the webview's server-side file browser. */

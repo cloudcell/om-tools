@@ -136,6 +136,14 @@ function defaultEndpoint(): TransportEndpoint {
   return resolvedEndpoint ?? configuredEndpoint() ?? platformDefaultEndpoint();
 }
 
+/** Analytics gate (plan §4): capture only when BOTH VS Code's global telemetry
+ *  switch and the omCore.telemetry opt-out allow it. Either off → the webview
+ *  never initializes the SDK, so zero requests leave the machine. */
+function analyticsEnabled(): boolean {
+  return vscode.env.isTelemetryEnabled &&
+    vscode.workspace.getConfiguration("omCore").get<boolean>("telemetry", true);
+}
+
 function getConfig(): AppConfig {
   const cfg = vscode.workspace.getConfiguration("omCore");
   return {
@@ -143,7 +151,14 @@ function getConfig(): AppConfig {
     endpoint: useEmbedded() ? "wasm://embedded" : endpointToString(defaultEndpoint()),
     nativeFileDialogs: true,
     defaultDir: defaultDirUri().fsPath,
+    analytics: { enabled: analyticsEnabled() },
   };
+}
+
+/** Push a fresh config to the open GUI panel — used when gates the webview
+ *  can't observe itself (telemetry level, omCore.telemetry) flip. */
+function pushConfig(): void {
+  panel?.webview.postMessage({ type: "config", config: getConfig() } as HostToWebview);
 }
 
 /** Where file dialogs start without a current file: the first workspace folder, else the home folder. */
@@ -1049,6 +1064,7 @@ export function activate(context: vscode.ExtensionContext) {
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("omCore")) refreshPanel();
+      if (e.affectsConfiguration("omCore.telemetry")) pushConfig();
       if (e.affectsConfiguration("omCore.mcp")) void restartMcpServer();
       // Mode flip: a live conn belongs to the old mode — drop it and
       // reconnect under the new one (same semantics as Reconnect).
@@ -1068,6 +1084,7 @@ export function activate(context: vscode.ExtensionContext) {
     }),
     vscode.workspace.onDidGrantWorkspaceTrust(refreshPanel),
     vscode.workspace.onDidChangeWorkspaceFolders(refreshPanel),
+    vscode.env.onDidChangeTelemetryEnabled(pushConfig),
     { dispose: () => { engineOutput?.dispose(); engineOutput = null; } },
   );
 
@@ -1156,7 +1173,7 @@ function getHtml(context: vscode.ExtensionContext, webview: vscode.Webview): str
 <html lang="en" data-theme="${theme}">
 <head>
 <meta charset="UTF-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' ${webview.cspSource}; script-src 'nonce-${nonce}'; connect-src https://docs.google.com; font-src ${webview.cspSource}; img-src ${webview.cspSource} data:;" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' ${webview.cspSource}; script-src 'nonce-${nonce}'; connect-src https://docs.google.com https://eu.i.posthog.com; font-src ${webview.cspSource}; img-src ${webview.cspSource} data:;" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 ${uiStateMeta}<title>OM Core</title>
 <link rel="stylesheet" href="${webviewCss}" />

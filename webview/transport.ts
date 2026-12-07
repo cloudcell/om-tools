@@ -17,6 +17,8 @@ export interface Transport {
    *  `extra.hint` only with "disconnected" (what to do about it). */
   onStatus(cb: (status: string, message?: string, extra?: StatusExtra) => void): void;
   getConfig(): Promise<AppConfig>;
+  /** Config pushes after the first answer (e.g. telemetry toggles). */
+  onConfig?(cb: (cfg: AppConfig) => void): void;
   /** Saved UI state (panel sizes), read synchronously before the first render; null when nothing is saved. */
   loadUiState(): UiState | null;
   /** Persist UI state. Fire-and-forget: a failure only means the sizes are not remembered. */
@@ -83,6 +85,7 @@ export class WebSocketTransport implements Transport {
   private eventCbs = new Map<string, Set<(env: any) => void>>();
   private seq = 0;
   private cfg: AppConfig | null = null;
+  private configCbs = new Set<(cfg: AppConfig) => void>();
   private sendQueue: string[] = [];
   private ready = false;
 
@@ -130,6 +133,7 @@ export class WebSocketTransport implements Transport {
       for (const [pattern, cbs] of this.eventCbs) if (topicMatches(pattern, topic)) for (const cb of cbs) cb(msg.envelope);
     } else if (msg.type === "config") {
       this.cfg = msg.config;
+      for (const cb of this.configCbs) cb(msg.config);
     }
   }
 
@@ -153,6 +157,7 @@ export class WebSocketTransport implements Transport {
     if (this.cfg) return this.cfg;
     return this.request("getConfig");
   }
+  onConfig(cb: (cfg: AppConfig) => void): void { this.configCbs.add(cb); }
 
   /** Browser: per-origin localStorage (private windows or blocked storage just forget). */
   loadUiState(): UiState | null {
@@ -172,6 +177,8 @@ export class VsCodeTransport implements Transport {
   private pending = new Map<string, { resolve: (v: any) => void; reject: (e: any) => void }>();
   private statusCbs = new Set<(status: string, message?: string, extra?: StatusExtra) => void>();
   private eventCbs = new Map<string, Set<(env: any) => void>>();
+  private configCbs = new Set<(cfg: AppConfig) => void>();
+  private cfg: AppConfig | null = null;
   private seq = 0;
 
   constructor() {
@@ -198,7 +205,8 @@ export class VsCodeTransport implements Transport {
         if (topicMatches(pattern, topic)) for (const cb of cbs) cb(env);
       }
     } else if (msg.type === "config") {
-      // handled via getConfig request normally
+      this.cfg = msg.config;
+      for (const cb of this.configCbs) cb(msg.config);
     }
   }
 
@@ -222,8 +230,10 @@ export class VsCodeTransport implements Transport {
   }
 
   async getConfig(): Promise<AppConfig> {
+    if (this.cfg) return this.cfg;
     return this.request("getConfig");
   }
+  onConfig(cb: (cfg: AppConfig) => void): void { this.configCbs.add(cb); }
 
   /** `vscode.getState()` first: it survives "Reload Webviews", where the page HTML (and its meta tag) is the
    *  one from panel creation. Otherwise the host's globalState, handed over in the meta tag. */
