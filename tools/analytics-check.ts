@@ -42,6 +42,8 @@ check("before_send wired", typeof c.before_send === "function");
 check("api host is EU", initConfig.cfg.api_host === "https://eu.i.posthog.com");
 check("undecided → opt_out activates cookieless", calls.some(x => x.opt_out));
 check("undecided → NOT opt_in", !calls.some(x => x.opt_in));
+check("auto pageview disabled (manual fire post-consent)", c.capture_pageview === false);
+check("$pageview fired after consent applied", calls.some(x => x.capture?.name === "$pageview"));
 
 /* 3. cleanEvent — canary through every leak vector. */
 const dirtyAuto = {

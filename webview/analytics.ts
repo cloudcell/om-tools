@@ -164,7 +164,9 @@ function start(c: AnalyticsConfig): void {
   posthog.init(POSTHOG_TOKEN, {
     api_host: c.apiHost ?? POSTHOG_HOST,
     autocapture: { capture_copied_text: false },
-    capture_pageview: true,
+    // Fired manually after applyWebConsent — init-time auto-capture races the
+    // consent call and gets dropped while the SDK is still opted out.
+    capture_pageview: false,
     capture_pageleave: true,
     capture_performance: true,          // web vitals
     capture_heatmaps: true,
@@ -188,6 +190,9 @@ function start(c: AnalyticsConfig): void {
   // opted out — opt_out_capturing() is what ACTIVATES cookieless anonymous
   // capture; opt_in upgrades to the persistent profile.
   if (c.hostKind === "web") applyWebConsent(c.consent ?? "undecided");
+  // Pageview now that the consent state is settled — safe to call for any
+  // host/state: posthog drops it itself if capturing is off.
+  try { posthog.capture("$pageview"); } catch { /* never break the app */ }
 }
 
 function applyWebConsent(consent: string): void {
