@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.53
+
+- **Calc-flow trace**: honest flags on flow nodes; Tools→Options gains a
+  trace-depth limit.
+- **Engine**: re-vendored wasm @`41ad26c` (`8f5332d`, SML, provenance
+  verified).
+
 ## 0.1.52
 
 - **Telemetry hardening**: `preserveDocumentTitle` option — webview
