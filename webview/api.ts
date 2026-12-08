@@ -234,7 +234,7 @@ export class OmApi {
   setViewRowHeaderWidth(viewId: string, depthOrIndex: number, width: number) { return this.t.request("command", { command_id: "set_view_row_header_width", params: { view_id: viewId, depth_or_index: depthOrIndex, width } }); }
 
   // ---- diagnostics queries ----
-  diagnosticsCalculationFlow(cubeId: string, addr: string[], maxDepth?: number): Promise<any> { return this.t.request("query", { query_id: "diagnostics_calculation_flow", params: { cube_id: cubeId, addr, max_depth: maxDepth } }); }
+  diagnosticsCalculationFlow(cubeId: string, addr: string[], maxDepth?: number, maxItems?: number): Promise<any> { return this.t.request("query", { query_id: "diagnostics_calculation_flow", params: { cube_id: cubeId, addr, max_depth: maxDepth, max_precedents_per_node: maxItems } }); }
   diagnosticsCircularReferences(cubeId: string, addr: string[], maxDepth?: number): Promise<any> { return this.t.request("query", { query_id: "diagnostics_circular_references", params: { cube_id: cubeId, addr, max_depth: maxDepth } }); }
   diagnosticsDependencyMetrics(): Promise<any> { return this.t.request("query", { query_id: "diagnostics_dependency_metrics" }); }
   diagnosticsDependencyTrackingState(): Promise<{ dependency_tracking_enabled: boolean }> { return this.t.request("query", { query_id: "diagnostics_dependency_tracking_state" }); }

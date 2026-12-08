@@ -765,6 +765,21 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
       dlg.appendChild(tipsReset);
     }
 
+    // — Diagnostics —
+    dlg.appendChild(el("div", { style: { fontSize: "11px", fontWeight: "600", color: "var(--text-label)", textTransform: "uppercase", letterSpacing: "0.4px", marginBottom: "8px" } }, ["Diagnostics"]));
+    const traceIn = el("input", {
+      type: "number", min: "1", max: "500", step: "1",
+      value: String(current.flowTraceLimit),
+      style: { boxSizing: "border-box", width: "64px", padding: "4px 8px", background: "var(--input-bg)", border: "1px solid var(--dlg-border)", borderRadius: "6px", fontSize: "13px", fontFamily: "inherit", color: "var(--text)" },
+    }) as HTMLInputElement;
+    dlg.appendChild(el("div", { style: { display: "flex", gap: "8px", alignItems: "center", fontSize: "13px", marginBottom: "4px" } }, [
+      el("span", {}, ["Trace items per cell (precedents and dependents)"]),
+      traceIn,
+      el("span", { style: { fontSize: "11px", color: "var(--text-label)", marginLeft: "auto" } }, [`default: ${DEFAULT_OPTIONS.flowTraceLimit}`]),
+    ]));
+    dlg.appendChild(el("div", { style: { fontSize: "11px", color: "var(--text-label)", marginBottom: "16px" } },
+      ["how many items the FLOW panel lists in each direction per cell before flagging the trace truncated"]));
+
     // — Buttons —
     const btnRow = el("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px" } }) as HTMLElement;
     const resetBtn = el("button", { style: {
@@ -794,6 +809,7 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
       advCb.checked = DEFAULT_OPTIONS.advancedPanels;
       tipsCb.checked = DEFAULT_OPTIONS.showTips;
       nameSelect.value = DEFAULT_OPTIONS.newItemNaming;
+      traceIn.value = String(DEFAULT_OPTIONS.flowTraceLimit);
       for (const k of Object.keys(markPicked) as MarkColorKey[]) delete markPicked[k];
       for (const { btns, customIn } of markRows) {
         for (const b of btns) b.dataset.sel = btns.indexOf(b) === 0 ? "1" : "0";
@@ -813,7 +829,7 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
     const done = (v: { options: UiOptions; calculationMode: "automatic" | "manual" } | null) => { closeOverlay(); resolve(v); };
     cancelBtn.addEventListener("click", () => done(null));
     okBtn.addEventListener("click", () => done({
-      options: { markHardvalues: hvCb.checked, shadeSelectedRule: srCb.checked, aggregateSign: signSelect.value, assistant: aiCb.checked, docking: dockCb.checked, advancedPanels: advCb.checked, showTips: tipsCb.checked, newItemNaming: nameSelect.value, markColors: { ...markPicked } },
+      options: { markHardvalues: hvCb.checked, shadeSelectedRule: srCb.checked, aggregateSign: signSelect.value, assistant: aiCb.checked, docking: dockCb.checked, advancedPanels: advCb.checked, showTips: tipsCb.checked, newItemNaming: nameSelect.value, markColors: { ...markPicked }, flowTraceLimit: Math.min(500, Math.max(1, Math.floor(Number(traceIn.value)) || DEFAULT_OPTIONS.flowTraceLimit)) },
       calculationMode: manualRb.checked ? "manual" : "automatic",
     }));
     dlg.addEventListener("keydown", (e) => {

@@ -46,6 +46,9 @@ export function sanitizeUiState(input: unknown): UiState | null {
     for (const k of OPTION_BOOL_FIELDS) if (typeof o[k] === "boolean") (clean as any)[k] = o[k];
     if (typeof o.aggregateSign === "string" && AGGREGATE_SIGN_CHOICES.some((c) => c.value === o.aggregateSign))
       clean.aggregateSign = o.aggregateSign;
+    // Numeric: FLOW trace display cap — clamp to the dialog's 1–500 range.
+    if (typeof o.flowTraceLimit === "number" && Number.isFinite(o.flowTraceLimit))
+      clean.flowTraceLimit = Math.min(500, Math.max(1, Math.floor(o.flowTraceLimit)));
     if (Object.keys(clean).length) out.options = clean;
   }
   const tips = src.tips;

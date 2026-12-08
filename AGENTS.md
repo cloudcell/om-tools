@@ -100,6 +100,16 @@ over its newline-delimited JSON envelope socket protocol.
   surfaced as `calculation_mode_state`): `set_dep_tracking`/`get_dep_tracking`
   and `diagnostics_dependency_tracking_state` are legacy compat — superseded by
   the mode RPCs.
+- `diagnostics_calculation_flow` accepts `max_precedents_per_node` (display cap
+  on precedents AND dependents per node, default 12, GUI range 1–500) — wired
+  to the `flowTraceLimit` Tools → Options value. Node flag contract:
+  `dependents_truncated`/`precedents_truncated` = a displayed row was dropped
+  by the cap (loud WARNING); `dependents_scan_incomplete`/
+  `precedents_scan_incomplete` = an internal scan bound tripped — wildcard-mask
+  enumeration refused or the rule-reference-index output bound — no displayed
+  row necessarily lost (subdued note). Python engine never emits the newer
+  fields; absent = false. `UiOptions` numeric fields need their own
+  `sanitizeUiState` branch — `OPTION_BOOL_FIELDS` is booleans only.
 
 ## Deprecated / compat surfaces
 

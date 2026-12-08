@@ -247,6 +247,10 @@ export interface UiOptions {
    *  MarkColorKey; values are CSS colour strings written onto <html> as custom
    *  properties. Absent key = theme default. */
   markColors?: { ruleWash?: string; ruleHatch?: string; cellFill?: string; cellHatch?: string };
+  /** FLOW panel display cap: max precedents/dependents listed per cell
+   *  (diagnostics_calculation_flow max_precedents_per_node, 1–500). Display
+   *  only — never affects calculation. */
+  flowTraceLimit?: number;
 }
 
 /** What a fresh install uses — shown next to each control in the Options dialog. */
@@ -260,6 +264,7 @@ export const DEFAULT_OPTIONS: Required<UiOptions> = {
   showTips: true,
   newItemNaming: "random5",
   markColors: {},
+  flowTraceLimit: 12,
 };
 
 /** Auto-created dimension-item naming schemas offered in Tools → Options.
