@@ -71,7 +71,8 @@ export class CalcFlowView {
     const body = el("div", { class: graph ? "cf-graph" : "calc-flow-list" });
     content.appendChild(body);
 
-    const key = `${v.cubeId}|${cell.addr.join("|")}|${this.calcFlowDepth}`;
+    const traceLimit = this.store.state.options.flowTraceLimit;
+    const key = `${v.cubeId}|${cell.addr.join("|")}|${this.calcFlowDepth}|${traceLimit}`;
     const rules = this.store.state.rules;
     const cached = this.calcFlowCache;
     if (cached && cached.key === key && cached.rules === rules && cached.cells === v.cells) {
@@ -79,8 +80,17 @@ export class CalcFlowView {
       else if (!cached.flow) body.appendChild(el("div", { class: "grid-loading" }, ["Loading…"]));
       else if (!cached.flow.length) body.appendChild(el("div", { class: "muted" }, ["No flow information available."]));
       else {
-        const root = cached.flow.find((n) => (n.depth || 0) === 0) || cached.flow[0];
-        if (root.dependents_truncated) header.appendChild(el("span", { class: "cf-warning" }, [" — WARNING: DEPENDENT TRACE MAY BE INCOMPLETE"]));
+        // Display-cap drops are loud — a row the user asked for was omitted.
+        // Internal scan-bound trips are a subdued note: coverage may be
+        // partial but nothing displayed was lost.
+        const dep = cached.flow.some((n) => n.dependents_truncated);
+        const prec = cached.flow.some((n) => n.precedents_truncated);
+        if (dep || prec) {
+          const which = dep && prec ? "PRECEDENT AND DEPENDENT TRACES" : dep ? "DEPENDENT TRACE" : "PRECEDENT TRACE";
+          header.appendChild(el("span", { class: "cf-warning" }, [` — WARNING: ${which} MAY BE INCOMPLETE`]));
+        }
+        if (cached.flow.some((n) => n.dependents_scan_incomplete || n.precedents_scan_incomplete))
+          header.appendChild(el("span", { class: "muted" }, [" — trace scan reached an internal bound; results may be partial"]));
         if (graph) this.renderFlowGraph(body, cached);
         else this.renderFlowList(body, cached.flow);
       }
@@ -90,7 +100,7 @@ export class CalcFlowView {
     const entry: CalcFlowCache = { key, rules, cells: v.cells };
     this.calcFlowCache = entry;
     body.appendChild(el("div", { class: "grid-loading" }, ["Loading…"]));
-    this.store.api.diagnosticsCalculationFlow(v.cubeId, cell.addr, this.calcFlowDepth)
+    this.store.api.diagnosticsCalculationFlow(v.cubeId, cell.addr, this.calcFlowDepth, traceLimit)
       .then((flow) => { entry.flow = Array.isArray(flow) ? flow : []; })
       .catch((e) => { entry.error = String(e?.message || e); })
       .then(() => { if (this.calcFlowCache === entry && this.ctx.isActive()) this.ctx.requestRender(); });
@@ -435,6 +445,8 @@ interface FlowNode {
   precedents?: string[]; precedent_targets?: FlowTarget[];
   dependents?: string[]; dependent_targets?: FlowTarget[];
   dependents_truncated?: boolean; dependents_limit?: number | null;
+  precedents_truncated?: boolean;
+  dependents_scan_incomplete?: boolean; precedents_scan_incomplete?: boolean;
 }
 interface GraphView { x: number; y: number; s: number }
 interface CalcFlowCache { key: string; rules: unknown; cells: unknown; flow?: FlowNode[]; error?: string; view?: GraphView }
