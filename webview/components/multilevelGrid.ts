@@ -971,7 +971,7 @@ export class MultilevelGrid {
   private isAggregateBand(entries: AxisEntry[], idx: number, level: number): boolean {
     const e = entries[idx];
     const d = e.label_dims?.[level];
-    return !!e.is_leaf && d !== undefined && (e.agg_dims ?? []).includes(d);
+    return !!e.is_leaf && d != null && (e.agg_dims ?? []).includes(d);
   }
 
   private makeBand(level: number, start: number, end: number, label: string, path: number[] | null, isStacked: boolean, dim?: number, aggregate?: boolean): Band {
