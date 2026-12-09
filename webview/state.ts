@@ -380,6 +380,9 @@ export class Store {
 
   /** While set, every subscribe() also lands in this bag. See captureSubscriptions(). */
   private capture: Set<() => void> | null = null;
+  /** Views that last loaded all-blank — dedups the diagnostic warn per
+   *  blank episode (cleared when the view returns non-blank). */
+  private blankWarned = new Set<string>();
 
   /** Run fn() and collect every subscription it makes (components subscribe inside render());
    *  `dispose` releases them all at once. Lets the shell rebuild a subtree without leaking
@@ -667,6 +670,16 @@ export class Store {
       const colHeaders = await Promise.all(ck.map((_, i) => this.api.viewColHeader(viewId, i).then((r) => r.header).catch(() => "")));
       const cells = rk.length && ck.length ? await this.api.cellRange(viewId, rk, ck) : null;
       if (cells) await this.mergeChannelPaints(cells, viewId, rk, ck, pageSel);
+      // Diagnostic: a full grid of empty display_values fires no renderDataCells
+      // warn — catch it here, once per blank episode (post-fmt state).
+      if (cells?.cells.length) {
+        if (cells.cells.every((c) => !c.display_value)) {
+          if (!this.blankWarned.has(viewId)) {
+            this.blankWarned.add(viewId);
+            console.warn("[loadView] all-blank cell_range", { viewId, rk: rk.length, ck: ck.length, pageSel });
+          }
+        } else this.blankWarned.delete(viewId);
+      }
       const prev = this.state.viewStates[viewId];
       // Visual->data maps survive a reload only while the key space is identical;
       // a regrouped/reordered axis rebuilds them on the grid's next render.
@@ -1616,6 +1629,7 @@ export class Store {
     // Panes are chrome — their members and tree leaves survive a workspace
     // reset; views members pointing at dead gids drop, emptied panes die,
     // and the tree re-anchors on g0.
+    this.emitUiEvent("workspace-reset");
     this.reconcilePaneTree();
     this.syncViewMirror();
     this.notify();

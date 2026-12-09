@@ -17,6 +17,7 @@ interface AxisEntry {
   path: number[];            // full outline path (in the entry's own dim for stacked axes)
   dim?: number;              // dim index on the axis (stacked mode)
   is_aggregate: boolean;
+  agg_dims?: number[];       // stacked dims whose key item is an aggregate (Σ marker placement)
   node_id?: string | null;
 }
 
@@ -29,6 +30,7 @@ interface Band {
   dim?: number;   // dim index on the axis (stacked mode)
   shaded: boolean;
   is_group: boolean;
+  is_aggregate?: boolean;  // item band for an aggregate item — carries the Σ marker
 }
 
 type DropZone =
@@ -417,6 +419,11 @@ export class MultilevelGrid {
       if (reason === "selection") this.updateSelectionPaint();
       else if (reason !== "focus" && reason !== "stats") this.refresh();
     });
+    // Collapse state is dimId-keyed — stale keys can't collide across
+    // workspaces, but a fresh workspace should start fully expanded.
+    this.store.onUiEvent((n) => {
+      if (n === "workspace-reset") { this.rowCollapsed.clear(); this.colCollapsed.clear(); }
+    });
     this.refresh();
     // Keydown is handled on the scroll element (inside renderGrid) to avoid
     // double-firing: root contains scroll, so a root-level listener would
@@ -627,7 +634,7 @@ export class MultilevelGrid {
             const children = n.children || [];
             const labels2 = [...gLabels, n.label ?? ""];
             const paths2 = [...gPaths, p];
-            const isCollapsed = collapsed.has(`${d}:${p.join(",")}`);
+            const isCollapsed = collapsed.has(`${dimIds[d]}:${p.join(",")}`);
             if (isCollapsed && children.length) {
               const aggs = children.filter((c: any) => c.is_aggregate);
               if (aggs.length) {
@@ -678,10 +685,11 @@ export class MultilevelGrid {
         labelPaths.push(null);  // leaf level is not a group
         labelDims.push(d);
       }
-      const isAggregate = k.some((iid, d) => !!dimInfos[d].info.get(iid)?.isAggregate);
+      const aggDims: number[] = [];
+      k.forEach((iid, d) => { if (dimInfos[d].info.get(iid)?.isAggregate) aggDims.push(d); });
       const lastDim = dimIds.length - 1;
       const leafPath = dimInfos[lastDim].info.get(k[lastDim])?.ownPath ?? [i];
-      return { is_leaf: true, item_id: k[k.length - 1], key: k, labels, label_paths: labelPaths, label_dims: labelDims, path: leafPath, dim: lastDim, is_aggregate: isAggregate };
+      return { is_leaf: true, item_id: k[k.length - 1], key: k, labels, label_paths: labelPaths, label_dims: labelDims, path: leafPath, dim: lastDim, is_aggregate: aggDims.length > 0, agg_dims: aggDims };
     });
     if (!outlineMode) return leafEntries;
     return this.interleaveLabelRows(leafEntries, dimIds, dimMaxDepths, dimInfos, dimDetails);
@@ -777,7 +785,7 @@ export class MultilevelGrid {
         const n = nodes[i];
         const path = [...prefixPath, i];
         const isGroup = n.item_id === null && typeof n.node_id === "string";
-        const isCollapsed = isGroup && collapsed.has(`0:${path.join(",")}`);
+        const isCollapsed = isGroup && collapsed.has(`${dimId}:${path.join(",")}`);
         const children = n.children || [];
         const hasAggregates = isGroup && children.some((c: any) => c.is_aggregate);
         const nowHidden = insideCollapsed || (isCollapsed && hasAggregates);
@@ -798,7 +806,7 @@ export class MultilevelGrid {
         const isGroup = n.item_id === null && typeof n.node_id === "string";
         if (isGroup) {
           const children = n.children || [];
-          const isCollapsed = collapsed.has(`0:${path.join(",")}`);
+          const isCollapsed = collapsed.has(`${dimId}:${path.join(",")}`);
           if (isCollapsed && children.length > 0) {
             const aggregates = children.filter((c: any) => c.is_aggregate);
             if (aggregates.length
@@ -819,7 +827,7 @@ export class MultilevelGrid {
         // A group is any node with item_id === null (has a node_id).
         // It may have children (items moved into it) or be empty.
         const isGroup = n.item_id === null && typeof n.node_id === "string";
-        const pathKey = `0:${path.join(",")}`;
+        const pathKey = `${dimId}:${path.join(",")}`;
         const isCollapsed = collapsed.has(pathKey);
         const addLabel = isGroup && typeof n.label === "string" && n.label;
         const labels = addLabel ? [...prefixLabels, n.label] : [...prefixLabels];
@@ -929,13 +937,13 @@ export class MultilevelGrid {
         if (curLabel === null) {
           curLabel = lab; curStart = i; curPath = path;
         } else if (lab !== curLabel || this.pathKey(path) !== this.pathKey(curPath)) {
-          levelBands.push(this.makeBand(level, curStart, i - 1, curLabel, curPath, isStacked, entries[curStart].label_dims?.[level] ?? undefined));
+          levelBands.push(this.makeBand(level, curStart, i - 1, curLabel, curPath, isStacked, entries[curStart].label_dims?.[level] ?? undefined, this.isAggregateBand(entries, curStart, level)));
           curLabel = lab; curStart = i; curPath = path;
         }
       }
 
       if (curLabel !== null && entries.length) {
-        levelBands.push(this.makeBand(level, curStart, entries.length - 1, curLabel, curPath, isStacked, entries[curStart].label_dims?.[level] ?? undefined));
+        levelBands.push(this.makeBand(level, curStart, entries.length - 1, curLabel, curPath, isStacked, entries[curStart].label_dims?.[level] ?? undefined, this.isAggregateBand(entries, curStart, level)));
       }
 
       // Fill gaps with empty placeholders
@@ -957,11 +965,20 @@ export class MultilevelGrid {
     return bands;
   }
 
-  private makeBand(level: number, start: number, end: number, label: string, path: number[] | null, isStacked: boolean, dim?: number): Band {
+  /** Is the label-level band starting at `entries[idx]` the leaf rect of an
+   *  aggregate item in that level's dim? (Σ marker goes on that rect — not
+   *  the innermost leaf cell, which belongs to a different dim's item.) */
+  private isAggregateBand(entries: AxisEntry[], idx: number, level: number): boolean {
+    const e = entries[idx];
+    const d = e.label_dims?.[level];
+    return !!e.is_leaf && d != null && (e.agg_dims ?? []).includes(d);
+  }
+
+  private makeBand(level: number, start: number, end: number, label: string, path: number[] | null, isStacked: boolean, dim?: number, aggregate?: boolean): Band {
     const isEmpty = !label && path === null;
     const isGroup = !isEmpty && Array.isArray(path) && path.length >= 1;
     const shaded = isGroup;
-    return { level, start, end, label, path, dim, shaded, is_group: isGroup };
+    return { level, start, end, label, path, dim, shaded, is_group: isGroup, is_aggregate: !isGroup && !isEmpty && !!aggregate };
   }
 
   private pathKey(p: number[] | null): string {
@@ -1249,6 +1266,13 @@ export class MultilevelGrid {
     return v.colDimIds.map((id) => this.store.dimName(id)).join(" / ");
   }
 
+  /** Aggregate marker — painted on the rect of the item that IS the aggregate
+   *  (its band on stacked axes, the leaf cell on the innermost dim). */
+  private sigmaMark(): HTMLElement {
+    return el("span", { style: { position: "absolute", top: "1px", right: "2px", fontSize: "9px", color: "var(--text-label)", pointerEvents: "none" } },
+      [this.store.state.options.aggregateSign]) as HTMLElement;
+  }
+
   // ---- Column headers (bands + leaf) ----
   private renderColHeaders(layer: HTMLElement, colHeaderH: number) {
     const v = this.store.viewOf(this.gid)!;
@@ -1261,14 +1285,16 @@ export class MultilevelGrid {
       const cell = el("div", { class: "ml-band" + (band.shaded ? " shaded" : ""), style: {
         position: "absolute", left: x + "px", top: y + "px", width: w + "px", height: METRICS.colHeaderH + "px",
         backgroundColor: COLORS.headerBg, borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
-        display: "flex", alignItems: "center", padding: "0 4px", fontSize: "11px", color: COLORS.headerFg,
+        display: "flex", alignItems: "center", justifyContent: "center",
+        padding: band.is_group ? "0 16px" : "0 4px", fontSize: "11px", color: COLORS.headerFg,
         overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis",
       } }, [band.label]) as HTMLElement;
+      if (band.is_aggregate) cell.appendChild(this.sigmaMark());
 
       // Collapse toggle for group bands — double chevron on the LEFT edge of
       // col cells; hover-revealed, always visible while collapsed.
       if (band.is_group) {
-        const pathKey = `${band.dim ?? 0}:${band.path!.join(",")}`;
+        const pathKey = `${v.colDimIds[band.dim ?? 0]}:${band.path!.join(",")}`;
         const isCollapsed = this.colCollapsed.has(pathKey);
         const toggle = el("span", { class: "ml-collapse-toggle side-left" + (isCollapsed ? " collapsed" : "") }, [isCollapsed ? "»" : "«"]) as HTMLElement;
         toggle.addEventListener("click", (e) => {
@@ -1367,7 +1393,8 @@ export class MultilevelGrid {
         position: "absolute", left: x + "px", top: yLeaf + "px", width: this.colW(c) + "px", height: METRICS.colHeaderH + "px",
         background: isSelected ? COLORS.selBg : COLORS.headerBg,
         borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
-        display: "flex", alignItems: "center", padding: "0 4px", fontSize: "11px",
+        display: "flex", alignItems: "center", justifyContent: "center",
+        padding: isCollapsedGroup ? "0 4px 0 16px" : "0 4px", fontSize: "11px",
         color: isSelected ? COLORS.selFg : COLORS.headerFg,
         overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis", cursor: "pointer",
       } }, [label]) as HTMLElement;
@@ -1375,7 +1402,7 @@ export class MultilevelGrid {
 
       // Collapse/expand chevron for collapsed groups (col leaf cells)
       if (isCollapsedGroup) {
-        const pathKey = col.path.join(",");
+        const pathKey = `${v.colDimIds[col.dim ?? 0]}:${col.path.join(",")}`;
         const toggle = el("span", { class: "ml-collapse-toggle side-left collapsed" }, ["»"]) as HTMLElement;
         toggle.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -1384,10 +1411,8 @@ export class MultilevelGrid {
         cell.appendChild(toggle);
       }
 
-      if (col.is_aggregate) {
-        const sigma = el("span", { style: { position: "absolute", top: "1px", right: "2px", fontSize: "9px", color: "var(--text-label)" } }, [this.store.state.options.aggregateSign]);
-        cell.style.position = "absolute";
-        cell.appendChild(sigma);
+      if (col.is_aggregate && (!col.agg_dims || col.agg_dims.includes(col.dim ?? -1))) {
+        cell.appendChild(this.sigmaMark());
       }
 
       cell.addEventListener("click", (e) => {
@@ -1476,9 +1501,11 @@ export class MultilevelGrid {
       const cell = el("div", { class: "ml-band" + (band.shaded ? " shaded" : ""), style: {
         position: "absolute", left: x + "px", top: y + "px", width: this.rowLevelW(band.level) + "px", height: h + "px",
         backgroundColor: COLORS.headerBg, borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
-        display: "flex", alignItems: "center", padding: "0 4px", fontSize: "11px", color: COLORS.headerFg,
+        display: "flex", alignItems: "center", justifyContent: "center", padding: "0 4px", fontSize: "11px", color: COLORS.headerFg,
         overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis",
       } }, [band.label]) as HTMLElement;
+      if (band.is_group) cell.style.paddingRight = "16px";  // clear the » collapse toggle
+      if (band.is_aggregate) cell.appendChild(this.sigmaMark());
       // Normal-mode indent is a text offset inside the fixed column (R1),
       // capped at content width so labels never bleed past the column (S2).
       const tIndent = Math.min(this.indentSumPx(band.level), Math.max(0, this.rowLevelW(band.level) - 28));
@@ -1499,8 +1526,9 @@ export class MultilevelGrid {
    *  row's height) and indicators anchor on the single row. */
   private wireRowBandCell(cell: HTMLElement, band: Band, labelRow?: number) {
     if (band.is_group) {
-      const pathKey = `${band.dim ?? 0}:${band.path!.join(",")}`;
+      const pathKey = `${this.store.viewOf(this.gid)?.rowDimIds[band.dim ?? 0]}:${band.path!.join(",")}`;
       const isCollapsed = this.rowCollapsed.has(pathKey);
+      if (labelRow !== undefined) cell.style.paddingRight = "16px";  // outline label: clear the » toggle
       const toggle = el("span", { class: "ml-collapse-toggle side-right" + (isCollapsed ? " collapsed" : "") }, [isCollapsed ? "»" : "«"]) as HTMLElement;
       toggle.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -1603,15 +1631,16 @@ export class MultilevelGrid {
         position: "absolute", left: xLeaf + "px", top: y + "px", width: this.rowLevelW(this.rowBandLevels) + "px", height: METRICS.rowH + "px",
         background: isSelected ? COLORS.selBg : COLORS.headerBg,
         borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
-        display: "flex", alignItems: "center", padding: "0 4px", paddingLeft: (4 + leafIndent) + "px", fontSize: "11px",
+        display: "flex", alignItems: "center", justifyContent: "center", padding: "0 4px", paddingLeft: (4 + leafIndent) + "px", fontSize: "11px",
         color: isSelected ? COLORS.selFg : COLORS.headerFg,
         overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis", cursor: "pointer",
       } }, [label]) as HTMLElement;
+      if (isCollapsedGroup) cell.style.paddingRight = "16px";  // clear the » toggle
       this.selPaintRowHeaders.set(r, cell);
 
       // Collapse/expand chevron for collapsed groups (row leaf cells)
       if (isCollapsedGroup) {
-        const pathKey = row.path.join(",");
+        const pathKey = `${this.store.viewOf(this.gid)?.rowDimIds[row.dim ?? 0]}:${row.path.join(",")}`;
         const toggle = el("span", { class: "ml-collapse-toggle side-right collapsed" }, ["»"]) as HTMLElement;
         toggle.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -1620,10 +1649,8 @@ export class MultilevelGrid {
         cell.appendChild(toggle);
       }
 
-      if (row.is_aggregate) {
-        const sigma = el("span", { style: { position: "absolute", top: "1px", right: "2px", fontSize: "9px", color: "var(--text-label)" } }, [this.store.state.options.aggregateSign]);
-        cell.style.position = "absolute";
-        cell.appendChild(sigma);
+      if (row.is_aggregate && (!row.agg_dims || row.agg_dims.includes(row.dim ?? -1))) {
+        cell.appendChild(this.sigmaMark());
       }
 
       cell.dataset.depth = String(this.rowBandLevels);
@@ -1735,10 +1762,7 @@ export class MultilevelGrid {
       cell.dataset.rowIdx = String(r);
       this.selPaintRowHeaders.set(r, cell);
 
-      if (row.is_aggregate) {
-        const sigma = el("span", { style: { position: "absolute", top: "1px", right: "2px", fontSize: "9px", color: "var(--text-label)" } }, [this.store.state.options.aggregateSign]);
-        cell.appendChild(sigma);
-      }
+      if (row.is_aggregate) cell.appendChild(this.sigmaMark());
 
       if (row.is_leaf) {
         this.wireRowLeafCell(cell, r, row);
