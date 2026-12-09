@@ -9,7 +9,7 @@
   "engine_commit": "35695b1c4461d88ace57ae11f2d754ab188ebbdf",
   "engine_commit_verified": true,
   "source_provenance": "Matched local clean Zig repository build and git commit",
-  "ts_runtime_version": "ts_runtime 0.1.0 @ b2804c6 (synced 2026-12-09T20:10:03Z)",
+  "ts_runtime_version": "ts_runtime 0.1.0 @ 1f50224 (synced 2026-12-09T20:34:31Z)",
   "binary_license": "legal/ENGINE-BINARY-LICENSE.md",
   "third_party_notices": [
     "legal/CORE-MATH-MIT.txt"
