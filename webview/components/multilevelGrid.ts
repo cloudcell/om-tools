@@ -701,7 +701,7 @@ export class MultilevelGrid {
    *  levels re-emit under a diverged ancestor regardless (i-review 26 II2). */
   private interleaveLabelRows(
     leafEntries: AxisEntry[], dimIds: string[], dimMaxDepths: number[],
-    dimInfos: { info: Map<string, { ownPath: number[] }> }[],
+    dimInfos: { info: Map<string, { ownPath: number[]; isAggregate?: boolean }> }[],
     dimDetails: DimDetail[],
   ): AxisEntry[] {
     // Item-label positions within each dim's level block: offset(d)+depth(d).
@@ -745,7 +745,9 @@ export class MultilevelGrid {
               ? (dimInfos[ld]?.info.get(leaf.key?.[ld] ?? "")?.ownPath ?? [0])
               : (Array.isArray(lp) ? lp : [0]),
             dim: ld,
-            is_aggregate: false,
+            // Item-level label rows ARE the aggregate item's rectangle —
+            // carry the flag so the Σ lands there (group rows stay unmarked).
+            is_aggregate: isItemLvl && !!dimInfos[ld]?.info.get(leaf.key?.[ld] ?? "")?.isAggregate,
           });
         }
       }
@@ -1172,7 +1174,7 @@ export class MultilevelGrid {
       this.resizeState = { kind: hit.kind, index: hit.index, startX: e.clientX, startW, moved: false };
       scroll.classList.add("resizing");
       document.body.classList.add("ml-resizing");
-      const move = (ev: MouseEvent) => this.onResizeMove(ev, scroll);
+      const move = (ev: MouseEvent) => this.onResizeMove(ev);
       const up = () => {
         document.removeEventListener("mousemove", move);
         document.removeEventListener("mouseup", up);
@@ -1217,7 +1219,7 @@ export class MultilevelGrid {
     this.store.markDirty();
   }
 
-  private onResizeMove(e: MouseEvent, scroll: HTMLElement) {
+  private onResizeMove(e: MouseEvent) {
     const st = this.resizeState;
     if (!st) return;
     const delta = e.clientX - st.startX;
@@ -1234,11 +1236,11 @@ export class MultilevelGrid {
     } else {
       this.rowLevelWidths[st.index] = Math.max(40, st.startW + delta);
     }
-    // Live re-render, preserving scroll position and any open header editor
-    const sl = scroll.scrollLeft, stp = scroll.scrollTop;
+    // Live re-render; rerenderGrid() carries scroll offsets from the live
+    // element itself — reading them off `scroll` here would clobber the
+    // carry on every move after the first (a detached element reports 0
+    // on Firefox), and any open header editor is re-anchored below.
     this.rerenderGrid();
-    const ns = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement;
-    if (ns) { const p = this.store.takePendingScroll(this.store.viewOf(this.gid)?.viewId); ns.scrollLeft = p?.left ?? sl; ns.scrollTop = p?.top ?? stp; }
     this.repositionHeaderEditor();
   }
 
@@ -1762,7 +1764,12 @@ export class MultilevelGrid {
       cell.dataset.rowIdx = String(r);
       this.selPaintRowHeaders.set(r, cell);
 
-      if (row.is_aggregate) cell.appendChild(this.sigmaMark());
+      // Same rule as the Normal leaf path: Σ on the aggregate item's own
+      // rectangle — leaf rows only when their own dim carries the aggregate,
+      // item-level label rows whenever flagged (they set is_aggregate directly).
+      if (row.is_aggregate && (!row.agg_dims || row.agg_dims.includes(row.dim ?? -1))) {
+        cell.appendChild(this.sigmaMark());
+      }
 
       if (row.is_leaf) {
         this.wireRowLeafCell(cell, r, row);
