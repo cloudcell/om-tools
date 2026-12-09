@@ -56,7 +56,15 @@ export class RulePanel {
     const content = el("div", { class: "lower-content" });
     panel.appendChild(content);
 
-    this.store.subscribe(() => { if (this.store.notifyReason !== "focus") this.refresh(panel); });
+    this.store.subscribe(() => {
+      const reason = this.store.notifyReason;
+      if (reason === "focus") return;
+      // Rule-row click: repaint .selected on the existing rows — a full
+      // rebuild resets the list's scroll position and destroys the editing
+      // input (and its typed text) when a click lands mid-edit.
+      if (reason === "rule-selection") { this.applyRuleSelectionPaint(panel); return; }
+      this.refresh(panel);
+    });
     this.refresh(panel);
     return panel;
   }
@@ -64,14 +72,37 @@ export class RulePanel {
   private refresh(panel: HTMLElement) {
     const content = panel.querySelector(".lower-content") as HTMLElement;
     if (!content) return;
+    // Scroll carry: the list (and the lower-content scroller) are rebuilt
+    // below — remember offsets so a refresh never jumps back to the top.
+    const prevList = content.querySelector(".rule-list") as HTMLElement | null;
+    const listTop = prevList?.scrollTop ?? 0;
+    const contentTop = content.scrollTop;
     clear(content);
     // A session may restore a tab this build doesn't render (e.g. circrefs) → Rules.
     const shownTab = tabNames.some(([id]) => id === this.activeTab) ? this.activeTab : tabNames[0][0];
     // Collapsed to nothing (T-045, grabber): render nothing so no work happens unseen.
     if (this.isCollapsed()) return;
 
-    if (shownTab === "rules") this.renderRules(content);
+    if (shownTab === "rules") {
+      this.renderRules(content);
+      const nl = content.querySelector(".rule-list") as HTMLElement | null;
+      if (nl) nl.scrollTop = listTop;
+      content.scrollTop = contentTop;
+    }
     else if (shownTab === "circrefs") this.renderCircRefs(content);
+  }
+
+  /** Surgical .selected repaint for "rule-selection" notifies — equivalent to
+   *  what a rebuild would produce (ruleMarkSource flips to "rule", so the
+   *  cell-winner/claimant marks clear) without touching DOM, scroll or focus. */
+  private applyRuleSelectionPaint(panel: HTMLElement) {
+    const list = panel.querySelector(".rule-list") as HTMLElement | null;
+    if (!list) return;
+    const selId = this.store.group(this.gid ?? this.store.state.focusedGroup)?.selectedRuleId ?? null;
+    for (const row of list.querySelectorAll<HTMLElement>(".rule-row[data-rule-id]")) {
+      row.classList.toggle("selected", row.dataset.ruleId === selId);
+      row.classList.remove("cell-winner", "cell-claimant");
+    }
   }
 
   // ---- Rules tab ----
@@ -191,7 +222,7 @@ export class RulePanel {
       + (selectedRuleId === rule.id || cellWinnerId === rule.id ? " selected" : "")
       + (cellWinnerId === rule.id ? " cell-winner" : "")
       + (claimants?.has(rule.id) ? " cell-claimant" : "");
-    const row = el("div", { class: cls, tabindex: "0" });
+    const row = el("div", { class: cls, tabindex: "0", "data-rule-id": rule.id });
     attachTooltip(row, info.tooltip);   // themed tooltip: a native title is dark inside a dark VS Code even in the light theme
     const grip = el("span", { class: "rule-grip", draggable: "true" }, ["⣿"]);
     grip.addEventListener("dragstart", (e) => { e.dataTransfer!.setData("text/rule-id", rule.id); e.dataTransfer!.effectAllowed = "move"; });
