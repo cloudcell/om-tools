@@ -1174,7 +1174,7 @@ export class MultilevelGrid {
       this.resizeState = { kind: hit.kind, index: hit.index, startX: e.clientX, startW, moved: false };
       scroll.classList.add("resizing");
       document.body.classList.add("ml-resizing");
-      const move = (ev: MouseEvent) => this.onResizeMove(ev, scroll);
+      const move = (ev: MouseEvent) => this.onResizeMove(ev);
       const up = () => {
         document.removeEventListener("mousemove", move);
         document.removeEventListener("mouseup", up);
@@ -1219,7 +1219,7 @@ export class MultilevelGrid {
     this.store.markDirty();
   }
 
-  private onResizeMove(e: MouseEvent, scroll: HTMLElement) {
+  private onResizeMove(e: MouseEvent) {
     const st = this.resizeState;
     if (!st) return;
     const delta = e.clientX - st.startX;
@@ -1236,11 +1236,11 @@ export class MultilevelGrid {
     } else {
       this.rowLevelWidths[st.index] = Math.max(40, st.startW + delta);
     }
-    // Live re-render, preserving scroll position and any open header editor
-    const sl = scroll.scrollLeft, stp = scroll.scrollTop;
+    // Live re-render; rerenderGrid() carries scroll offsets from the live
+    // element itself — reading them off `scroll` here would clobber the
+    // carry on every move after the first (a detached element reports 0
+    // on Firefox), and any open header editor is re-anchored below.
     this.rerenderGrid();
-    const ns = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement;
-    if (ns) { const p = this.store.takePendingScroll(this.store.viewOf(this.gid)?.viewId); ns.scrollLeft = p?.left ?? sl; ns.scrollTop = p?.top ?? stp; }
     this.repositionHeaderEditor();
   }
 
