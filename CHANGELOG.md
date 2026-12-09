@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.56
+
+- **Rule marks**: partner mark dropped; coverage status renamed
+  `eclipsed` → `overridden`.
+- **Engine**: wasm @`35695b1` (`1ca9d59`, provenance verified),
+  resynced to ts_runtime @`1f50224`.
+
 ## 0.1.55
 
 - **Outline**: Σ marker lands on the aggregate item's own rectangle, not
