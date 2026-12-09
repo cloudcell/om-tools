@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.54
+
+- Collapse state re-keyed by dimId; warning on all-blank `cell_range`;
+  collapse cleared on workspace reset.
+- Centered header text, clearer chevron toggles, Σ marker placement fixed;
+  null guard in `isAggregateBand`.
+- **Engine**: wasm @`86058e0` (`cef4ada`, provenance verified) —
+  poisonCache fix; also @`09285d2` bounded-slot overflow fix.
+
 ## 0.1.53
 
 - **Calc-flow trace**: honest flags on flow nodes; Tools→Options gains a
