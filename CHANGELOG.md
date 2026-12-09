@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.55
+
+- **Outline**: Σ marker lands on the aggregate item's own rectangle, not
+  every leaf — item-level label rows carry `is_aggregate` directly.
+- Grid resize drag no longer resets scroll on the second move (Firefox:
+  offsets were read off a detached element).
+- Rule panel keeps list scroll + focus on rule selection and refreshes.
+
 ## 0.1.54
 
 - Collapse state re-keyed by dimId; warning on all-blank `cell_range`;
