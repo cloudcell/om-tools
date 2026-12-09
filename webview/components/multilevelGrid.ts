@@ -701,7 +701,7 @@ export class MultilevelGrid {
    *  levels re-emit under a diverged ancestor regardless (i-review 26 II2). */
   private interleaveLabelRows(
     leafEntries: AxisEntry[], dimIds: string[], dimMaxDepths: number[],
-    dimInfos: { info: Map<string, { ownPath: number[] }> }[],
+    dimInfos: { info: Map<string, { ownPath: number[]; isAggregate?: boolean }> }[],
     dimDetails: DimDetail[],
   ): AxisEntry[] {
     // Item-label positions within each dim's level block: offset(d)+depth(d).
@@ -745,7 +745,9 @@ export class MultilevelGrid {
               ? (dimInfos[ld]?.info.get(leaf.key?.[ld] ?? "")?.ownPath ?? [0])
               : (Array.isArray(lp) ? lp : [0]),
             dim: ld,
-            is_aggregate: false,
+            // Item-level label rows ARE the aggregate item's rectangle —
+            // carry the flag so the Σ lands there (group rows stay unmarked).
+            is_aggregate: isItemLvl && !!dimInfos[ld]?.info.get(leaf.key?.[ld] ?? "")?.isAggregate,
           });
         }
       }
@@ -1762,7 +1764,12 @@ export class MultilevelGrid {
       cell.dataset.rowIdx = String(r);
       this.selPaintRowHeaders.set(r, cell);
 
-      if (row.is_aggregate) cell.appendChild(this.sigmaMark());
+      // Same rule as the Normal leaf path: Σ on the aggregate item's own
+      // rectangle — leaf rows only when their own dim carries the aggregate,
+      // item-level label rows whenever flagged (they set is_aggregate directly).
+      if (row.is_aggregate && (!row.agg_dims || row.agg_dims.includes(row.dim ?? -1))) {
+        cell.appendChild(this.sigmaMark());
+      }
 
       if (row.is_leaf) {
         this.wireRowLeafCell(cell, r, row);
