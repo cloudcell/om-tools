@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.57
+
+- **Engine**: vendored wasm @`194e038` (`9b4edaa`, provenance verified) —
+  `%REC*ADR` stale/duplicate address-item fix.
+
 ## 0.1.56
 
 - **Rule marks**: partner mark dropped; coverage status renamed
