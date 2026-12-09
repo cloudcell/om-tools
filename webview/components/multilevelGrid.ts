@@ -419,6 +419,11 @@ export class MultilevelGrid {
       if (reason === "selection") this.updateSelectionPaint();
       else if (reason !== "focus" && reason !== "stats") this.refresh();
     });
+    // Collapse state is dimId-keyed — stale keys can't collide across
+    // workspaces, but a fresh workspace should start fully expanded.
+    this.store.onUiEvent((n) => {
+      if (n === "workspace-reset") { this.rowCollapsed.clear(); this.colCollapsed.clear(); }
+    });
     this.refresh();
     // Keydown is handled on the scroll element (inside renderGrid) to avoid
     // double-firing: root contains scroll, so a root-level listener would
@@ -629,7 +634,7 @@ export class MultilevelGrid {
             const children = n.children || [];
             const labels2 = [...gLabels, n.label ?? ""];
             const paths2 = [...gPaths, p];
-            const isCollapsed = collapsed.has(`${d}:${p.join(",")}`);
+            const isCollapsed = collapsed.has(`${dimIds[d]}:${p.join(",")}`);
             if (isCollapsed && children.length) {
               const aggs = children.filter((c: any) => c.is_aggregate);
               if (aggs.length) {
@@ -780,7 +785,7 @@ export class MultilevelGrid {
         const n = nodes[i];
         const path = [...prefixPath, i];
         const isGroup = n.item_id === null && typeof n.node_id === "string";
-        const isCollapsed = isGroup && collapsed.has(`0:${path.join(",")}`);
+        const isCollapsed = isGroup && collapsed.has(`${dimId}:${path.join(",")}`);
         const children = n.children || [];
         const hasAggregates = isGroup && children.some((c: any) => c.is_aggregate);
         const nowHidden = insideCollapsed || (isCollapsed && hasAggregates);
@@ -801,7 +806,7 @@ export class MultilevelGrid {
         const isGroup = n.item_id === null && typeof n.node_id === "string";
         if (isGroup) {
           const children = n.children || [];
-          const isCollapsed = collapsed.has(`0:${path.join(",")}`);
+          const isCollapsed = collapsed.has(`${dimId}:${path.join(",")}`);
           if (isCollapsed && children.length > 0) {
             const aggregates = children.filter((c: any) => c.is_aggregate);
             if (aggregates.length
@@ -822,7 +827,7 @@ export class MultilevelGrid {
         // A group is any node with item_id === null (has a node_id).
         // It may have children (items moved into it) or be empty.
         const isGroup = n.item_id === null && typeof n.node_id === "string";
-        const pathKey = `0:${path.join(",")}`;
+        const pathKey = `${dimId}:${path.join(",")}`;
         const isCollapsed = collapsed.has(pathKey);
         const addLabel = isGroup && typeof n.label === "string" && n.label;
         const labels = addLabel ? [...prefixLabels, n.label] : [...prefixLabels];
@@ -1289,7 +1294,7 @@ export class MultilevelGrid {
       // Collapse toggle for group bands — double chevron on the LEFT edge of
       // col cells; hover-revealed, always visible while collapsed.
       if (band.is_group) {
-        const pathKey = `${band.dim ?? 0}:${band.path!.join(",")}`;
+        const pathKey = `${v.colDimIds[band.dim ?? 0]}:${band.path!.join(",")}`;
         const isCollapsed = this.colCollapsed.has(pathKey);
         const toggle = el("span", { class: "ml-collapse-toggle side-left" + (isCollapsed ? " collapsed" : "") }, [isCollapsed ? "»" : "«"]) as HTMLElement;
         toggle.addEventListener("click", (e) => {
@@ -1397,7 +1402,7 @@ export class MultilevelGrid {
 
       // Collapse/expand chevron for collapsed groups (col leaf cells)
       if (isCollapsedGroup) {
-        const pathKey = col.path.join(",");
+        const pathKey = `${v.colDimIds[col.dim ?? 0]}:${col.path.join(",")}`;
         const toggle = el("span", { class: "ml-collapse-toggle side-left collapsed" }, ["»"]) as HTMLElement;
         toggle.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -1521,7 +1526,7 @@ export class MultilevelGrid {
    *  row's height) and indicators anchor on the single row. */
   private wireRowBandCell(cell: HTMLElement, band: Band, labelRow?: number) {
     if (band.is_group) {
-      const pathKey = `${band.dim ?? 0}:${band.path!.join(",")}`;
+      const pathKey = `${this.store.viewOf(this.gid)?.rowDimIds[band.dim ?? 0]}:${band.path!.join(",")}`;
       const isCollapsed = this.rowCollapsed.has(pathKey);
       if (labelRow !== undefined) cell.style.paddingRight = "16px";  // outline label: clear the » toggle
       const toggle = el("span", { class: "ml-collapse-toggle side-right" + (isCollapsed ? " collapsed" : "") }, [isCollapsed ? "»" : "«"]) as HTMLElement;
@@ -1635,7 +1640,7 @@ export class MultilevelGrid {
 
       // Collapse/expand chevron for collapsed groups (row leaf cells)
       if (isCollapsedGroup) {
-        const pathKey = row.path.join(",");
+        const pathKey = `${this.store.viewOf(this.gid)?.rowDimIds[row.dim ?? 0]}:${row.path.join(",")}`;
         const toggle = el("span", { class: "ml-collapse-toggle side-right collapsed" }, ["»"]) as HTMLElement;
         toggle.addEventListener("click", (e) => {
           e.stopPropagation();
