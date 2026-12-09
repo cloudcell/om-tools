@@ -1,7 +1,7 @@
 import type { UiOptions } from "../shared/messages";
 
 /** User-choosable mark colours (Tools → Options). Four roles: the two marks a
- *  rule selection paints in the grid (computed-cell wash, dormant/partner
+ *  rule selection paints in the grid (computed-cell wash, dormant
  *  diagonal lines) and the two a cell selection paints (selected-cell fill,
  *  claimant diagonal lines on pane rows). */
 export type MarkColorKey = "ruleWash" | "ruleHatch" | "cellFill" | "cellHatch";

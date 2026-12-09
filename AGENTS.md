@@ -88,7 +88,7 @@ over its newline-delimited JSON envelope socket protocol.
 - `delete_rule` uses `rule_id` only (no `cube_id`).
 - `view_rule_coverage` (rule shading): `{view_id, rule_id, row_keys, col_keys}` →
   `{statuses[]}` row-major like `cell_range`, closed enum
-  `live|eclipsed|unreachable|masked|out`. The session layer routes it to the zig
+  `live|overridden|unreachable|masked|out`. The session layer routes it to the zig
   `rule_coverage` RPC; the python runtime accepts both names. Engines lacking
   it fall back to the client classifier (`webview/ruleMarks.ts`).
 - `evaluate_cells` emits `rule_id` alongside `rule_expression` on
