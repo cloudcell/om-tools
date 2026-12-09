@@ -1366,13 +1366,11 @@ body.ml-resizing, body.ml-resizing * { cursor: col-resize !important; }
    styling stay untouched; the overlay sits above the text but below the
    hardnumber triangle (a later sibling in the cell). */
 .ml-cell.rule-live::before,
-.ml-cell.rule-dormant::before,
-.ml-cell.rule-partner::before {
+.ml-cell.rule-dormant::before {
   content: ""; position: absolute; inset: 0; pointer-events: none;
 }
 .ml-cell.rule-live::before { background: var(--ml-rule-live-wash); }
-.ml-cell.rule-dormant::before,
-.ml-cell.rule-partner::before {
+.ml-cell.rule-dormant::before {
   background: var(--ml-rule-dormant-hatch);
   -webkit-mask-image: var(--ml-hatch-tile);
   mask-image: var(--ml-hatch-tile);

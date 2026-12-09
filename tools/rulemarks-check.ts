@@ -1,7 +1,7 @@
 /* ruleMarks classifier unit test (plan-20261206 rule-selection-grid-shading).
  * Fixture mirrors the Quantrix reference captures: dims [@, Product, Channel,
  * Year, Region]; r1 generic, r2 = Channel.Total, r3 = Product.Total (spec-tied
- * with r2, later eval order → r3 eclipses r2 at Total×Total).
+ * with r2, later eval order → r3 overrides r2 at Total×Total).
  * Run: esbuild --bundle --platform=node + node.
  */
 import { classifyCellsForRule, claimantsForCell, computingRuleForCell, dormantClaimantsForCell } from "../webview/ruleMarks";
@@ -35,36 +35,36 @@ const cChTot2 = cell([V, "it_p2",      "it_ch_total", "it_y1", "it_r1"], "rule",
 ok(maskCoversAddr([], ["a", "b"]) === true, "maskCoversAddr([]) vacuous-true — generic rules claim everything");
 ok(masksOverlap([], []) === false, "masksOverlap([]) false — empty mask overlaps nothing");
 
-// ---- Under r3 (S3/S10/S12): Total×Total + Product.Total live, Channel.Total
-// stripe = partner (r2 eclipsed: spec-tied 2=2, r3 later in eval order) ----
+// ---- Under r3 (S3/S10/S12): Total×Total + Product.Total live; r2's kept
+// Channel.Total territory is unmarked — the selected rule's mask is the only
+// painted land (out-of-mask cells are never the selection's business) ----
 {
   const m = classifyCellsForRule(rules, "r3", [cLeaf, cChTot, cPTot, cTotTot, cHard, cChTot2], AT);
   ok(m[0] === "out", "r3 sel: r1 leaf cell unmarked");
-  ok(m[1] === "partner", "r3 sel: r2's Channel.Total stripe hatches (partner)");
+  ok(m[1] === "out", "r3 sel: r2's Channel.Total stripe unmarked (out of mask)");
   ok(m[2] === "live", "r3 sel: Product.Total×leaf computed by r3");
   ok(m[3] === "live", "r3 sel: Total×Total computed by r3");
   ok(m[4] === "out", "r3 sel: hardvalue in-mask stays unmarked (source gate)");
-  ok(m[5] === "partner", "r3 sel: body norm tolerates '='/whitespace");
+  ok(m[5] === "out", "r3 sel: body norm tolerates '='/whitespace, still unmarked");
 }
 
-// ---- Under r2 (S5/S8/S11): no out-of-mask marks — r2 eclipses only generic
-// r1, and unrestricted masks are excluded from the partner set ----
+// ---- Under r2 (S5/S8/S11): no out-of-mask marks ----
 {
   const m = classifyCellsForRule(rules, "r2", [cLeaf, cChTot, cPTot, cTotTot, cHard], AT);
-  ok(m[0] === "out", "r2 sel: r1 leaf unmarked (generic rule can't be partner)");
+  ok(m[0] === "out", "r2 sel: r1 leaf unmarked");
   ok(m[1] === "live", "r2 sel: Channel.Total computed by r2");
-  ok(m[2] === "out", "r2 sel: Product.Total×leaf computed by r3 — no symmetric partner");
-  ok(m[3] === "dormant", "r2 sel: Total×Total in-mask but eclipsed by r3");
+  ok(m[2] === "out", "r2 sel: Product.Total×leaf computed by r3 — out of mask");
+  ok(m[3] === "dormant", "r2 sel: Total×Total in-mask but overridden by r3");
   ok(m[4] === "out", "r2 sel: hardvalue unmarked");
 }
 
-// ---- Under r1 (generic): everything it computes is live; restricted rules
-// it can't eclipse produce no partner marks ----
+// ---- Under r1 (generic): everything it computes is live; cells a
+// restricted rule wins over it are dormant ----
 {
   const m = classifyCellsForRule(rules, "r1", [cLeaf, cChTot, cPTot], AT);
   ok(m[0] === "live", "r1 sel: leaf cell live");
-  ok(m[1] === "dormant", "r1 sel: Channel.Total in-mask, eclipsed by r2");
-  ok(m[2] === "dormant", "r1 sel: Product.Total×leaf in-mask, eclipsed by r3");
+  ok(m[1] === "dormant", "r1 sel: Channel.Total in-mask, overridden by r2");
+  ok(m[2] === "dormant", "r1 sel: Product.Total×leaf in-mask, overridden by r3");
 }
 
 // ---- Unknown selection → all out; pane claimants are pure mask cover ----

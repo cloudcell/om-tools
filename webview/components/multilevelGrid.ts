@@ -132,11 +132,11 @@ export class MultilevelGrid {
   private ruleCoverageUnsupported = false;
 
   /** Rule shading (plan-20261206): classify every data cell once per render
-   *  against the pane-focused rule — live wash / dormant+partner hatch.
+   *  against the pane-focused rule — live wash / dormant hatch.
    *  Suppressed when the last selection gesture was a cell (latch), when the
    *  option is off, or when no rule row is focused. Engine statuses, when the
    *  RPC exists, sharpen live/dormant (unreachable/masked distinctions the
-   *  classifier can't see); the partner mark stays client-side. */
+   *  classifier can't see). */
   private computeRuleMarks(v: any): CellMark[] | null {
     if (!this.store.state.options.shadeSelectedRule) return null;
     const g = this.store.group(this.effGid());
@@ -150,7 +150,7 @@ export class MultilevelGrid {
     const atSlot = dimIds ? (dimIds.indexOf("@") >= 0 ? dimIds.indexOf("@") : null) : 0;
     const marks = classifyCellsForRule(sorted, g.selectedRuleId, this.cells, atSlot);
     const eng = this.engineCoverageMarks(v, g.selectedRuleId);
-    if (eng && eng.length === marks.length) for (let i = 0; i < marks.length; i++) if (marks[i] !== "partner") marks[i] = eng[i];
+    if (eng && eng.length === marks.length) for (let i = 0; i < marks.length; i++) marks[i] = eng[i];
     return marks;
   }
 
@@ -161,7 +161,7 @@ export class MultilevelGrid {
     const key = `${v.viewId}|${ruleId}|${this.rowKeys.length}x${this.colKeys.length}`;
     if (this.ruleCoverageKey === key && this.ruleCoverageStatuses) {
       const s = this.ruleCoverageStatuses;
-      return s.map((st) => st === "live" ? "live" : st === "eclipsed" ? "dormant" : "out");
+      return s.map((st) => st === "live" ? "live" : st === "overridden" ? "dormant" : "out");
     }
     if (this.ruleCoverageUnsupported || this.ruleCoveragePending === key) return null;
     this.ruleCoveragePending = key;
