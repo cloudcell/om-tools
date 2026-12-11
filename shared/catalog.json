@@ -26,6 +26,14 @@
       "minimumEngineVersion": null
     },
     {
+      "id": "valuation",
+      "title": "Valuation",
+      "description": "Integrated valuation model \u2014 P&L, balance sheet, cash flow, DCF, and checks.",
+      "category": "Financial Modeling",
+      "file": "DEMO-112--VALUATION--20261209-1933.omz",
+      "minimumEngineVersion": null
+    },
+    {
       "id": "budget-vs-actual",
       "title": "Budget vs Actual",
       "description": "Budget, actuals, and variance analysis.",

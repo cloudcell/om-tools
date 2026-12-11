@@ -4,8 +4,13 @@ import { RuleDTO } from "../api";
 import { confirmDialog, alertDialog } from "./dialogs";
 import { materialIconSvg } from "../menuIcons";
 import { RULE_CHANNELS, computeRuleInfos, toggleChannel, type RuleInfo } from "../ruleInfo";
-import { computingRuleForCell, dormantClaimantsForCell } from "../ruleMarks";
+import { aggregateClassifier, computingRuleForCell, dormantClaimantsForCell } from "../ruleMarks";
 import { CalcFlowView } from "./calcFlowView";
+
+/** Ghost label for a dragged rule row: its first line ("lhs = expr"). */
+function ruleTextOf(row: HTMLElement): string {
+  return row.querySelector(".rule-text")?.textContent?.trim() || "rule";
+}
 
 /** RulePanel — bottom panel with 3 tabs: Rules, Calculation Flow, Circular References.
  *  Mirrors lib_gui/rule_panel.py + lib_gui/calculation_flow_panel.py + lib_gui/circular_refs_panel.py. */
@@ -187,8 +192,9 @@ export class RulePanel {
       const cell = this.store.cellAtVisual(v, v.selectedRow, v.selectedCol);
       if (cell?.addr) {
         const atSlot = dimIds ? (dimIds.indexOf("@") >= 0 ? dimIds.indexOf("@") : null) : 0;
-        cellWinnerId = computingRuleForCell(rules, cell, atSlot);
-        claimants = new Set(dormantClaimantsForCell(rules, cell, atSlot));
+        const isAgg = aggregateClassifier(dimIds, (id) => this.store.dimCache.get(id)?.outline);
+        cellWinnerId = computingRuleForCell(rules, cell, atSlot, isAgg);
+        claimants = new Set(dormantClaimantsForCell(rules, cell, atSlot, isAgg));
       }
     }
 
@@ -224,8 +230,8 @@ export class RulePanel {
       + (claimants?.has(rule.id) ? " cell-claimant" : "");
     const row = el("div", { class: cls, tabindex: "0", "data-rule-id": rule.id });
     attachTooltip(row, info.tooltip);   // themed tooltip: a native title is dark inside a dark VS Code even in the light theme
-    const grip = el("span", { class: "rule-grip", draggable: "true" }, ["⣿"]);
-    grip.addEventListener("dragstart", (e) => { e.dataTransfer!.setData("text/rule-id", rule.id); e.dataTransfer!.effectAllowed = "move"; });
+    const grip = el("span", { class: "rule-grip", role: "button", "aria-label": `Drag to reorder rule ${info.number}`, title: "Drag to reorder" }, ["⣿"]);
+    this.attachRuleDrag(grip, row, rule);
     row.appendChild(grip);
 
     row.appendChild(el("span", { class: "rule-num" }, [`${info.number}.`]));
@@ -246,16 +252,124 @@ export class RulePanel {
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(); }
     });
     row.addEventListener("contextmenu", (e) => { e.preventDefault(); this.showRuleContextMenu(e, rule); });
-    row.addEventListener("dragover", (e) => { e.preventDefault(); row.style.borderTop = "2px solid var(--accent)"; });
-    row.addEventListener("dragleave", () => { row.style.borderTop = ""; });
-    row.addEventListener("drop", (e) => {
-      e.preventDefault();
-      row.style.borderTop = "";
-      const draggedId = e.dataTransfer!.getData("text/rule-id");
-      if (draggedId && draggedId !== rule.id) this.reorderRules(draggedId, rule.id);
-    });
 
     return row;
+  }
+
+  /** Drag a rule by its grip — pointer-event drag (like DockDrag/ViewTabDrag),
+   *  not HTML5 DnD: VS Code's sandboxed webview iframe swallows native
+   *  dragover/drop, which is exactly "nothing drags". A ghost follows the
+   *  cursor; a drop-line marks the insert slot between rows, including the
+   *  slot after the last rule. Escape cancels; a drop outside the list is a
+   *  no-op. Movement is tracked on window (capture phase) — webview iframes
+   *  can drop pointer capture. */
+  private attachRuleDrag(grip: HTMLElement, row: HTMLElement, rule: RuleDTO) {
+    const DRAG_SLOP = 4;
+    grip.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      // Suppress the click that would otherwise bubble to the row's select —
+      // the grip is a drag affordance, not a select target.
+      e.preventDefault();
+      const list = row.parentElement as HTMLElement;
+      const start = { x: e.clientX, y: e.clientY };
+      let dragging = false;
+      let ghost: HTMLElement | null = null;
+      let line: HTMLElement | null = null;
+      let insertIdx: number | null = null;
+
+      const rowsOf = () =>
+        [...list.querySelectorAll<HTMLElement>(".rule-row")].filter((r) => r.dataset.ruleId);
+
+      const computeInsert = (y: number): number => {
+        const rows = rowsOf();
+        for (let i = 0; i < rows.length; i++) {
+          const r = rows[i].getBoundingClientRect();
+          if (y < r.top + r.height / 2) return i;
+        }
+        return rows.length;
+      };
+
+      const overList = (x: number, y: number): boolean =>
+        !!(document.elementFromPoint(x, y) as HTMLElement | null)?.closest(".rule-list");
+
+      const paint = () => {
+        line?.remove();
+        line = null;
+        if (insertIdx === null) return;
+        const rows = rowsOf();
+        line = el("div", { class: "rule-drop-line" });
+        if (insertIdx < rows.length) list.insertBefore(line, rows[insertIdx]);
+        else list.appendChild(line);
+      };
+
+      const clearDrag = () => {
+        ghost?.remove(); ghost = null;
+        line?.remove(); line = null;
+        row.classList.remove("dragging");
+        document.body.classList.remove("rule-dragging");
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        if (!dragging && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) >= DRAG_SLOP) {
+          dragging = true;
+          ghost = el("div", { class: "dock-ghost rule-ghost" }, [ruleTextOf(row)]);
+          document.body.appendChild(ghost);
+          row.classList.add("dragging");
+          document.body.classList.add("rule-dragging");
+          try { grip.setPointerCapture(e.pointerId); } catch { /* capture is best-effort */ }
+        }
+        if (!dragging || !ghost) return;
+        ev.preventDefault();
+        ghost.style.left = `${ev.clientX + 12}px`;
+        ghost.style.top = `${ev.clientY + 12}px`;
+        // Edge-scroll so long lists stay reachable mid-drag.
+        const lr = list.getBoundingClientRect();
+        if (ev.clientY < lr.top + 20) list.scrollTop -= 12;
+        else if (ev.clientY > lr.bottom - 20) list.scrollTop += 12;
+        const idx = overList(ev.clientX, ev.clientY) ? computeInsert(ev.clientY) : null;
+        if (idx !== insertIdx) { insertIdx = idx; paint(); }
+      };
+
+      const finish = (drop: boolean) => {
+        window.removeEventListener("pointermove", onMove, true);
+        window.removeEventListener("pointerup", onUp, true);
+        window.removeEventListener("pointercancel", onCancel, true);
+        window.removeEventListener("keydown", onEsc, true);
+        const idx = insertIdx;
+        const was = dragging;
+        clearDrag();
+        insertIdx = null;
+        if (!was) return;
+        if (drop) {
+          // Swallow the click that follows a real drag — it would select
+          // whatever row/element lands under the cursor.
+          const swallow = (ev: MouseEvent) => {
+            ev.stopPropagation();
+            ev.preventDefault();
+            window.removeEventListener("click", swallow, true);
+          };
+          window.addEventListener("click", swallow, true);
+        }
+        if (drop && idx !== null) {
+          const ids = rowsOf().map((r) => r.dataset.ruleId!);
+          this.moveRuleToIndex(rule.id, ids, idx);
+        }
+      };
+
+      const onUp = () => finish(true);
+      const onCancel = () => finish(false);
+      const onEsc = (ev: KeyboardEvent) => {
+        if (ev.key !== "Escape") return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        finish(false);
+      };
+
+      window.addEventListener("pointermove", onMove, true);
+      window.addEventListener("pointerup", onUp, true);
+      window.addEventListener("pointercancel", onCancel, true);
+      window.addEventListener("keydown", onEsc, true);
+    });
   }
 
   private ruleToText(rule: RuleDTO): string {
@@ -329,15 +443,22 @@ export class RulePanel {
     setTimeout(() => document.addEventListener("click", close, true), 0);
   }
 
-  private async reorderRules(draggedId: string, targetId: string) {
+  /** Move `draggedId` to the drop slot `insertIdx` among the *visible* rows
+   *  (`visIds`, in display order). The slot anchors on the visible row that
+   *  sits at it — the dragged rule lands directly above it in the global
+   *  `ruleOrder`; the end slot (past the last row) appends to the order.
+   *  Rules hidden by the channel filter keep their relative positions. */
+  private async moveRuleToIndex(draggedId: string, visIds: string[], insertIdx: number) {
+    const anchorId = insertIdx < visIds.length ? visIds[insertIdx] : null;
+    if (anchorId === draggedId) return;
     const order = this.store.state.ruleOrder.length ? [...this.store.state.ruleOrder] : this.store.state.rules.map((r) => r.id);
-    const fromIdx = order.indexOf(draggedId);
-    const toIdx = order.indexOf(targetId);
-    if (fromIdx < 0 || toIdx < 0) return;
-    order.splice(fromIdx, 1);
-    order.splice(toIdx, 0, draggedId);
+    const rest = order.filter((id) => id !== draggedId);
+    const at = anchorId ? rest.indexOf(anchorId) : -1;
+    if (at >= 0) rest.splice(at, 0, draggedId);
+    else rest.push(draggedId);
+    if (rest.length === order.length && rest.every((id, i) => id === order[i])) return;
     // Order is precedence: a reorder can change values, so recalc like any other rule change
-    try { await this.store.api.setRuleOrder(order); }
+    try { await this.store.api.setRuleOrder(rest); }
     catch (e: any) { await alertDialog("Reorder rules failed", e?.message || String(e)); await this.store.refreshRules(); return; }
     await this.store.afterRuleChange("all");
   }
