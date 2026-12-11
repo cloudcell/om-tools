@@ -42,6 +42,20 @@ export interface RuleInfo {
 
 export type Mask = (string | null)[];
 
+/** Selector sentinels allowed in mask slots: `%AGG` covers aggregate items,
+ *  `%DET` covers plain items — the engine classifies each concrete item via
+ *  the outline graph (AGGREG_OF edge). Client-side coverage needs the same
+ *  classification per (mask slot → cube dim, cell item); `null` means the
+ *  aggregate flag is unknown for that item. */
+export type AggregateClassifier = (dimSlot: number, itemId: string) => boolean | null;
+
+/** The selector token of a mask slot ("%agg"/"%det", case-insensitive), null
+ *  for concrete items and null slots. */
+export function selectorToken(m: string | null | undefined): "%agg" | "%det" | null {
+  const t = (m ?? "").trim().toLowerCase();
+  return t === "%agg" || t === "%det" ? (t as "%agg" | "%det") : null;
+}
+
 /** Qt `_normalize_mask`: an implied channel (`null` in the `@` slot) counts as `@.value`, so a rule that names
  *  `@.value` and one that does not compare as equals, as in the engine's `_effective_rule_mask`. */
 export function normalizeMask(mask: Mask, atSlot: number | null): Mask {
@@ -52,17 +66,32 @@ export function normalizeMask(mask: Mask, atSlot: number | null): Mask {
 
 /** Slot-wise coverage of a normalized mask over a cell addr: `mask[i] == null || mask[i] == addr[i]` over
  *  `max(mask.length, addr.length)` slots. An EMPTY mask covers EVERYTHING — generic rules claim every cell
- *  (deliberate asymmetry with `masksOverlap([]) → false`, which is about pair-conflict, not coverage). */
-export function maskCoversAddr(normalizedMask: Mask, addr: string[]): boolean {
+ *  (deliberate asymmetry with `masksOverlap([]) → false`, which is about pair-conflict, not coverage).
+ *  Selector slots (`%AGG`/`%DET`) classify `addr[i]` through `isAggregate`;
+ *  no classifier (or an unknown flag) reports not-covered so selector rules
+ *  degrade silently instead of claiming everything. */
+export function maskCoversAddr(normalizedMask: Mask, addr: string[], isAggregate?: AggregateClassifier): boolean {
   const n = Math.max(normalizedMask.length, addr.length);
   for (let i = 0; i < n; i++) {
     const m = normalizedMask[i] ?? null;
-    if (m !== null && m !== addr[i]) return false;
+    if (m === null) continue;
+    const sel = selectorToken(m);
+    if (sel) {
+      const agg = isAggregate?.(i, addr[i] ?? "") ?? null;
+      if (sel === "%agg" ? agg !== true : agg !== false) return false;
+      continue;
+    }
+    if (m !== addr[i]) return false;
   }
   return true;
 }
 
-/** Qt `_masks_overlap`: can the two masks match the same address? Unknown masks never overlap. */
+/** Qt `_masks_overlap`: can the two masks match the same address? Unknown masks never overlap.
+ *  Selector sentinels compare literally like the Python panel — `%DET` vs `%AGG` never overlap
+ *  (their item sets are disjoint anyway); `%DET` vs a concrete item report no overlap even
+ *  though the engine may see one (classifying every mask pair would need the whole item
+ *  space, not just the two slots). Precedence statuses are advisory; `rule_coverage` and
+ *  `maskCoversAddr` carry the authoritative per-cell answer. */
 export function masksOverlap(a: Mask, b: Mask): boolean {
   if (!a.length || !b.length) return false;
   const n = Math.max(a.length, b.length);

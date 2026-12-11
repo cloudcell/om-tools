@@ -4,7 +4,7 @@ import { el, clear, NOT_IN_MVP_TITLE } from "../dom";
 import { CellDTO, DimDetail } from "../api";
 import { PivotBar } from "./pivotBar";
 import { inputDialog, confirmDialog, alertDialog, pickDialog } from "./dialogs";
-import { classifyCellsForRule, type CellMark } from "../ruleMarks";
+import { aggregateClassifier, classifyCellsForRule, type CellMark } from "../ruleMarks";
 
 // ---- Types ----
 interface AxisEntry {
@@ -123,11 +123,17 @@ export class MultilevelGrid {
   /** Rule-coverage marks parallel to `cells` (null = shading off / suppressed). */
   private cellMarks: CellMark[] | null = null;
   /** Engine `view_rule_coverage` cache — single slot, keyed by view+rule+key
-   *  fingerprint (only the focused rule is ever queried). "unsupported" means
-   *  the engine lacks the RPC — probed once per grid instance, then the
-   *  client-side classifier stands alone (old engines degrade, never break). */
+   *  fingerprint (only the focused rule is ever queried). The fingerprint
+   *  carries the full key tuples, not their lengths — a same-size axis swap
+   *  must not paint stale statuses. `ruleCoverageCells` ties statuses to the
+   *  exact cells array they were computed for: `loadView` replaces that array
+   *  on every model mutation, so a stale hit is impossible without a fresh
+   *  fetch. "unsupported" means the engine lacks the RPC — probed once per
+   *  grid instance, then the client-side classifier stands alone (old
+   *  engines degrade, never break). */
   private ruleCoverageKey = "";
   private ruleCoverageStatuses: string[] | null = null;
+  private ruleCoverageCells: CellDTO[] | null = null;
   private ruleCoveragePending = "";
   private ruleCoverageUnsupported = false;
 
@@ -148,7 +154,8 @@ export class MultilevelGrid {
     const sorted = rules.map((r, i) => ({ r, i })).sort((a, b) => pos(a.r.id) - pos(b.r.id) || a.i - b.i).map((x) => x.r);
     const dimIds = this.store.cubeDimensionIds(v.cubeId);
     const atSlot = dimIds ? (dimIds.indexOf("@") >= 0 ? dimIds.indexOf("@") : null) : 0;
-    const marks = classifyCellsForRule(sorted, g.selectedRuleId, this.cells, atSlot);
+    const isAgg = aggregateClassifier(dimIds, (id) => this.store.dimCache.get(id)?.outline);
+    const marks = classifyCellsForRule(sorted, g.selectedRuleId, this.cells, atSlot, isAgg);
     const eng = this.engineCoverageMarks(v, g.selectedRuleId);
     if (eng && eng.length === marks.length) for (let i = 0; i < marks.length; i++) marks[i] = eng[i];
     return marks;
@@ -158,15 +165,16 @@ export class MultilevelGrid {
    *  Fires the RPC once per (view, rule, keys) fingerprint; until it lands the
    *  classifier renders alone and a refresh applies the statuses on arrival. */
   private engineCoverageMarks(v: any, ruleId: string): CellMark[] | null {
-    const key = `${v.viewId}|${ruleId}|${this.rowKeys.length}x${this.colKeys.length}`;
-    if (this.ruleCoverageKey === key && this.ruleCoverageStatuses) {
+    const key = `${v.viewId}|${ruleId}|${JSON.stringify(this.rowKeys)}|${JSON.stringify(this.colKeys)}`;
+    if (this.ruleCoverageKey === key && this.ruleCoverageStatuses && this.ruleCoverageCells === this.cells) {
       const s = this.ruleCoverageStatuses;
       return s.map((st) => st === "live" ? "live" : st === "overridden" ? "dormant" : "out");
     }
     if (this.ruleCoverageUnsupported || this.ruleCoveragePending === key) return null;
     this.ruleCoveragePending = key;
+    const cellsNow = this.cells;
     this.store.api.ruleCoverage(v.viewId, ruleId, this.rowKeys, this.colKeys)
-      .then((r) => { this.ruleCoverageKey = key; this.ruleCoverageStatuses = r.statuses; this.refresh(); })
+      .then((r) => { this.ruleCoverageKey = key; this.ruleCoverageStatuses = r.statuses; this.ruleCoverageCells = cellsNow; this.refresh(); })
       .catch(() => { this.ruleCoverageUnsupported = true; })
       .finally(() => { if (this.ruleCoveragePending === key) this.ruleCoveragePending = ""; });
     return null;

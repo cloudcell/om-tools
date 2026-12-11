@@ -721,6 +721,13 @@ function createEngineSession(om, hooks) {
     async cube_rule_counts(p) {
       return (await zrpc("rule_counts_for_cube", { cube_id: p.cube_id })).result ?? { cell_rules: 0, rules: 0 };
     },
+    // Explicitness (D3/D11): pending zig RPCs — clean engine error until they land.
+    async unresolved_refs() {
+      return (await zrpc("unresolved_refs")).result ?? { refs: [] };
+    },
+    async attach_impact(p) {
+      return (await zrpc("attach_impact", { cube_id: p.cube_id, dim_id: p.dim_id })).result ?? { refs: [], counts: {} };
+    },
     async undo_state() {
       const [cu, cr, ud, rd] = await Promise.all([
         zrpc("can_undo"),
@@ -888,7 +895,8 @@ function createEngineSession(om, hooks) {
     "rename_view",
     "create_view",
     "create_default_view",
-    "create_new_workspace"
+    "create_new_workspace",
+    "repair_unresolved_refs"
   ]);
   const RENAME = {
     run_recalculation: "recalculate_all",

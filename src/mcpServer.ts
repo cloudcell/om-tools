@@ -82,9 +82,17 @@ const COMMAND_TOOL_DESC =
   "apply_rule_batch, delete_rule, set_calculation_mode, run_recalculation, undo, redo); " +
   "params is the command's parameter object " +
   "(see om-core lib_command). Required-param gotchas: create_dimension needs dim_type " +
-  "(\"set\"|\"seq\"); set_rule needs is_anchored (bool) and targets as [[dim_name, item_name]]; " +
+  "(\"set\"|\"seq\"); set_rule needs is_anchored (bool) and targets as [[dim_name, item_name]] " +
+  "(item_name may be the %DET/%AGG selectors — detail/aggregate items, floating rules only); " +
   "set_cell_hardvalue_by_addr addr is item ids in dimension order including the '@' channel " +
   "first (e.g. [\"at_value\", month_id, metric_id]); delete_rule uses rule_id only. " +
+  "RHS ref strictness: set_rule/update_rule/update_cell_rule/apply_rule_batch reject " +
+  "an expression that references a cube dimension neither pinned in the ref nor shared " +
+  "with the rule's cube (no first-item fallback — pin it explicitly); " +
+  "attach_dimension_to_cube refuses when stored rules would break — inspect error.data " +
+  "and retry with ref_resolution \"pin\"|\"mark\"|\"leave\". Repair tooling: " +
+  "unresolved_refs query lists unresolvable/poisoned refs; repair_unresolved_refs " +
+  "command fixes them. " +
   "Returns the command's data payload as JSON text.";
 
 function toolError(text: string) {

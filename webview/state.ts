@@ -1308,7 +1308,7 @@ export class Store {
     if (!v || !v.cells) return;
     const cells = [...this.iterSelectedCells(gid)]
       .map(([r, c]) => this.cellAtVisual(v, r, c))
-      .filter((cell): cell is CellDTO => !!cell?.addr && !["rule", "empty"].includes(cell.explain?.source));
+      .filter((cell): cell is CellDTO => !!cell?.addr && !["rule", "cell_rule", "empty"].includes(cell.explain?.source));
     await this.clearHardvalues(cells, v);
   }
 
@@ -2302,7 +2302,7 @@ export function makeViewportCellKey(rowKey: string[], colKey: string[]): string 
 export function ruleBarText(cell: CellDTO | null | undefined): string {
   if (!cell) return "";
   const ex = cell.explain;
-  if (ex && (ex.source === "rule" || ex.source === "error") && ex.rule_body != null) return `=${ex.rule_body}`;
+  if (ex && (ex.source === "rule" || ex.source === "cell_rule" || ex.source === "error") && ex.rule_body != null) return `=${ex.rule_body}`;
   return cell.value == null ? "" : String(cell.value);
 }
 

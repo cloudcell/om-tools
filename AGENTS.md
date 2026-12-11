@@ -82,6 +82,14 @@ over its newline-delimited JSON envelope socket protocol.
 - `create_dimension_item` uses `dim_id` (not `dimension_id`), `name`, `position`.
 - `create_view` uses `row_dims`/`col_dims` (not `row_dimension_ids`).
 - `set_rule` requires `is_anchored` (bool); `targets` is a list of `[dim_name, item_name]` pairs.
+- `set_rule`/`update_rule`/`update_cell_rule`/`apply_rule_batch` reject RHS refs
+  that leave a referenced cube's dimension neither pinned nor shared with the
+  rule's cube (no first-item fallback — unresolvable refs eval `#REF!`).
+  `attach_dimension_to_cube` refuses when stored rules would break; retry with
+  `ref_resolution` (`pin`|`mark`|`leave`), preview via `attach_impact` query.
+  Repair poisoned/under-specified refs: `unresolved_refs` query +
+  `repair_unresolved_refs` command. Object names can't start with `#` (reserved
+  for error markers).
 - `run_recalculation` requires `scope` (e.g. "all").
 - `set_cell_hardvalue_by_addr` addr is a list of item IDs in dimension order, **including
   the `@` channel first** (e.g. `["at_value", month_item_id, metric_item_id]`).

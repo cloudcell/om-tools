@@ -4,8 +4,8 @@
  * with r2, later eval order → r3 overrides r2 at Total×Total).
  * Run: esbuild --bundle --platform=node + node.
  */
-import { classifyCellsForRule, claimantsForCell, computingRuleForCell, dormantClaimantsForCell } from "../webview/ruleMarks";
-import { maskCoversAddr, masksOverlap } from "../webview/ruleInfo";
+import { aggregateClassifier, classifyCellsForRule, claimantsForCell, computingRuleForCell, dormantClaimantsForCell } from "../webview/ruleMarks";
+import { maskCoversAddr, masksOverlap, selectorToken } from "../webview/ruleInfo";
 import type { CellDTO, RuleDTO } from "../webview/api";
 
 let pass = 0, fail = 0;
@@ -144,6 +144,79 @@ const cP1C1 = cell([V, "it_p1", "it_c1", "it_y1", "it_r1"], "rule", "0.05");
   ok(m[0] === "live", "selected true winner renders live wash");
   const m8 = classifyCellsForRule(sameBody, "r8", [cP2], AT);
   ok(m8[0] === "out", "non-covering same-body rule renders out on MRP cell");
+}
+
+// ---- Selector masks (%DET/%AGG — dimension-item selectors): classification
+// comes from the outline graph, threaded as an AggregateClassifier over
+// cube.dimension_ids slots. Without one, selector slots never cover. ----
+ok(selectorToken("%AGG") === "%agg", "selectorToken %AGG");
+ok(selectorToken(" %det ") === "%det", "selectorToken trims + case-folds");
+ok(selectorToken("jan") === null && selectorToken(null) === null && selectorToken("%FOO") === null, "selectorToken: concrete/null/unknown → null");
+
+const selDims = ["@", "dim_month", "dim_metric"];
+const monthOutline = [
+  { item_id: "jan", is_aggregate: false },
+  { item_id: "feb", is_aggregate: false },
+  { item_id: null, node_id: "g1", label: "Q1g", children: [
+    { item_id: "jan", is_aggregate: false },
+    { item_id: "q1", is_aggregate: true },   // aggregate item inside a group
+  ] },
+];
+const aggCls = aggregateClassifier(selDims, (id) => (id === "dim_month" ? monthOutline : undefined));
+ok(aggCls(1, "q1") === true, "classifier: nested aggregate item found");
+ok(aggCls(1, "jan") === false, "classifier: detail item");
+ok(aggCls(1, "nope") === false, "classifier: unknown item in known dim → detail");
+ok(aggCls(0, "x") === null, "classifier: @ dim (no outline) → unknown");
+ok(aggCls(2, "x") === null, "classifier: dim without outline → unknown");
+
+const selRules: RuleDTO[] = [
+  { id: "g0",   cube_id: "c1", expression: "base", targets: [], addr_mask: [V, null, null] },
+  { id: "rAGG", cube_id: "c1", expression: "aggExpr", targets: [], addr_mask: [V, "%AGG", null] },
+  { id: "rDET", cube_id: "c1", expression: "detExpr", targets: [], addr_mask: [V, "%DET", null] },
+];
+const cJan = cell([V, "jan", "it_m1"], "rule", "detExpr");
+const cQ1  = cell([V, "q1",  "it_m1"], "rule", "aggExpr");
+
+ok(maskCoversAddr([V, "%AGG"], [V, "q1", "it_m1"], aggCls) === true,  "maskCovers %AGG covers aggregate cell");
+ok(maskCoversAddr([V, "%AGG"], [V, "jan", "it_m1"], aggCls) === false, "maskCovers %AGG rejects detail cell");
+ok(maskCoversAddr([V, "%DET"], [V, "jan", "it_m1"], aggCls) === true,  "maskCovers %DET covers detail cell");
+ok(maskCoversAddr([V, "%DET"], [V, "q1", "it_m1"], aggCls) === false,  "maskCovers %DET rejects aggregate cell");
+ok(maskCoversAddr([V, "%AGG"], [V, "q1", "it_m1"]) === false, "maskCovers %AGG without classifier → not covered");
+
+ok(claimantsForCell(selRules, cQ1.addr, 0, aggCls).join(",") === "g0,rAGG", "claimants: aggregate cell → generic + %AGG");
+ok(claimantsForCell(selRules, cJan.addr, 0, aggCls).join(",") === "g0,rDET", "claimants: detail cell → generic + %DET");
+ok(claimantsForCell(selRules, cQ1.addr, 0).join(",") === "g0", "claimants without classifier → generic only");
+ok(dormantClaimantsForCell(selRules, cQ1, 0, aggCls).join(",") === "g0", "dormant: %AGG wins its cell → only generic hatches");
+ok(computingRuleForCell(selRules, cQ1, 0, aggCls) === "rAGG", "winner: %AGG rule resolves its cell via body match");
+{
+  const m = classifyCellsForRule(selRules, "rAGG", [cJan, cQ1], 0, aggCls);
+  ok(m[0] === "out" && m[1] === "live", "classify %AGG: detail cell out, aggregate cell live");
+  const mD = classifyCellsForRule(selRules, "rDET", [cJan, cQ1], 0, aggCls);
+  ok(mD[0] === "live" && mD[1] === "out", "classify %DET: detail cell live, aggregate cell out");
+}
+
+// ---- Anchored rules emit source "cell_rule" (zig evaluate_cells; python
+// parity in _engine_core) — a rule-computed source, not a hardvalue. The
+// winner gate must accept it: an anchored rule's own cell is live, and
+// selecting that cell never hatches the winner as a dormant claimant. ----
+const anchoredRules: RuleDTO[] = [
+  { id: "g0", cube_id: "c1", expression: "genExpr",   targets: [], addr_mask: [V, null, null, null, null] },
+  { id: "a1", cube_id: "c1", expression: "anchExpr",  targets: [], addr_mask: [V, "it_p1", "it_c1", "it_y1", "it_r1"], is_anchored: true },
+];
+const cAnch = { ...cell([V, "it_p1", "it_c1", "it_y1", "it_r1"], "cell_rule", "anchExpr"),
+                explain: { source: "cell_rule", rule_body: "anchExpr", rule_id: "a1", error: null, depends: null } };
+{
+  ok(computingRuleForCell(anchoredRules, cAnch, AT) === "a1",
+     "cell_rule: anchored winner resolves (was null — gate dropped the source before rule_id ran)");
+  const m = classifyCellsForRule(anchoredRules, "a1", [cAnch], AT);
+  ok(m[0] === "live", "cell_rule: anchored selection paints live wash on its cell");
+  const mGen = classifyCellsForRule(anchoredRules, "g0", [cAnch], AT);
+  ok(mGen[0] === "dormant", "cell_rule: generic claimant in-mask → dormant (a1 wins)");
+  ok(dormantClaimantsForCell(anchoredRules, cAnch, AT).join(",") === "g0",
+     "cell_rule: winner a1 never hatches on its own cell — only the generic claimant does");
+  // Without an emitted rule_id the body match still resolves it.
+  const cAnchNoId = cell([V, "it_p1", "it_c1", "it_y1", "it_r1"], "cell_rule", "anchExpr");
+  ok(computingRuleForCell(anchoredRules, cAnchNoId, AT) === "a1", "cell_rule: body-match fallback also resolves");
 }
 
 console.log(fail === 0 ? `\n${pass} passed` : `\n${pass} passed, ${fail} FAILED`);

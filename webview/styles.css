@@ -1128,7 +1128,17 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
   mask-image: var(--ml-hatch-tile);
 }
 .rule-row.cell-claimant.selected::before { content: none; }
-.rule-row .rule-grip { color: var(--rule-grip); cursor: grab; }
+.rule-row .rule-grip { color: var(--rule-grip); cursor: grab; touch-action: none; }
+.rule-row.dragging { opacity: 0.4; }
+/* Pointer-drag reorder (DockDrag pattern — HTML5 DnD is dead inside VS Code's
+   sandboxed webview iframe): ghost follows the cursor, .rule-drop-line marks
+   the insert slot between rows, including after the last rule. */
+.rule-drop-line {
+  height: 0; margin: -1px 6px -1px 0; border-top: 2px solid var(--accent);
+  pointer-events: none;
+}
+.rule-ghost { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); }
+body.rule-dragging, body.rule-dragging * { cursor: grabbing !important; user-select: none !important; }
 /* Number (the `#N` of the status lines) and the two-line body: the rule, then its precedence status (issue #7). */
 .rule-row .rule-num { flex-shrink: 0; min-width: 22px; text-align: right; color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .rule-row .rule-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }

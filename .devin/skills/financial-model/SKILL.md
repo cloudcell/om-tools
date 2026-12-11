@@ -54,6 +54,9 @@ Examples:
 Do not retain a space-containing name by assuming OM Core will display it
 nicely. Rename or recreate objects before finalizing.
 
+Names must not start with `#` — `#`-names are reserved for engine error
+markers (`#REF!`, `#CIRC!`, `#DIV0!`). Object creation or rename is rejected.
+
 ## Slice-first rule construction
 
 OM Core is a multidimensional rule engine, not a spreadsheet. Express one
@@ -144,12 +147,56 @@ ProfitLoss::[ProfitLossItem.Revenue]
 If the referenced cube differs in dimensions or the context would be ambiguous,
 write the full cube-qualified address explicitly.
 
+**There is no first-item fallback.** Every dimension of a referenced cube must
+be either pinned in the ref or shared with the rule's cube (context supplies
+the current member). A ref that leaves a non-shared dimension unspecified is
+unresolvable: `set_rule`, `update_rule`, `update_cell_rule`, and
+`apply_rule_batch` reject it with a suggested pin, and any already-stored ref
+of that shape evaluates to `#REF!`. This is why the mandated shared
+`Year`/`Scenario` architecture matters — cross-cube refs like
+`CashFlowStatement::[CashFlowItem.UFCF]` resolve because `Year` and `Scenario`
+are shared. When a referenced cube carries dimensions the rule's cube does not
+(for example an `Assumptions` cube with its own `InputClass` dimension), pin
+them explicitly: `Assumptions::[InputItem.Growth:InputClass.Financial]`.
+
 Bracket shorthand that combines item and sequential selectors is not a recurrence
 form. Use a full canonical RHS address such as:
 
 ```text
 CashFlowStatement::CashFlowItem.EndingCash:Year[PREV]
 ```
+
+## Dimension item selectors (`%DET` / `%AGG`)
+
+When a dimension has outline groups or aggregate items (created with
+`create_group`, `move_items_to_group`, `create_aggregate_item`), two reserved
+selectors address item classes structurally. Membership follows the outline,
+so a selector never goes stale as items are added, moved, or regrouped:
+
+- `LineItem.%DET` — every detail (non-aggregate) item of the dimension
+- `LineItem.%AGG` — every aggregate item (items that hold an `AGGREG_OF`
+  edge, i.e. subtotal-style items created with `create_aggregate_item`)
+
+Selectors work both as rule targets and inside RHS aggregations:
+
+```text
+rule ProfitLoss::LineItem.%DET = ...
+SUM(ProfitLoss::LineItem.%AGG)
+```
+
+Constraints:
+
+- A selector target is floating only — anchored (`$`) selector targets are
+  rejected.
+- `*.%DET`-style wildcard pairing is invalid.
+- Selectors cannot appear inside `..` ranges or `$<...>` dynamic bounds.
+- A selector in scalar position (not inside `SUM`/`MIN`/`MAX`/`AVG`/`COUNT`)
+  is an expression error.
+- Any other `%`-name (`%FOO`) is an expression error. Matching is
+  case-insensitive: `%det` ≡ `%DET`.
+- `SUM(Dim.%DET)` inside a rule that covers a detail item is self-referential
+  and evaluates to `#CIRC!`. Put the total on an aggregate item or subtract
+  the item explicitly.
 
 ## Rebuilding existing models
 
@@ -158,11 +205,32 @@ Before rebuilding or replacing a model:
 1. Query cubes, views, dimensions, rules, and workspace summary.
 2. Delete the target model's cubes, views, rules, and custom dimensions that
    belong only to that model.
-3. Delete stale rules before deleting a cube or dimension.
+3. Delete stale rules before deleting a cube or dimension — this ordering is
+   load-bearing. Deleting a cube, dimension, or item poisons every stored
+   rule that references it: only the dead slot becomes a `#REF!` marker and
+   the surviving names are preserved (`DeadCube::[D.X]` → `#REF!::[D.X]`,
+   `Cube::[D.DeadItem]` → `Cube::[D.#REF!]`, `Cube::DeadDim.Item` →
+   `Cube::#REF!.Item`). Rules on other cubes that merely named a shared
+   dimension keep working until the dimension itself is deleted.
 4. Verify each deleted cube/view no longer appears in workspace queries.
 5. Recreate clean objects with space-free names.
 
 Never delete unrelated cubes or dimensions.
+
+When you encounter poisoned rules — or an upgraded model whose old rules
+relied on the removed first-item fallback — repair them rather than rewriting:
+
+1. `unresolved_refs` query → `{refs: [...]}` worklist. `kind` is
+   `under_specified` (ref leaves a non-shared dimension unpinned),
+   `dead_item` (`[Dim.#REF!]`), `dead_dim` (`#REF!.Item`), or `dead_cube`
+   (`#REF!::...`). `repairable` flags what the repair command can fix.
+2. `repair_unresolved_refs` command → fixes every repairable ref:
+   under-specified refs get an explicit pin for the missing dimension
+   (first item, preserving the value the old fallback produced);
+   `Dim.#REF!` markers get the item slot replaced. Pass `overrides` to
+   choose specific items per ref.
+3. Re-run `unresolved_refs` — the worklist should be empty except
+   unrepairable dead-cube refs (delete and rewrite those rules).
 
 ## OM Core command gotchas
 
@@ -170,7 +238,18 @@ Never delete unrelated cubes or dimensions.
 - `create_dimension_item` requires `dim_id`, `name`, and `position`.
 - `create_cube` requires `dimension_ids`.
 - `create_view` requires `row_dims` and `col_dims`.
-- `set_rule` requires `is_anchored` as a boolean.
+- `set_rule` requires `is_anchored` as a boolean. `set_rule`, `update_rule`,
+  `update_cell_rule`, and `apply_rule_batch` reject an expression whose RHS
+  references a cube dimension that is neither pinned in the ref nor shared
+  with the rule's cube — pin it explicitly and retry.
+- `attach_dimension_to_cube` refuses when stored rules would become
+  unresolvable. The error carries the full impact payload in `error.data`
+  (affected refs classified `named`/`context`/`aggregate`/`dynamic`/
+  `unresolvable`). Retry with `ref_resolution`: `"pin"` rewrites affected
+  rules to name the new dimension explicitly (preserves behavior),
+  `"mark"` rewrites them with `#REF!` markers (deliberate breakage to
+  repair later), `"leave"` attaches without touching rules (cells go
+  `#REF!`). Preview first with the `attach_impact` query.
 - Rule targets use `[dimension_name, item_name]` pairs.
 - `set_cell_hardvalue_by_addr` addresses start with `at_value`, followed by
   item IDs in cube dimension order.
