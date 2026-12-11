@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.58
+
+- **Examples**: new "Valuation" demo (DEMO-112) — integrated valuation
+  model with P&L, balance sheet, cash flow, DCF, and checks.
+- **Rule marks**: aggregate-aware classifier; engine `view_rule_coverage`
+  fingerprint keyed on full key tuples and statuses bound to the exact
+  cells array they were computed for — stale hits impossible.
+- Rule panel: pointer-drag reorder (HTML5 DnD doesn't work inside the
+  sandboxed webview) with ghost + insert-line affordances.
+- **Engine**: wasm @`e012aad` (`c1a3e25`, `ReleaseSmall` 1.65 MB,
+  provenance verified, freshness @`80c38ef`) — RHS ref strictness:
+  expressions referencing a cube dimension neither pinned nor shared are
+  rejected (`%DET`/`%AGG` selectors for floating rules,
+  `ref_resolution` pin|mark|leave on `attach_dimension_to_cube`,
+  `unresolved_refs` query + `repair_unresolved_refs` command). MCP tool
+  description + AGENTS/financial-model skill updated to match.
+
 ## 0.1.57
 
 - **Engine**: vendored wasm @`194e038` (`9b4edaa`, provenance verified) —
