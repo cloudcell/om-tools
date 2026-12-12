@@ -593,6 +593,7 @@ export class Store {
       g.tabs = kept;
       if (g.activeTab && !byId.has(g.activeTab)) {
         g.activeTab = kept[0]?.viewId ?? null;
+        this.clearRuleSelection(g);
         if (g.activeTab) reload.push(g.activeTab);
         changed = true;
       }
@@ -632,8 +633,9 @@ export class Store {
     const gid = this.groupForView(viewId) ?? this.state.focusedGroup;
     const g = this.group(gid)!;
     if (!g.tabs.find((t) => t.viewId === viewId)) g.tabs.push({ viewId, viewName });
+    if (g.activeTab !== viewId) this.clearRuleSelection(g);
     g.activeTab = viewId;
-    this.state.focusedGroup = gid;
+    this.setFocusedGroup(gid);
     this.syncViewMirror();
     this.notify();
     await this.loadView(viewId);
@@ -756,21 +758,45 @@ export class Store {
     this.state.activeView = g?.activeTab ? this.state.viewStates[g.activeTab] ?? null : null;
   }
 
+  /** Rule selection is a transient "show me this rule's coverage" gesture —
+   *  it dies with the context that produced it: the pane losing focus, or the
+   *  pane's active tab changing. Returns true when a selection cleared — the
+   *  caller must then emit a heavy notify so the dead wash/highlight repaints
+   *  ("focus" is a soft reason grids skip). */
+  private clearRuleSelection(g: ViewGroupState): boolean {
+    if (!g.selectedRuleId) return false;
+    g.selectedRuleId = null;
+    g.ruleMarkSource = undefined;
+    return true;
+  }
+
+  /** focusedGroup assignment funnel — clears the outgoing pane's rule
+   *  selection so a stale highlight never survives a pane switch. Returns
+   *  true when a selection was cleared. */
+  private setFocusedGroup(gid: string): boolean {
+    if (this.state.focusedGroup === gid) return false;
+    const prev = this.group(this.state.focusedGroup);
+    const cleared = prev ? this.clearRuleSelection(prev) : false;
+    this.state.focusedGroup = gid;
+    return cleared;
+  }
+
   /** Menus, the rule bar and keyboard commands act on the focused pane; clicking
    *  anywhere inside a pane (tab, grid, rules) focuses it first. */
   focusGroup(gid: string) {
     if (this.state.focusedGroup === gid || !this.group(gid)) return;
-    this.state.focusedGroup = gid;
+    const cleared = this.setFocusedGroup(gid);
     this.syncViewMirror();
-    this.notify("focus");
+    this.notify(cleared ? undefined : "focus");
   }
 
   /** Tab click in a pane: show that view there and focus the pane. */
   async activateViewTab(gid: string, viewId: string) {
     const g = this.group(gid);
     if (!g || !g.tabs.some((t) => t.viewId === viewId)) return;
+    if (g.activeTab !== viewId) this.clearRuleSelection(g);
     g.activeTab = viewId;
-    this.state.focusedGroup = gid;
+    this.setFocusedGroup(gid);
     this.syncViewMirror();
     this.notify();
     await this.loadView(viewId);
@@ -783,7 +809,7 @@ export class Store {
     const idx = g.tabs.findIndex((t) => t.viewId === viewId);
     if (idx < 0) return;
     g.tabs.splice(idx, 1);
-    if (g.activeTab === viewId) g.activeTab = g.tabs[Math.max(0, idx - 1)]?.viewId ?? null;
+    if (g.activeTab === viewId) { g.activeTab = g.tabs[Math.max(0, idx - 1)]?.viewId ?? null; this.clearRuleSelection(g); }
     if (!this.groupForView(viewId)) delete this.state.viewStates[viewId];
     const emptied = g.tabs.length === 0 && this.state.viewGroups.length > 1;
     if (emptied) this.removeGroup(gid);
@@ -807,21 +833,22 @@ export class Store {
     if (srcGid && side === "center" && srcGid === tgtGid) { void this.activateViewTab(srcGid, viewId); return; }
     if (src) {
       src.tabs = src.tabs.filter((t) => t.viewId !== viewId);
-      if (src.activeTab === viewId) src.activeTab = src.tabs[0]?.viewId ?? null;
+      if (src.activeTab === viewId) { src.activeTab = src.tabs[0]?.viewId ?? null; this.clearRuleSelection(src); }
     }
     if (side === "center") {
       if (tgtGid && this.group(tgtGid)) {
         const tg = this.group(tgtGid)!;
         tg.tabs.push({ viewId, viewName: name });
+        if (tg.activeTab !== viewId) this.clearRuleSelection(tg);
         tg.activeTab = viewId;
-        this.state.focusedGroup = tgtGid;
+        this.setFocusedGroup(tgtGid);
       } else {
         // A pane with no views unit: the tab becomes one — [tools…][Views].
         const ng: ViewGroupState = { id: `g${++Store.gidSeq}`, tabs: [{ viewId, viewName: name }], activeTab: viewId, rulesOpen: true, rulesCollapsed: false };
         this.state.viewGroups.push(ng);
         tgt.members.push(unitOfViews(ng.id));
         tgt.active = unitOfViews(ng.id);
-        this.state.focusedGroup = ng.id;
+        this.setFocusedGroup(ng.id);
         this.emitUiEvent("view-split");
       }
     } else {
@@ -830,13 +857,48 @@ export class Store {
       const tid = this.newTid();
       d.panes[tid] = { id: tid, members: [unitOfViews(ng.id)], active: unitOfViews(ng.id) };
       this.splitLeaf(target, side, { kind: "pane", tid });
-      this.state.focusedGroup = ng.id;
+      this.setFocusedGroup(ng.id);
       this.emitUiEvent("view-split");
     }
     if (src && src.tabs.length === 0 && this.state.viewGroups.length > 1) this.removeGroup(src.id);
     this.syncViewMirror();
     this.notify();
     void this.loadView(viewId);
+  }
+
+  /** Tab-strip drop: insert `viewId` into `gid`'s tab list at `index`.
+   *  `index` is the pre-removal slot the cursor resolved (midpoint count) —
+   *  same-group reorders shift it past the removed entry so the tab lands
+   *  where the caret showed. Same-group is a pure reorder (activeTab
+   *  untouched, matching VSCode); cross-group is a positional merge — the
+   *  moved tab activates in its new pane, mirroring moveTab's centre-drop
+   *  bookkeeping. */
+  reorderTab(viewId: string, gid: string, index: number) {
+    const srcGid = this.groupForView(viewId);
+    const src = srcGid ? this.group(srcGid) : undefined;
+    const tg = this.group(gid);
+    if (!src || !srcGid || !tg) return;
+    const name = src.tabs.find((t) => t.viewId === viewId)?.viewName
+      ?? this.state.views.find((v) => v.id === viewId)?.name ?? "View";
+    if (srcGid === gid) {
+      const from = tg.tabs.findIndex((t) => t.viewId === viewId);
+      if (from < 0) return;
+      const to = Math.max(0, Math.min(index - (index > from ? 1 : 0), tg.tabs.length - 1));
+      if (to === from) return;                      // identity drop — no repaint
+      tg.tabs.splice(to, 0, ...tg.tabs.splice(from, 1));
+    } else {
+      src.tabs = src.tabs.filter((t) => t.viewId !== viewId);
+      if (src.activeTab === viewId) { src.activeTab = src.tabs[0]?.viewId ?? null; this.clearRuleSelection(src); }
+      tg.tabs = tg.tabs.filter((t) => t.viewId !== viewId);   // defensive dedupe
+      tg.tabs.splice(Math.max(0, Math.min(index, tg.tabs.length)), 0, { viewId, viewName: name });
+      if (tg.activeTab !== viewId) this.clearRuleSelection(tg);
+      tg.activeTab = viewId;
+      this.setFocusedGroup(gid);
+      if (src.tabs.length === 0 && this.state.viewGroups.length > 1) this.removeGroup(src.id);
+      void this.loadView(viewId);
+    }
+    this.syncViewMirror();
+    this.notify();
   }
 
   private static gidSeq = 0;
@@ -866,7 +928,7 @@ export class Store {
   private removeGroup(gid: string) {
     const unit = unitOfViews(gid);
     this.state.viewGroups = this.state.viewGroups.filter((g) => g.id !== gid);
-    if (!this.group(this.state.focusedGroup)) this.state.focusedGroup = this.state.viewGroups[0]?.id ?? "g0";
+    if (!this.group(this.state.focusedGroup)) this.setFocusedGroup(this.state.viewGroups[0]?.id ?? "g0");
     for (const tid of Object.keys(this.state.layout.dock.panes)) {
       if (this.state.layout.dock.panes[tid].members.includes(unit)) this.detachUnit(tid, unit);
     }
@@ -1856,7 +1918,7 @@ export class Store {
         ? (this.state.layout.dock.panes[n.tid]?.members.map(unitGid).find((g): g is string => !!g) ?? null)
         : n.children.map(firstGid).find(Boolean) ?? null;
     const wantFocus = typeof session.focusedGroup === "string" ? gidMap.get(session.focusedGroup) : undefined;
-    this.state.focusedGroup = wantFocus && kept.some((g) => g.id === wantFocus) ? wantFocus : (firstGid(area) ?? kept[0].id);
+    this.setFocusedGroup(wantFocus && kept.some((g) => g.id === wantFocus) ? wantFocus : (firstGid(area) ?? kept[0].id));
 
     // Chips first (engine-side page selection), then one loadView per unique tab —
     // the first fetch already carries the session's selections.

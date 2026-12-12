@@ -1609,6 +1609,15 @@ table.matrix td.cell.rule-marker::before { content: ""; }
   background: var(--popup-bg); border: 1px solid var(--accent); border-radius: 4px;
   pointer-events: none;
 }
+/* Tab-strip reorder: insertion caret at the drop gap. body-fixed (the
+   .dock-ghost pattern) — inside .tabbar it would need scrollLeft math and
+   would paint under the .va-drop overlay's z-80 stacking context. */
+.tab-insert {
+  position: fixed; z-index: 5000; width: 2px;
+  background: var(--accent); border-radius: 1px;
+  pointer-events: none;
+}
+.tab.drag-source { opacity: 0.5; }
 .dock-zone.dock-target { outline: 2px solid var(--accent); outline-offset: -2px; }
 body.dock-dragging, body.dock-dragging * { cursor: grabbing !important; user-select: none !important; }
 .dock-tab { touch-action: none; }
