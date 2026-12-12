@@ -157,7 +157,9 @@ export class Splitter {
       lastSize = size; lastCollapsed = collapsed;
       this.o.apply(size, collapsed);                                  // keep the size to reopen with
       if (collapsed !== wasCollapsed) this.sync();                    // ARIA/class refresh on transitions only
-      this.snapBand();                                                // the sash moves with the drag — keep the band pixel-snapped
+      // No snapBand() here: its getBoundingClientRect() right after the height write
+      // forces a synchronous reflow of the view area every frame — on a heavy grid the
+      // sash trails the pointer. The band is ≤0.5px off mid-gesture; finish() re-snaps.
     };
     const onMove = (ev: PointerEvent) => {
       last = ev;
