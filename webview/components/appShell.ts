@@ -390,13 +390,21 @@ export class AppShell {
       collapsedSize: 8, label: "the left panel",
       // Rendered width while expanded — a stored value that outlived a window resize
       // (the CSS 50% clamp shrinks the column) would snap the sash on the first move.
-      get: () => ({ size: layout.leftCollapsed ? layout.leftDockWidth : (left.offsetWidth || layout.leftDockWidth), collapsed: layout.leftCollapsed }),
+      // Collapsed reads the DOM class, not the flag — a session merge can set the
+      // flag without re-rendering, and a stale flag would slam the pane on first move.
+      get: () => {
+        const collapsed = left.classList.contains("collapsed");
+        return { size: collapsed ? layout.leftDockWidth : (left.offsetWidth || layout.leftDockWidth), collapsed };
+      },
       apply: applyLeft, commit: saveLayout,
     });
     const bottomSplit = new Splitter({
       axis: "y", grow: -1, min: BOTTOM_MIN, max: bottomMax, defaultSize: DEFAULT_LAYOUT.rulePanelHeight,
       collapsedSize: 0, grip: true, label: "the bottom panel",   // collapsed reserves nothing — the sash grabber is the handle
-      get: () => ({ size: layout.rulePanelCollapsed ? layout.rulePanelHeight : (rulePanelEl.offsetHeight || layout.rulePanelHeight), collapsed: layout.rulePanelCollapsed }),
+      get: () => {
+        const collapsed = rulePanelEl.classList.contains("collapsed");
+        return { size: collapsed ? layout.rulePanelHeight : (rulePanelEl.offsetHeight || layout.rulePanelHeight), collapsed };
+      },
       apply: applyBottom, commit: saveLayout,
     });
     applyLeft(layout.leftDockWidth, layout.leftCollapsed);
@@ -523,13 +531,19 @@ export class AppShell {
       collapsedSize: 8, label: "the left panel",
       // Rendered width while expanded — a stored value that outlived a window resize
       // (the CSS 50% clamp shrinks the zone) would snap the sash on the first move.
-      get: () => ({ size: layout.leftCollapsed ? layout.leftDockWidth : (zones.left.el.offsetWidth || layout.leftDockWidth), collapsed: layout.leftCollapsed }),
+      get: () => {
+        const collapsed = zones.left.el.classList.contains("collapsed");
+        return { size: collapsed ? layout.leftDockWidth : (zones.left.el.offsetWidth || layout.leftDockWidth), collapsed };
+      },
       apply: applyLeft, commit: saveLayout,
     });
     const rightSplit = new Splitter({
       axis: "x", grow: -1, min: LEFT_MIN, max: sideMax, defaultSize: DEFAULT_LAYOUT.rightDockWidth,
       collapsedSize: 8, label: "the right panel",
-      get: () => ({ size: layout.rightCollapsed ? layout.rightDockWidth : (zones.right.el.offsetWidth || layout.rightDockWidth), collapsed: layout.rightCollapsed }),
+      get: () => {
+        const collapsed = zones.right.el.classList.contains("collapsed");
+        return { size: collapsed ? layout.rightDockWidth : (zones.right.el.offsetWidth || layout.rightDockWidth), collapsed };
+      },
       apply: applyRight, commit: saveLayout,
     });
     // Collapsed strip needs its gap on the view side — margin-LEFT here, where the
@@ -540,7 +554,13 @@ export class AppShell {
       collapsedSize: 28, label: "the bottom panel",   // collapsed = the zone's own tab strip
       // Rendered height while expanded — a stored value that outlived a window resize
       // would otherwise give a wrong drag baseline and snap the sash on the first move.
-      get: () => ({ size: layout.rulePanelCollapsed ? layout.rulePanelHeight : (zones.bottom.el.offsetHeight || layout.rulePanelHeight), collapsed: layout.rulePanelCollapsed }),
+      // Collapsed reads the DOM class, not the flag — a session merge can set the
+      // flag without re-rendering, and a stale flag would slam the pane to the
+      // collapsed strip on the first move ("drag up → jumps down, then up").
+      get: () => {
+        const collapsed = zones.bottom.el.classList.contains("collapsed");
+        return { size: collapsed ? layout.rulePanelHeight : (zones.bottom.el.offsetHeight || layout.rulePanelHeight), collapsed };
+      },
       apply: applyBottom, commit: saveLayout,
     });
     applyLeft(layout.leftDockWidth, layout.leftCollapsed);
