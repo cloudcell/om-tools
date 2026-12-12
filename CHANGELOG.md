@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.60
+
+- **Splitter fixes**: bottom-dock max clamps to the center region (was
+  center+zone — off-screen overshoot); collapsed state read from the DOM
+  class; owner state synced to rendered truth at drag start.
+- **Perf**: pane-split divider moves throttled to rAF; per-event
+  `snapBand` dropped; band re-snap skipped during drag.
+- **a11y**: splitters drop `aria-expanded`; `valuemax` floored at size.
+
 ## 0.1.59
 
 - **View tabs**: drag to reorder across panes with an insert caret.
