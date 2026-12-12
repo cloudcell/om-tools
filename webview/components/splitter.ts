@@ -120,6 +120,9 @@ export class Splitter {
     if (e.button !== 0) return;
     e.preventDefault();
     const start = { ...this.o.get() };
+    // get() reports rendered truth; the owner's flag can lag a session merge —
+    // apply() once up front re-syncs it (a same-value write when consistent).
+    this.o.apply(start.size, start.collapsed);
     const startPos = this.pos(e);
     const visibleStart = start.collapsed ? this.o.collapsedSize : start.size;
     // Read the bounds once up front: max() reads layout (pane.clientHeight), and calling
