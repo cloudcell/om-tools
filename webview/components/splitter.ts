@@ -97,9 +97,12 @@ export class Splitter {
       ? `Drag or click to show ${this.o.label}`
       : `Drag to resize ${this.o.label}, drag to the edge to hide. Double-click: default size`;
     this.el.setAttribute("aria-label", `Resize ${this.o.label}`);
-    this.el.setAttribute("aria-expanded", String(!collapsed));
-    this.el.setAttribute("aria-valuemin", String(this.o.min));
-    this.el.setAttribute("aria-valuemax", String(Math.round(this.o.max())));
+    // APG splitter: role=separator can't take aria-expanded — collapse is valuenow 0,
+    // so the range starts at 0 and max is floored at the live size (max() under-reads
+    // before the first layout, which would otherwise leave now > max).
+    const vmax = Math.max(this.o.min, Math.round(this.o.max()), Math.round(size));
+    this.el.setAttribute("aria-valuemin", "0");
+    this.el.setAttribute("aria-valuemax", String(vmax));
     this.el.setAttribute("aria-valuenow", String(collapsed ? 0 : Math.round(size)));
     if (this.gripEl) this.gripEl.title = collapsed ? `Show ${this.o.label}` : `Hide ${this.o.label}`;
   }
@@ -117,6 +120,9 @@ export class Splitter {
     if (e.button !== 0) return;
     e.preventDefault();
     const start = { ...this.o.get() };
+    // get() reports rendered truth; the owner's flag can lag a session merge —
+    // apply() once up front re-syncs it (a same-value write when consistent).
+    this.o.apply(start.size, start.collapsed);
     const startPos = this.pos(e);
     const visibleStart = start.collapsed ? this.o.collapsedSize : start.size;
     // Read the bounds once up front: max() reads layout (pane.clientHeight), and calling
@@ -154,7 +160,9 @@ export class Splitter {
       lastSize = size; lastCollapsed = collapsed;
       this.o.apply(size, collapsed);                                  // keep the size to reopen with
       if (collapsed !== wasCollapsed) this.sync();                    // ARIA/class refresh on transitions only
-      this.snapBand();                                                // the sash moves with the drag — keep the band pixel-snapped
+      // No snapBand() here: its getBoundingClientRect() right after the height write
+      // forces a synchronous reflow of the view area every frame — on a heavy grid the
+      // sash trails the pointer. The band is ≤0.5px off mid-gesture; finish() re-snaps.
     };
     const onMove = (ev: PointerEvent) => {
       last = ev;

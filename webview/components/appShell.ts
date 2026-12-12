@@ -390,13 +390,21 @@ export class AppShell {
       collapsedSize: 8, label: "the left panel",
       // Rendered width while expanded — a stored value that outlived a window resize
       // (the CSS 50% clamp shrinks the column) would snap the sash on the first move.
-      get: () => ({ size: layout.leftCollapsed ? layout.leftDockWidth : (left.offsetWidth || layout.leftDockWidth), collapsed: layout.leftCollapsed }),
+      // Collapsed reads the DOM class, not the flag — a session merge can set the
+      // flag without re-rendering, and a stale flag would slam the pane on first move.
+      get: () => {
+        const collapsed = left.classList.contains("collapsed");
+        return { size: collapsed ? layout.leftDockWidth : (left.offsetWidth || layout.leftDockWidth), collapsed };
+      },
       apply: applyLeft, commit: saveLayout,
     });
     const bottomSplit = new Splitter({
       axis: "y", grow: -1, min: BOTTOM_MIN, max: bottomMax, defaultSize: DEFAULT_LAYOUT.rulePanelHeight,
       collapsedSize: 0, grip: true, label: "the bottom panel",   // collapsed reserves nothing — the sash grabber is the handle
-      get: () => ({ size: layout.rulePanelCollapsed ? layout.rulePanelHeight : (rulePanelEl.offsetHeight || layout.rulePanelHeight), collapsed: layout.rulePanelCollapsed }),
+      get: () => {
+        const collapsed = rulePanelEl.classList.contains("collapsed");
+        return { size: collapsed ? layout.rulePanelHeight : (rulePanelEl.offsetHeight || layout.rulePanelHeight), collapsed };
+      },
       apply: applyBottom, commit: saveLayout,
     });
     applyLeft(layout.leftDockWidth, layout.leftCollapsed);
@@ -511,22 +519,31 @@ export class AppShell {
     const sideMax = () => Math.max(LEFT_MIN, bodyEl.clientWidth * 0.5);
     const row = el("div", { class: "body-row" });
     let bottomSplitEl: HTMLElement | null = null;
-    // The zone lives in .body-docked, NOT inside .center: center shrinks as the zone
-    // grows, so max must add the zone's own height back — centerH + zoneH is constant
-    // during the gesture. (Was: center.clientHeight alone, undercounting by zoneH.)
-    const bottomMax = (): number => Math.max(BOTTOM_MIN, center.clientHeight + zones.bottom.el.offsetHeight - GRID_MIN_HEIGHT - (bottomSplitEl ? bottomSplitEl.offsetHeight : 0));
+    // The zone is a flex child INSIDE .center: the view area (the flex:1 sibling)
+    // shrinks as the zone grows and .center's height — set by .body-row — is
+    // constant during the gesture. (Was: + zones.bottom height, written for a
+    // sibling layout — it overshot by the whole zone size, so size could grow a
+    // screenful past what renders and the sash froze while the dock overflowed
+    // off-screen: the reported dead zone on upward drags.)
+    const bottomMax = (): number => Math.max(BOTTOM_MIN, center.clientHeight - GRID_MIN_HEIGHT - (bottomSplitEl ? bottomSplitEl.offsetHeight : 0));
     const leftSplit = new Splitter({
       axis: "x", grow: 1, min: LEFT_MIN, max: sideMax, defaultSize: DEFAULT_LAYOUT.leftDockWidth,
       collapsedSize: 8, label: "the left panel",
       // Rendered width while expanded — a stored value that outlived a window resize
       // (the CSS 50% clamp shrinks the zone) would snap the sash on the first move.
-      get: () => ({ size: layout.leftCollapsed ? layout.leftDockWidth : (zones.left.el.offsetWidth || layout.leftDockWidth), collapsed: layout.leftCollapsed }),
+      get: () => {
+        const collapsed = zones.left.el.classList.contains("collapsed");
+        return { size: collapsed ? layout.leftDockWidth : (zones.left.el.offsetWidth || layout.leftDockWidth), collapsed };
+      },
       apply: applyLeft, commit: saveLayout,
     });
     const rightSplit = new Splitter({
       axis: "x", grow: -1, min: LEFT_MIN, max: sideMax, defaultSize: DEFAULT_LAYOUT.rightDockWidth,
       collapsedSize: 8, label: "the right panel",
-      get: () => ({ size: layout.rightCollapsed ? layout.rightDockWidth : (zones.right.el.offsetWidth || layout.rightDockWidth), collapsed: layout.rightCollapsed }),
+      get: () => {
+        const collapsed = zones.right.el.classList.contains("collapsed");
+        return { size: collapsed ? layout.rightDockWidth : (zones.right.el.offsetWidth || layout.rightDockWidth), collapsed };
+      },
       apply: applyRight, commit: saveLayout,
     });
     // Collapsed strip needs its gap on the view side — margin-LEFT here, where the
@@ -537,13 +554,29 @@ export class AppShell {
       collapsedSize: 28, label: "the bottom panel",   // collapsed = the zone's own tab strip
       // Rendered height while expanded — a stored value that outlived a window resize
       // would otherwise give a wrong drag baseline and snap the sash on the first move.
-      get: () => ({ size: layout.rulePanelCollapsed ? layout.rulePanelHeight : (zones.bottom.el.offsetHeight || layout.rulePanelHeight), collapsed: layout.rulePanelCollapsed }),
+      // Collapsed reads the DOM class, not the flag — a session merge can set the
+      // flag without re-rendering, and a stale flag would slam the pane to the
+      // collapsed strip on the first move ("drag up → jumps down, then up").
+      get: () => {
+        const collapsed = zones.bottom.el.classList.contains("collapsed");
+        return { size: collapsed ? layout.rulePanelHeight : (zones.bottom.el.offsetHeight || layout.rulePanelHeight), collapsed };
+      },
       apply: applyBottom, commit: saveLayout,
     });
     applyLeft(layout.leftDockWidth, layout.leftCollapsed);
     applyRight(layout.rightDockWidth, layout.rightCollapsed);
     bottomSplitEl = bottomSplit.el;
     applyBottom(layout.rulePanelHeight, layout.rulePanelCollapsed);
+    // Re-clamp the stored height to what can render: a value persisted while the
+    // window was taller leaves the dock overflowing below the fold, sash
+    // unreachable. center has no clientHeight until mount — skip then (rAF retry).
+    const clampBottomToFit = () => {
+      if (layout.rulePanelCollapsed || !center.clientHeight) return;
+      const fit = bottomMax();
+      if (layout.rulePanelHeight > fit) applyBottom(fit, false);
+    };
+    requestAnimationFrame(clampBottomToFit);
+    window.addEventListener("resize", clampBottomToFit);
 
     // Collapsed bottom zone shows only its tab strip: a tab click re-opens the zone on that
     // tab (the activate hook), and the strip's empty part drags like the splitter.

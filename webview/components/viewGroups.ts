@@ -163,21 +163,32 @@ export class ViewArea {
       const kids = [...parent.querySelectorAll<HTMLElement>(":scope > :not(.va-divider)")];
       kids[i].style.flexGrow = String(w0);
       kids[i + 1].style.flexGrow = String(w1);
+      let moveLast: PointerEvent | null = null;
+      let moveFrame = 0;
       const onMove = (ev: PointerEvent) => {
         // Capture below makes this unreachable in practice — but when capture
         // is unavailable a release outside the window never fires pointerup,
         // which would leak this listener and let the sash chase the cursor.
         if (ev.buttons === 0) { done(); return; }
-        const delta = ((horizontal ? ev.clientX : ev.clientY) - start) / pxPerGrow;
-        const a = Math.min(Math.max(min, w0 + delta), w0 + w1 - min);
-        if (!Number.isFinite(a)) return;
-        node.sizes[i] = a;
-        node.sizes[i + 1] = w0 + w1 - a;
-        kids[i].style.flexGrow = String(node.sizes[i]);
-        kids[i + 1].style.flexGrow = String(node.sizes[i + 1]);
-        snapBand();
+        moveLast = ev;
+        // One apply per frame: a snapBand() rect read here would force a
+        // synchronous reflow of the view area on every pointermove event —
+        // on a loaded model the sash trails the mouse. done() re-snaps.
+        if (moveFrame) return;
+        moveFrame = requestAnimationFrame(() => {
+          moveFrame = 0;
+          const ev2 = moveLast!;
+          const delta = ((horizontal ? ev2.clientX : ev2.clientY) - start) / pxPerGrow;
+          const a = Math.min(Math.max(min, w0 + delta), w0 + w1 - min);
+          if (!Number.isFinite(a)) return;
+          node.sizes[i] = a;
+          node.sizes[i + 1] = w0 + w1 - a;
+          kids[i].style.flexGrow = String(node.sizes[i]);
+          kids[i + 1].style.flexGrow = String(node.sizes[i + 1]);
+        });
       };
       const done = () => {
+        if (moveFrame) { cancelAnimationFrame(moveFrame); moveFrame = 0; }
         window.removeEventListener("pointermove", onMove, true);
         window.removeEventListener("pointerup", done, true);
         window.removeEventListener("pointercancel", done, true);
