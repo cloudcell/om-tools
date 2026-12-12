@@ -455,11 +455,14 @@ export class MultilevelGrid {
     const grpTabs = this.store.groupTabs(gid);
     const grpActive = this.store.group(gid)?.activeTab;
     const tabbar = el("div", { class: "tabbar" });
+    tabbar.dataset.gid = gid;
     for (const tab of grpTabs) {
-      const t = el("div", { class: "tab" + (tab.viewId === grpActive ? " active" : ""), ...(tab.viewId === grpActive ? { "data-tour": "view-tab" } : {}) }, [
+      const t = el("div", { class: "tab" + (tab.viewId === grpActive ? " active" : ""), ...(tab.viewId === grpActive ? { "data-tour": "view-tab" } : {}) }, []);
+      t.dataset.viewId = tab.viewId;
+      t.append(
         document.createTextNode(tab.viewName),
         el("span", { class: "tab-close", title: "Close", onclick: (e: Event) => { e.stopPropagation(); this.closeTab(tab.viewId); } }, ["×"]),
-      ]);
+      );
       t.addEventListener("click", () => { void this.store.activateViewTab(gid, tab.viewId); });
       this.onViewTab?.(t, tab.viewId);
       tabbar.appendChild(t);
