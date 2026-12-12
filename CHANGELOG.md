@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.59
+
+- **View tabs**: drag to reorder across panes with an insert caret.
+- Rule panel: dead target names render as `Dim.#REF!`.
+- **Engine**: wasm @`613358d` (`92f068d`, provenance verified) —
+  `delete_dimension_items` poisons the LHS mask slot to `#REF!`.
+
 ## 0.1.58
 
 - **Examples**: new "Valuation" demo (DEMO-112) — integrated valuation
