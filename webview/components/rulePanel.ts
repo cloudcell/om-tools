@@ -385,10 +385,18 @@ export class RulePanel {
     const targets: [string, string][] = (rule.targets || []).filter((t: any) => Array.isArray(t) && t.length === 2);
     if (!targets.length) return wholeCube;
     let allWild = true;
+    const dimsByName = new Map(this.store.state.dimensions.map((d) => [d.name.toLowerCase(), d]));
     const parts = targets.map(([dim, item]) => {
       if (item === "*") return `${dim}.*`;
       allWild = false;
-      return ["THIS", "PREV", "NEXT", "FIRST", "LAST"].includes(String(item).toUpperCase()) ? `${dim}[${item}]` : `${dim}.${item}`;
+      if (["THIS", "PREV", "NEXT", "FIRST", "LAST"].includes(String(item).toUpperCase())) return `${dim}[${item}]`;
+      // A stored target name that no longer resolves to a live item renders
+      // as Dim.#REF! — never the raw dead name. Only when the dim's items are
+      // loaded; otherwise we can't tell dead from live and keep the text.
+      const d = dimsByName.get(dim.toLowerCase());
+      if (item !== "#REF!" && !item.startsWith("%") && (!d || (this.store.dimItems(d.id).length && !this.store.dimItems(d.id).some((it) => it.name.toLowerCase() === item.toLowerCase()))))
+        return `${dim}.#REF!`;
+      return `${dim}.${item}`;
     });
     if (allWild) return wholeCube;
     const lhs = parts.length === 1 ? parts[0] : `[${parts.join(", ")}]`;
