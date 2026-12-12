@@ -97,9 +97,12 @@ export class Splitter {
       ? `Drag or click to show ${this.o.label}`
       : `Drag to resize ${this.o.label}, drag to the edge to hide. Double-click: default size`;
     this.el.setAttribute("aria-label", `Resize ${this.o.label}`);
-    this.el.setAttribute("aria-expanded", String(!collapsed));
-    this.el.setAttribute("aria-valuemin", String(this.o.min));
-    this.el.setAttribute("aria-valuemax", String(Math.round(this.o.max())));
+    // APG splitter: role=separator can't take aria-expanded — collapse is valuenow 0,
+    // so the range starts at 0 and max is floored at the live size (max() under-reads
+    // before the first layout, which would otherwise leave now > max).
+    const vmax = Math.max(this.o.min, Math.round(this.o.max()), Math.round(size));
+    this.el.setAttribute("aria-valuemin", "0");
+    this.el.setAttribute("aria-valuemax", String(vmax));
     this.el.setAttribute("aria-valuenow", String(collapsed ? 0 : Math.round(size)));
     if (this.gripEl) this.gripEl.title = collapsed ? `Show ${this.o.label}` : `Hide ${this.o.label}`;
   }
