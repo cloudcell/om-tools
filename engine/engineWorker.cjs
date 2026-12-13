@@ -517,6 +517,14 @@ function createEngineSession(om, hooks) {
     async serialize_workspace() {
       return { json: await workspaceSnapshotJson() };
     },
+    // Deleted-identity ledger ferry (error-source MVP): the client packs
+    // these bytes as the tombstones.json .omz member. Engines without
+    // the RPCs throw → caller drops the member (best-effort persistence).
+    async serialize_tombstones() {
+      const r = await zrpc("serialize_tombstones", {});
+      if (r.error) throw new Error(`serialize_tombstones: ${r.error}`);
+      return r.result ?? { tombstones: [] };
+    },
     async engine_version() {
       return await rpcResult("version").catch(() => null) ?? null;
     },
@@ -646,7 +654,7 @@ function createEngineSession(om, hooks) {
             value: empty ? null : value,
             display_value: empty ? "" : String(value),
             kind: empty ? "empty" : res?._type === "error" ? "error" : typeof value === "number" ? "number" : "text",
-            explain: { source, rule_body: res?.rule_expression ?? null, rule_id: res?.rule_id ?? null, error: null, depends: null }
+            explain: { source, rule_body: res?.rule_expression ?? null, rule_id: res?.rule_id ?? null, error: null, depends: null, error_source: res?.error_source ?? null }
           });
         }
       }
@@ -720,6 +728,11 @@ function createEngineSession(om, hooks) {
     },
     async cube_rule_counts(p) {
       return (await zrpc("rule_counts_for_cube", { cube_id: p.cube_id })).result ?? { cell_rules: 0, rules: 0 };
+    },
+    // Status-pill backing (error-source MVP): roots/cells/unknown counts.
+    // Engines without the RPC throw → caller treats null as "unknown".
+    async error_count() {
+      return (await zrpc("error_count", {})).result ?? null;
     },
     // Explicitness (D3/D11): pending zig RPCs — clean engine error until they land.
     async unresolved_refs() {
@@ -965,6 +978,12 @@ function createEngineSession(om, hooks) {
       if (r2.error) throw new Error(`load_workspace: ${r2.error}`);
       wsCache = null;
       await afterMutation();
+      return { ok: true };
+    }
+    if (command_id === "load_tombstones") {
+      const tmb = params?.payload?.tombstones ?? params?.tombstones ?? [];
+      const r2 = await zrpc("load_tombstones", { tombstones: tmb });
+      if (r2.error) throw new Error(`load_tombstones: ${r2.error}`);
       return { ok: true };
     }
     if (command_id === "run_excel_import") {
