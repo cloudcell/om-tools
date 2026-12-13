@@ -746,12 +746,14 @@ async function handleRequest(req: HostRequest): Promise<HostToWebview> {
         // (socket or embedded) rides the plain load path. The session member stays
         // inside the file — engines ignore it the way a link would be. A non-zip file
         // merely named .omz falls through to the plain path (same tolerance as web).
+        let omzTombstonesText: string | null = null;
         if (req.params!.command_id === "load_workspace" && typeof params.path === "string" && /\.omz$/i.test(params.path)) {
           try {
             const raw = await fs.promises.readFile(params.path);
             if (isZip(raw)) {
               const b = await readBundle(raw);
               if (!b.modelBytes) throw new Error("bundle has no model member");
+              omzTombstonesText = b.tombstonesText;
               const tmp = path.join(os.tmpdir(), `omz-${crypto.createHash("sha1").update(params.path).digest("hex").slice(0, 12)}.json`);
               await fs.promises.writeFile(tmp, b.modelBytes);
               params = { ...params, path: tmp };
@@ -762,6 +764,15 @@ async function handleRequest(req: HostRequest): Promise<HostToWebview> {
         }
         const r = await conn!.send(req.params!.command_id, params);
         if (!r.ok) hostRing.push(`command ${req.params!.command_id} failed: ${r.error}`);
+        // Deleted-identity ledger riding the .omz — best-effort install after
+        // the model lands (old engines lack the RPC; tombstone loss degrades
+        // to bare markers, never a load failure).
+        if (r.ok && omzTombstonesText) {
+          try {
+            const tombstones = (JSON.parse(omzTombstonesText) as { tombstones?: any[] })?.tombstones ?? [];
+            if (tombstones.length) await conn!.send("load_tombstones", { payload: { tombstones } });
+          } catch {}
+        }
         return { type: "response", id: req.id, ok: r.ok, data: r.data, error: r.error };
       }
       case "query": {

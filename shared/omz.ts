@@ -16,6 +16,7 @@ export const BUNDLE_MODEL_MEMBER = "model.json";
 export const BUNDLE_SESSION_MEMBER = "session.omsession.json";
 export const BUNDLE_MANIFEST_MEMBER = "manifest.json";
 export const BUNDLE_VIEWPREFS_MEMBER = "viewprefs.json";
+export const BUNDLE_TOMBSTONES_MEMBER = "tombstones.json";
 
 export function isZip(u8: Uint8Array): boolean {
   return u8.length > 4 && u8[0] === 0x50 && u8[1] === 0x4b && u8[2] === 0x03 && u8[3] === 0x04;
@@ -153,10 +154,11 @@ export async function makeZip(entries: [string, Uint8Array][]): Promise<Uint8Arr
 
 // ── bundle ──
 export interface BundleContents {
-  manifest: { schema?: string; model?: string; session?: string; viewprefs?: string } | null;
+  manifest: { schema?: string; model?: string; session?: string; viewprefs?: string; tombstones?: string } | null;
   modelBytes: Uint8Array | null;
   sessionText: string | null;
   viewprefsText: string | null;
+  tombstonesText: string | null;
   members: string[];
 }
 
@@ -188,20 +190,29 @@ export async function readBundle(u8: Uint8Array): Promise<BundleContents> {
     const b = (name && files.get(name)) ?? files.get(BUNDLE_VIEWPREFS_MEMBER);
     return b && b.length <= MAX_SESSION_TEXT_BYTES ? td.decode(b) : null;
   };
-  return { manifest, modelBytes: pickModel(), sessionText: pickSession(), viewprefsText: pickViewPrefs(), members: [...files.keys()] };
+  // Deleted-identity ledger (error-source tracking) — engine data, not
+  // session state: small JSON, same size bound as viewprefs.
+  const pickTombstones = () => {
+    const name = manifest?.tombstones;
+    const b = (name && files.get(name)) ?? files.get(BUNDLE_TOMBSTONES_MEMBER);
+    return b && b.length <= MAX_SESSION_TEXT_BYTES ? td.decode(b) : null;
+  };
+  return { manifest, modelBytes: pickModel(), sessionText: pickSession(), viewprefsText: pickViewPrefs(), tombstonesText: pickTombstones(), members: [...files.keys()] };
 }
 
 /** Wrap model bytes + a session descriptor into a single .omz. The session's
  *  `model` field should be `{bundle: "model.json"}` — the caller sets it. */
-export async function makeBundle(modelBytes: Uint8Array, sessionJson: string, viewprefsJson?: string | null): Promise<Uint8Array> {
+export async function makeBundle(modelBytes: Uint8Array, sessionJson: string, viewprefsJson?: string | null, tombstonesJson?: string | null): Promise<Uint8Array> {
   const te = new TextEncoder();
   const manifestObj: Record<string, string> = { schema: BUNDLE_SCHEMA, model: BUNDLE_MODEL_MEMBER, session: BUNDLE_SESSION_MEMBER };
   if (viewprefsJson) manifestObj.viewprefs = BUNDLE_VIEWPREFS_MEMBER;
+  if (tombstonesJson) manifestObj.tombstones = BUNDLE_TOMBSTONES_MEMBER;
   const members: [string, Uint8Array][] = [
     [BUNDLE_MANIFEST_MEMBER, te.encode(JSON.stringify(manifestObj))],
     [BUNDLE_MODEL_MEMBER, modelBytes],
     [BUNDLE_SESSION_MEMBER, te.encode(sessionJson)],
   ];
   if (viewprefsJson) members.push([BUNDLE_VIEWPREFS_MEMBER, te.encode(viewprefsJson)]);
+  if (tombstonesJson) members.push([BUNDLE_TOMBSTONES_MEMBER, te.encode(tombstonesJson)]);
   return makeZip(members);
 }

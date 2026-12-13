@@ -92,6 +92,10 @@ export class StatusBar {
     const recalcTxt = el("span", {}, [""]);
     recalcPill.appendChild(recalcDot);
     recalcPill.appendChild(recalcTxt);
+    // `⚠ N problems` — error ledger readout (engine `error_count` query).
+    // Hidden at zero; display-only, tooltip carries the roots/cells split.
+    const errPill = el("span", { class: "sb-section sb-errors", style: { display: "none" } }, [""]);
+    const errSep = el("span", { class: "sb-sep", style: { display: "none" } }, ["|"]);
     const sep0 = el("span", { class: "sb-sep" }, ["|"]);
     const focusPath = el("span", { class: "sb-section" }, ["OM Core"]);
     const sep1 = el("span", { class: "sb-sep" }, ["|"]);
@@ -156,6 +160,8 @@ export class StatusBar {
 
     bar.appendChild(recalcPill);
     bar.appendChild(sep0);
+    bar.appendChild(errPill);
+    bar.appendChild(errSep);
     bar.appendChild(focusPath);
     bar.appendChild(sep1);
     bar.appendChild(cellAddr);
@@ -214,13 +220,48 @@ export class StatusBar {
         navMode.textContent = "nav: —";
       }
       stats.textContent = this.statsText();
+      this.refreshErrors(errPill, errSep);
       file.textContent = this.store.fileName();
       file.title = s.filePath || "Not saved to a file yet";
       dirty.textContent = s.dirty ? "● unsaved" : "";
       showVersions();
     });
     showVersions();
+    this.refreshErrors(errPill, errSep, true);
 
     return bar;
+  }
+
+  // ---- Error ledger pill ----
+  private errInflight = false;
+  private errPending = false;
+  private errLastPoll = 0;
+
+  /** Poll `error_count` on cell-affecting notifies — soft reasons (selection,
+   *  rule-selection, focus, stats, scroll) can never change cell values.
+   *  In-flight dedupe + a short interval floor keep rapid edit bursts from
+   *  flooding the engine. */
+  private refreshErrors(pill: HTMLElement, sep: HTMLElement, force = false) {
+    const reason = this.store.notifyReason;
+    if (!force && (reason === "selection" || reason === "rule-selection" || reason === "focus" || reason === "stats" || reason === "scroll" || reason === "view-layout")) return;
+    const now = Date.now();
+    if (this.errInflight) { this.errPending = true; return; }
+    if (!force && now - this.errLastPoll < 400) { this.errPending = true; return; }
+    this.errInflight = true;
+    this.errLastPoll = now;
+    this.store.api.errorCount().then((res) => {
+      this.errInflight = false;
+      if (this.errPending) { this.errPending = false; this.refreshErrors(pill, sep); return; }
+      const cells = res?.error_cells_count ?? 0;
+      const show = !!res && cells > 0;
+      pill.style.display = show ? "" : "none";
+      sep.style.display = show ? "" : "none";
+      if (show && res) {
+        pill.textContent = `⚠ ${cells} problem${cells === 1 ? "" : "s"}`;
+        pill.title = `${res.roots_count} root cause${res.roots_count === 1 ? "" : "s"} · ${cells} error cell${cells === 1 ? "" : "s"}`
+          + (res.unknown_count ? ` · ${res.unknown_count} unattributed` : "")
+          + (res.truncated ? " · count truncated" : "");
+      }
+    }).catch(() => { this.errInflight = false; });
   }
 }

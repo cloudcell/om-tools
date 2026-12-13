@@ -111,6 +111,12 @@ export class MatrixGrid {
     const parts = [`addr: ${cell.addr.join("|")}`, `kind: ${cell.kind}`, `source: ${cell.explain?.source || "empty"}`];
     if (cell.explain?.rule_body) parts.push(`rule: ${cell.explain.rule_body}`);
     if (cell.explain?.error) parts.push(`error: ${cell.explain.error}`);
+    const es = cell.explain?.error_source;
+    if (es) {
+      parts.push(es.component_name
+        ? `cause: ${es.component_kind || "object"} "${es.component_name}" ${es.detail || "unavailable"}`
+        : `cause: dead reference "${es.ref_text || "?"}"`);
+    }
     return parts.join("\n");
   }
 
@@ -408,6 +414,10 @@ export class MatrixGrid {
     if (axis === "cell") {
       addItem("Edit Cell", () => this.startEdit(v.selectedRow, v.selectedCol));
       addItem("Clear Override", () => this.store.clearSelectedCells());
+      const errSrc = v.cells?.cells?.[v.selectedRow * v.colKeys.length + v.selectedCol]?.explain?.error_source;
+      if (errSrc) {
+        addItem("Go to Source Rule", () => this.store.goToErrorSource(errSrc.rule_id!, errSrc.span), !!errSrc.rule_id);
+      }
       addItem("Set Rule…", () => {
         const text = prompt(`Set Value or Rule (${SET_RULE_PLACEHOLDER}):`);
         if (text) this.store.applyInput(text);

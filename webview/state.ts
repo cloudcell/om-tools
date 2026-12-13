@@ -79,6 +79,10 @@ export interface ViewGroupState {
    *  can't be gated on selection existence — this latch is the gate.
    *  Transient — never serialized. */
   ruleMarkSource?: "rule" | "cell";
+  /** One-shot jump target set by "Go to Source Rule" on an error cell: the
+   *  rules pane scrolls to the rule and marks the dead ref's text span.
+   *  Transient — never serialized. */
+  ruleSourceJump?: { ruleId: string; span?: [number, number] };
 }
 
 /** Where a dropped view tab lands relative to its target pane. */
@@ -766,6 +770,7 @@ export class Store {
   private clearRuleSelection(g: ViewGroupState): boolean {
     if (!g.selectedRuleId) return false;
     g.selectedRuleId = null;
+    g.ruleSourceJump = undefined;
     g.ruleMarkSource = undefined;
     return true;
   }
@@ -1265,7 +1270,7 @@ export class Store {
    *  mask covers the cell). */
   private markCellGesture(v: ViewState, gid?: string) {
     const g = this.group(gid ?? this.groupForView(v.viewId) ?? "");
-    if (g) { g.ruleMarkSource = "cell"; g.selectedRuleId = null; }
+    if (g) { g.ruleMarkSource = "cell"; g.selectedRuleId = null; g.ruleSourceJump = undefined; }
   }
 
   /** Rule-shading: pane row click — selects the rule (re-click clears) and
@@ -1277,6 +1282,22 @@ export class Store {
     if (!g) return;
     g.selectedRuleId = g.selectedRuleId === ruleId ? null : ruleId;
     g.ruleMarkSource = "rule";
+    g.ruleSourceJump = undefined;
+    this.notify("rule-selection");
+  }
+
+  /** "Go to Source Rule" from an error cell: select the dead-ref's rule
+   *  unconditionally (not a toggle) and hand the pane the ref's byte span in
+   *  the rule expression so it can scroll + mark it. */
+  goToErrorSource(ruleId: string, span: [number, number] | undefined, gid?: string) {
+    const g = this.group(gid ?? this.state.focusedGroup);
+    if (!g) return;
+    g.selectedRuleId = ruleId;
+    g.ruleMarkSource = "rule";
+    g.ruleSourceJump = { ruleId, span };
+    // Make sure the rules pane can show the row — open the subpane + its tab.
+    g.rulesTab = "rules";
+    if (g.rulesCollapsed) g.rulesCollapsed = false;
     this.notify("rule-selection");
   }
 

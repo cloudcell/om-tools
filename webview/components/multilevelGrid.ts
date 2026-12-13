@@ -1927,6 +1927,12 @@ export class MultilevelGrid {
     const parts = [`addr: ${cell.addr.join("|")}`, `kind: ${cell.kind}`, `source: ${cell.explain?.source || "empty"}`];
     if (cell.explain?.rule_body) parts.push(`rule: ${cell.explain.rule_body}`);
     if (cell.explain?.error) parts.push(`error: ${cell.explain.error}`);
+    const es = cell.explain?.error_source;
+    if (es) {
+      parts.push(es.component_name
+        ? `cause: ${es.component_kind || "object"} "${es.component_name}" ${es.detail || "unavailable"}`
+        : `cause: dead reference "${es.ref_text || "?"}"`);
+    }
     return parts.join("\n");
   }
 
@@ -3865,6 +3871,11 @@ export class MultilevelGrid {
       if (hasRow || hasCol) addSep();
       addItem("Edit Cell", () => this.startEdit(this.selRow, this.selCol));
       addItem("Clear Override", () => this.store.clearActiveOverride(this.gid), this.store.activeCell(this.gid)?.explain?.source === "override");
+      const errSrc = this.store.activeCell(this.gid)?.explain?.error_source;
+      if (errSrc) {
+        addItem("Go to Source Rule", () => this.store.goToErrorSource(errSrc.rule_id!, errSrc.span, this.gid),
+          !!errSrc.rule_id, "Select the rule whose dead reference produced this error");
+      }
       addItem("Set Rule…", async () => {
         const text = await inputDialog("Set Value or Rule", "", SET_RULE_PLACEHOLDER);
         if (text) this.store.applyInput(text, undefined, this.gid);

@@ -17,10 +17,28 @@ export interface ViewDetail {
   /** Saved column/row-header widths, string keys (engine-emitted, like the Qt GUI). */
   col_widths?: Record<string, number>; row_header_widths?: Record<string, number>;
 }
+/** Dead-component attribution on an error cell (error-source MVP). All
+ *  fields optional — bare `#REF!` errors carry none, engines without the
+ *  feature omit the map entirely. */
+export interface ErrorSource {
+  kind?: string;                    // "dead_ref"
+  component_kind?: string;          // "cube" | "dimension" | "item"
+  component_name?: string;          // items qualified "Dim.Item"
+  ref_text?: string;
+  rule_id?: string;                 // rule containing the dead ref
+  detail?: string;                  // tombstone cause, e.g. "item deleted"
+  marker_slot?: string;             // which slot held the "#REF!" marker
+  ref_pos?: number;                 // byte offset of ref's first token
+  marker_pos?: number;              // byte offset of the "#REF!" marker
+  span?: [number, number];          // UTF-8 byte span of the ref literal
+  tombstone_id?: string;
+}
 export interface CellExplain { source: string; rule_body: string | null; error: string | null; depends: any;
   /** The rule that produced this cell (engine-reported; optional forever —
    *  engines that never emit it work via the client-side mask classifier). */
-  rule_id?: string | null }
+  rule_id?: string | null;
+  /** Dead-ref provenance — origin of the error's root cause. */
+  error_source?: ErrorSource | null }
 export interface CellDTO {
   view_id: string; cube_id: string;
   row_key: string[]; col_key: string[]; addr: string[];
@@ -145,7 +163,11 @@ export class OmApi {
   /** Qt Delete Dimension warning: hard-number cells and rules that go with the dimension. */
   dimensionDeletionImpact(dimId: string, itemIds: string[]): Promise<{ total_data_cells: number; anchored_rules: number; rules: number }> { return this.t.request("query", { query_id: "dimension_deletion_impact", params: { dim_id: dimId, item_ids: itemIds } }); }
   /** Qt Delete-Items warning: per-cube cell/rule impact of removing items from one dimension. */
-  dimensionItemDeletionImpact(dimId: string, itemIds: string[]): Promise<{ dim_id: string; dim_name: string; item_ids: string[]; item_names: string[]; cube_count: number; total_data_cell_count: number; impacted_cubes: { cube_id: string; cube_name: string; data_cell_count: number }[]; affected_anchored_rules: number; affected_rules: number; total_affected_rules: number }> { return this.t.request("query", { query_id: "dimension_item_deletion_impact", params: { dim_id: dimId, item_ids: itemIds } }); }
+  dimensionItemDeletionImpact(dimId: string, itemIds: string[]): Promise<{ dim_id: string; dim_name: string; item_ids: string[]; item_names: string[]; cube_count: number; total_data_cell_count: number; impacted_cubes: { cube_id: string; cube_name: string; data_cell_count: number }[]; affected_anchored_rules: number; affected_rules: number; total_affected_rules: number;
+    /** Rules that break — mask AND RHS references (engines without the RHS
+     *  scan report mask-only). Capped detail list for the references view. */
+    affected_rule_details?: { rule_id: string; expression: string; via?: string }[];
+    rule_details_truncated?: boolean }> { return this.t.request("query", { query_id: "dimension_item_deletion_impact", params: { dim_id: dimId, item_ids: itemIds } }); }
   createCube(name: string, dimensionIds: string[]) { return this.t.request("command", { command_id: "create_cube", params: { name, dimension_ids: dimensionIds } }); }
   createView(name: string, cubeId: string, rowDims: string[], colDims: string[], pageDims?: string[]) {
     const params: Record<string, any> = { name, cube_id: cubeId, row_dims: rowDims, col_dims: colDims };
@@ -176,6 +198,13 @@ export class OmApi {
   /** Engine-serialized workspace JSON — the same bytes save_workspace writes.
    *  Used to embed the live model into an .omz bundle without touching files. */
   serializeWorkspace(): Promise<{ json: string }> { return this.t.request("query", { query_id: "serialize_workspace" }); }
+  /** Deleted-identity ledger for the tombstones.json .omz member — null when
+   *  the engine lacks the feature (member simply isn't written). */
+  serializeTombstones(): Promise<{ tombstones: any[] } | null> { return this.t.request("query", { query_id: "serialize_tombstones" }).catch(() => null); }
+  /** Install a tombstones.json payload after workspace load — best-effort. */
+  loadTombstones(payload: { tombstones: any[] }) { return this.t.request("command", { command_id: "load_tombstones", params: { payload } }).catch(() => null); }
+  /** Status-pill backing (error-source MVP): null = engine lacks the query. */
+  errorCount(): Promise<{ roots_count: number; error_cells_count: number; unknown_count: number; truncated: boolean } | null> { return this.t.request("query", { query_id: "error_count" }).catch(() => null); }
   loadWorkspace(path: string) { return this.t.request("command", { command_id: "load_workspace", params: { path } }); }
   createNewWorkspace(engineType = "python") { return this.t.request("command", { command_id: "create_new_workspace", params: { engine_type: engineType } }); }
   undo() { return this.t.request("command", { command_id: "undo", params: {} }); }
@@ -205,6 +234,8 @@ export class OmApi {
   setRuleAnchored(viewId: string, cellRef: any, expression: string) { return this.t.request("command", { command_id: "set_rule_anchored", params: { view_id: viewId, cell_ref: cellRef, expression } }); }
   deleteRuleAnchored(viewId: string, cellRef: any) { return this.t.request("command", { command_id: "delete_rule_anchored", params: { view_id: viewId, cell_ref: cellRef } }); }
   updateRule(ruleId: string, targets: any[], expression: string, isAnchored = false) { return this.t.request("command", { command_id: "update_rule", params: { rule_id: ruleId, targets, expression, is_anchored: isAnchored } }); }
+  /** Expression-only rule edit (both engines) — the Replace-with… ref rewrite. */
+  updateCellRule(ruleId: string, expression: string) { return this.t.request("command", { command_id: "update_cell_rule", params: { rule_id: ruleId, expression } }); }
   setRuleOrder(ruleIds: string[]) { return this.t.request("command", { command_id: "set_rule_order", params: { rule_ids: ruleIds } }); }
   setSelection(row: number, col: number, mode = "cell", anchorRow?: number, anchorCol?: number, selectedIndices?: any[], viewId?: string) { return this.t.request("command", { command_id: "set_selection", params: { row, col, mode, anchor_row: anchorRow ?? null, anchor_col: anchorCol ?? null, selected_indices: selectedIndices ?? [], view_id: viewId ?? null } }); }
   moveSelection(direction: string, amount = 1, viewId?: string) { return this.t.request("command", { command_id: "move_selection", params: { direction, amount, view_id: viewId ?? null } }); }
