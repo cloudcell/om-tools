@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.63
+
+- **Engine**: wasm @`403553e` (`cdcb85b`, provenance verified) — skill
+  alignment: mid-period DCF + view numbering.
+
 ## 0.1.62
 
 - **financial-model skill**: number view sheets `NN-CubeName` so they sort
