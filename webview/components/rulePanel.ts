@@ -289,8 +289,11 @@ export class RulePanel {
     // Select = pane focus + grid coverage marks (re-click clears). Quantrix:
     // clicking a formula line highlights "the cells that are affected by this
     // formula"; the latch flips to "rule" so cell-gesture suppression ends.
+    // detail>1 = the second click of a double-click — don't toggle the
+    // selection off underneath the edit the dblclick is about to open.
     const select = () => this.store.setRuleSelection(rule.id, this.gid);
-    row.addEventListener("click", select);
+    row.addEventListener("click", (e) => { if (e.detail <= 1) select(); });
+    row.addEventListener("dblclick", (e) => { e.preventDefault(); this.startRuleEdit(rule); });
     row.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(); }
     });
@@ -446,6 +449,12 @@ export class RulePanel {
     return (rule.is_anchored ? "$" : "") + lhs;
   }
 
+  /** Enter inline edit on a rule row — context-menu "Edit…" and row dblclick. */
+  private startRuleEdit(rule: RuleDTO) {
+    this.editingRuleId = rule.id;
+    this.panelEl && this.refresh(this.panelEl);
+  }
+
   /** Qt `_on_rule_edited`: split at the first "=", "$" marks an anchored rule, resolve the LHS, update_rule.
    *  Unchanged text sends nothing. */
   private async commitRuleEdit(rule: RuleDTO, text: string) {
@@ -484,7 +493,7 @@ export class RulePanel {
       item.addEventListener("click", () => { menu.remove(); fn(); });
       menu.appendChild(item);
     };
-    addItem("Edit…", () => { this.editingRuleId = rule.id; this.panelEl && this.refresh(this.panelEl); });
+    addItem("Edit…", () => this.startRuleEdit(rule));
     addItem("Delete", () => this.deleteRule(rule));
     addItem("Copy Rule", () => { try { navigator.clipboard.writeText(this.ruleToText(rule)); } catch {} });
     menu.style.left = e.clientX + "px";
