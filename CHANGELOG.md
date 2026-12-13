@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.62
+
+- **financial-model skill**: number view sheets `NN-CubeName` so they sort
+  in statement order; mid-period DCF convention, valuation date/stub,
+  position-anchored terminal rules, tranche depreciation.
+
 ## 0.1.61
 
 - **Error tracking**: `tombstones.omz` member, delete-consequence dialog,
