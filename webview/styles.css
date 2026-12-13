@@ -643,6 +643,21 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 .tree > .tree-node:has(> .tree-children) > .tree-row .tree-label { font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); }
 .tree-children { margin-left: 6px; }
 
+/* Problem badge — 8px red dot: tree rows get it at the icon's bottom-right,
+ * tabs at the tab's bottom-right corner. */
+.tree-row.has-problems .tree-icon { position: relative; }
+.tree-row.has-problems .tree-icon::after,
+.tab.has-problems::after {
+  content: "";
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ml-error);
+  box-shadow: 0 0 0 1px var(--panel-bg);
+}
+.tree-row.has-problems .tree-icon::after { right: -3px; bottom: -2px; }
+
 /* ---- View workspace tabs ---- */
 .tabbar {
   height: var(--tabbar-height);
@@ -676,6 +691,8 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 .tab.active { background: transparent; color: var(--name-badge-fg); border-bottom-color: var(--accent); font-weight: 500; }
 .tab .tab-close { font-size: 14px; color: var(--text-muted); width: 14px; text-align: center; }
 .tab .tab-close:hover { color: var(--error); }
+.tab.has-problems { position: relative; }
+.tab.has-problems::after { right: 3px; bottom: 3px; }
 
 /* ---- Pivot bar (legacy, kept for compat) ---- */
 .pivotbar {
@@ -1146,6 +1163,9 @@ body.rule-dragging, body.rule-dragging * { cursor: grabbing !important; user-sel
 .rule-row .rule-status { color: var(--text-muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rule-row .rule-text { flex: 1; font-family: var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rule-row .rule-anchored { color: var(--dirty); font-size: 10px; }
+/* "Go to Source Rule" lands here — the dead ref inside the expression is
+ *  underlined in error red so the offending literal is visible at a glance. */
+.rule-row .rule-src-mark { color: var(--error); text-decoration: underline; text-decoration-style: wavy; text-underline-offset: 2px; }
 .rule-row input.rule-edit { flex: 1; font-family: var(--font-mono); font-size: 12px; border: 1px solid var(--accent); padding: 1px 4px; }
 
 /* ---- Channel filter pills ---- */
@@ -1533,6 +1553,11 @@ table.matrix td.cell.rule-marker::before { content: ""; }
 .statusbar .sb-recalc:hover { filter: brightness(0.97); }
 .statusbar .sb-recalc:focus-visible { outline: 1px solid var(--selection); outline-offset: -1px; }
 .statusbar .sb-recalc.flash { animation: sbRecalcFlash 0.9s ease-out; }
+/* Error ledger pill — same chip shape as sb-recalc, error red (#c00).
+ * Button: click/Enter/Space jumps to the first error cell in the view. */
+.statusbar .sb-errors { font-family: ui-monospace, monospace; font-size: 11px; padding: 1px 8px; border-radius: 9px; border: 1px solid var(--ml-error); background: transparent; color: var(--ml-error); font-weight: 600; cursor: pointer; user-select: none; }
+.statusbar .sb-errors:hover { filter: brightness(0.97); background: var(--warn-bg); }
+.statusbar .sb-errors:focus-visible { outline: 1px solid var(--selection); outline-offset: -1px; }
 @keyframes sbRecalcFlash {
   0%, 45% { background: var(--warn-bg); border-color: var(--warn); box-shadow: 0 0 0 3px var(--warn-bg); }
   100% { background: transparent; box-shadow: none; }

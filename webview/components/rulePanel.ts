@@ -103,11 +103,53 @@ export class RulePanel {
   private applyRuleSelectionPaint(panel: HTMLElement) {
     const list = panel.querySelector(".rule-list") as HTMLElement | null;
     if (!list) return;
-    const selId = this.store.group(this.gid ?? this.store.state.focusedGroup)?.selectedRuleId ?? null;
+    const g = this.store.group(this.gid ?? this.store.state.focusedGroup);
+    const selId = g?.selectedRuleId ?? null;
     for (const row of list.querySelectorAll<HTMLElement>(".rule-row[data-rule-id]")) {
       row.classList.toggle("selected", row.dataset.ruleId === selId);
       row.classList.remove("cell-winner", "cell-claimant");
+      // Flatten any previous source-mark back to plain text (the surgical
+      // paint doesn't rebuild rule rows, so stale marks must be undone here).
+      const textEl = row.querySelector(".rule-text") as HTMLElement | null;
+      if (textEl && textEl.querySelector(".rule-src-mark")) textEl.textContent = textEl.textContent ?? "";
     }
+    this.applySourceJump(list);
+  }
+
+  /** Consume a pending "Go to Source Rule" jump when its row exists in the
+   *  list: scroll to it and mark the dead ref's span. Left pending when the
+   *  row isn't rendered yet (rules pane collapsed, different cube) so a later
+   *  refresh can still land it. */
+  private applySourceJump(list: HTMLElement) {
+    const g = this.store.group(this.gid ?? this.store.state.focusedGroup);
+    const jump = g?.ruleSourceJump;
+    if (!g || !jump) return;
+    const row = list.querySelector<HTMLElement>(`.rule-row[data-rule-id="${CSS.escape(jump.ruleId)}"]`);
+    const textEl = row?.querySelector(".rule-text") as HTMLElement | null;
+    if (!row || !textEl) return;
+    g.ruleSourceJump = undefined;
+    row.scrollIntoView({ block: "nearest" });
+    if (jump.span) this.markRuleTextSpan(jump.ruleId, textEl, jump.span);
+  }
+
+  /** Wrap the dead ref's byte span (UTF-8 offsets into rule.expression) in a
+   *  .rule-src-mark inside the rendered "LHS = expr" text. */
+  private markRuleTextSpan(ruleId: string, textEl: HTMLElement, span: [number, number]) {
+    const rule = this.store.state.rules.find((r) => r.id === ruleId);
+    if (!rule) return;
+    const prefix = `${this.ruleLhs(rule)} = `;
+    const exprBytes = new TextEncoder().encode(rule.expression);
+    const toChar = (byteOff: number) => new TextDecoder().decode(exprBytes.subarray(0, Math.max(0, Math.min(byteOff, exprBytes.length)))).length;
+    const start = prefix.length + toChar(span[0]);
+    const end = prefix.length + toChar(span[1]);
+    const text = textEl.textContent ?? "";
+    if (end <= start || end > text.length) return;
+    const before = document.createTextNode(text.slice(0, start));
+    const mark = el("span", { class: "rule-src-mark" }, [text.slice(start, end)]) as HTMLElement;
+    const after = document.createTextNode(text.slice(end));
+    textEl.textContent = "";
+    textEl.append(before, mark, after);
+    mark.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
   // ---- Rules tab ----
@@ -203,6 +245,7 @@ export class RulePanel {
     for (const x of shown) list.appendChild(this.renderRuleRow(x.rule, x.info, grp?.selectedRuleId ?? null, claimants, cellWinnerId));
     if (!shown.length) list.appendChild(el("div", { class: "muted", style: { padding: "8px" } }, [rules.length ? "No rules in the selected channels." : "No rules. Use the rule bar above to create one."]));
     content.appendChild(list);
+    this.applySourceJump(list);
   }
 
   private renderRuleRow(rule: RuleDTO, info: RuleInfo, selectedRuleId: string | null = null, claimants: Set<string> | null = null, cellWinnerId: string | null = null): HTMLElement {

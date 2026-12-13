@@ -5,6 +5,11 @@
 # engine/ exists so machines WITHOUT the ts_runtime checkout (CI, contributors)
 # still build a complete vsix. Re-run this whenever the engine changes, then
 # commit the result — engine/VERSION records which build it came from.
+#
+# Usage: tools/sync-engine.sh [--no-build]
+#   --no-build   Skip the ts_runtime rebuild — dist/ is already up to date
+#                (used by scripts/propagate-wasm.sh in om-engine-zig-dev so the
+#                checkout's .build_counter is bumped exactly once per release).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -16,7 +21,9 @@ fi
 
 # Build the checkout's own artifacts first so engine/ always matches a real
 # build, not whatever happened to be in its dist/.
-( cd "$TSR" && npm run build )
+if [[ "${1:-}" != "--no-build" ]]; then
+  ( cd "$TSR" && npm run build )
+fi
 
 OUT=engine
 mkdir -p "$OUT"

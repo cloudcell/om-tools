@@ -33,10 +33,34 @@ export class ModelBrowser {
       // moves the active-view highlight, done surgically.
       if (r === "selection" || r === "stats") return;
       if (r === "focus") { this.syncActiveRow(tree); return; }
+      if (r === "problems") { this.syncProblemBadges(tree); return; }
       this.refresh(tree);
     });
     this.refresh(tree);
     return panel;
+  }
+
+  /** Problem badges on cube + view rows — surgical like syncActiveRow: a
+   *  "problems" notify toggles `.has-problems` + tooltips without a tree
+   *  rebuild (rebuild loses scroll and collapse state). */
+  private syncProblemBadges(tree: HTMLElement) {
+    const label = (n: number) => `${n} problem${n === 1 ? "" : "s"}`;
+    for (const row of tree.querySelectorAll<HTMLElement>(".tree-row[data-cubeid]")) {
+      const cc = this.store.problemsForCube(row.dataset.cubeid!);
+      row.classList.toggle("has-problems", !!cc);
+      if (cc) row.title = label(cc.roots_count + cc.unknown_count);
+      else row.removeAttribute("title");
+    }
+    for (const row of tree.querySelectorAll<HTMLElement>(".tree-row[data-viewid]")) {
+      const cc = this.store.problemsForView(row.dataset.viewid!);
+      row.classList.toggle("has-problems", !!cc);
+      if (cc) {
+        const cubeId = this.store.state.views.find((v) => v.id === row.dataset.viewid)?.cube_id
+          ?? this.store.state.viewStates[row.dataset.viewid!]?.cubeId;
+        const name = this.store.state.cubes.find((c) => c.id === cubeId)?.name ?? cubeId ?? "";
+        row.title = `${label(cc.roots_count + cc.unknown_count)} in cube '${name}'`;
+      } else row.removeAttribute("title");
+    }
   }
 
   /** The view shown in the active tab gets a soft highlight — update it without
@@ -79,7 +103,16 @@ export class ModelBrowser {
     const cubeChildren = (cubeRoot as any)._children as HTMLElement;
     for (const cube of [...this.store.visibleCubes()].sort(ModelBrowser.byName)) {
       // Qt model_browser: cube nodes expand to their dimensions (cube_dim rows, in cube order).
-      const cubeNode = this.makeTreeNode(`${cube.name} (${cube.dimensions})`, kindIcon("cube"), true, () => this.cubeMenu(cube));
+      // Label-click navigates: open the cube's first view — creating one when
+      // it has none. Twisty keeps sole ownership of the dims expand. When the
+      // view→cube mapping is unknowable (engine without view_list.cube_id and
+      // no opened views) the label falls back to the old expand behavior.
+      const cubeNode = this.makeTreeNode(`${cube.name} (${cube.dimensions})`, kindIcon("cube"), true, () => this.cubeMenu(cube),
+        (toggle) => {
+          if (this.store.viewsForCube(cube.id).kind === "unknown") { toggle(); return; }
+          void this.store.openOrCreateViewForCube(cube.id);
+        });
+      (cubeNode.querySelector(":scope > .tree-row") as HTMLElement).dataset.cubeid = cube.id;
       const cubeNodeChildren = (cubeNode as any)._children as HTMLElement;
       // Collapsed by default; expansion is remembered across refresh() rebuilds.
       const cubeTwisty = cubeNode.querySelector(":scope > .tree-row .tree-twisty") as HTMLElement;
@@ -93,7 +126,6 @@ export class ModelBrowser {
         else this.expandedCubes.delete(cube.id);
       };
       cubeTwisty.addEventListener("click", syncExpanded);
-      (cubeNode.querySelector(":scope > .tree-row .tree-label") as HTMLElement).addEventListener("click", syncExpanded);
       const dimIds = this.store.cubeDimensionIds(cube.id);
       if (dimIds) {
         for (const dimId of dimIds) {
@@ -129,6 +161,7 @@ export class ModelBrowser {
       viewChildren.appendChild(viewNode);
     }
     tree.appendChild(viewRoot);
+    this.syncProblemBadges(tree);
   }
 
   /** Root branches default expanded; a collapsed root stays collapsed across
@@ -145,7 +178,7 @@ export class ModelBrowser {
     (node.querySelector(":scope > .tree-row .tree-label") as HTMLElement).addEventListener("click", sync);
   }
 
-  private makeTreeNode(label: string, icon: string | HTMLElement, expandable: boolean, onContext?: () => void): HTMLElement {
+  private makeTreeNode(label: string, icon: string | HTMLElement, expandable: boolean, onContext?: () => void, onLabel?: (toggle: () => void) => void): HTMLElement {
     const node = el("div", { class: "tree-node" });
     const row = el("div", { class: "tree-row" });
     const toggle = expandable ? el("span", { class: "tree-twisty" }, ["▸"]) : el("span", { class: "tree-twisty" }, [""]);
@@ -168,7 +201,7 @@ export class ModelBrowser {
       };
       toggle.textContent = "▾";
       toggle.addEventListener("click", (e) => { e.stopPropagation(); toggleFn(); });
-      text.addEventListener("click", () => toggleFn());
+      text.addEventListener("click", () => { if (onLabel) onLabel(toggleFn); else toggleFn(); });
       (node as any)._children = children;
     }
     if (onContext) row.addEventListener("contextmenu", (e) => {

@@ -92,6 +92,15 @@ export class StatusBar {
     const recalcTxt = el("span", {}, [""]);
     recalcPill.appendChild(recalcDot);
     recalcPill.appendChild(recalcTxt);
+    // `⚠ N problems` — error ledger readout (engine `error_count` query,
+    // view-scan fallback on engines without it). Hidden at zero; click or
+    // Enter/Space jumps to the first error cell in the loaded view.
+    const errPill = el("span", { class: "sb-section sb-errors", style: { display: "none" }, role: "button", tabindex: "0" }, [""]);
+    errPill.addEventListener("click", () => void this.store.jumpToErrorCell());
+    errPill.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void this.store.jumpToErrorCell(); }
+    });
+    const errSep = el("span", { class: "sb-sep", style: { display: "none" } }, ["|"]);
     const sep0 = el("span", { class: "sb-sep" }, ["|"]);
     const focusPath = el("span", { class: "sb-section" }, ["OM Core"]);
     const sep1 = el("span", { class: "sb-sep" }, ["|"]);
@@ -156,6 +165,8 @@ export class StatusBar {
 
     bar.appendChild(recalcPill);
     bar.appendChild(sep0);
+    bar.appendChild(errPill);
+    bar.appendChild(errSep);
     bar.appendChild(focusPath);
     bar.appendChild(sep1);
     bar.appendChild(cellAddr);
@@ -214,13 +225,86 @@ export class StatusBar {
         navMode.textContent = "nav: —";
       }
       stats.textContent = this.statsText();
+      this.refreshErrors(errPill, errSep);
       file.textContent = this.store.fileName();
       file.title = s.filePath || "Not saved to a file yet";
       dirty.textContent = s.dirty ? "● unsaved" : "";
       showVersions();
     });
     showVersions();
+    this.refreshErrors(errPill, errSep, true);
 
     return bar;
+  }
+
+  // ---- Error ledger pill ----
+  private errInflight = false;
+  private errAgain = false;
+  private errTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Poll `error_count` on cell-affecting notifies — soft reasons (selection,
+   *  rule-selection, focus, stats, scroll) can never change cell values.
+   *  In-flight dedupe + a short trailing debounce keep rapid edit bursts
+   *  from flooding the engine without ever dropping the last refresh. */
+  private refreshErrors(pill: HTMLElement, sep: HTMLElement, force = false) {
+    const reason = this.store.notifyReason;
+    if (!force && (reason === "selection" || reason === "rule-selection" || reason === "focus" || reason === "stats" || reason === "scroll" || reason === "view-layout" || reason === "problems")) return;
+    if (this.errInflight) { this.errAgain = true; return; }
+    if (!force) {
+      // Trailing debounce: non-force calls never poll directly — they arm
+      // one 400ms timer that coalesces the burst and always lands the last
+      // refresh (no dropped poll, no flood).
+      if (this.errTimer == null) {
+        this.errTimer = setTimeout(() => { this.errTimer = null; this.refreshErrors(pill, sep, true); }, 400);
+      }
+      return;
+    }
+    if (this.errTimer) { clearTimeout(this.errTimer); this.errTimer = null; }
+    this.errInflight = true;
+    this.store.api.errorCount().then((res) => {
+      this.errInflight = false;
+      if (this.errAgain) { this.errAgain = false; this.refreshErrors(pill, sep); return; }
+      // Per-cube census → browser/tab badges (its own "problems" notify —
+      // the reason is in this poll's skip set, no feedback loop). Engines
+      // without by_cube degrade to flagging the focused view when its
+      // loaded cells show errors.
+      const dv = this.store.viewOf();
+      const dh = this.store.firstErrorCell();
+      this.store.setProblemCubes(res?.by_cube, dh && dv ? { viewId: dv.viewId, count: dh.count } : null);
+      if (res) {
+        // Ledger path: N counts root causes (attributed + unattributed),
+        // not affected cells — "1 problem (3 rules)": the cause is primary,
+        // the affected-rule count shows the repair scope.
+        // Ledger path: N counts root causes (attributed + unattributed),
+        // not affected cells — "1 problem (3 rules)": the cause is primary,
+        // the affected-rule count shows the repair scope.
+        const problems = res.roots_count + res.unknown_count;
+        const rules = res.affected_rules_count ?? 0;
+        const show = problems > 0;
+        pill.style.display = show ? "" : "none";
+        sep.style.display = show ? "" : "none";
+        if (show) {
+          const cells = res.error_cells_count;
+          pill.textContent = `⚠ ${problems} problem${problems === 1 ? "" : "s"}`
+            + (rules > 0 ? ` (${rules} rule${rules === 1 ? "" : "s"})` : "");
+          pill.title = `${problems} problem${problems === 1 ? "" : "s"}`
+            + (rules > 0 ? ` · ${rules} affected rule${rules === 1 ? "" : "s"}` : "")
+            + ` · ${cells} affected cell${cells === 1 ? "" : "s"}`
+            + (res.truncated ? " · count truncated" : "")
+            + " — jump to first error cell";
+        }
+      } else {
+        // Fallback for engines without `error_count`: count error cells in
+        // the loaded view — honest about being view-scoped.
+        const hit = dh;
+        const show = !!hit;
+        pill.style.display = show ? "" : "none";
+        sep.style.display = show ? "" : "none";
+        if (hit) {
+          pill.textContent = `⚠ ${hit.count} problem${hit.count === 1 ? "" : "s"}`;
+          pill.title = `${hit.count} error${hit.count === 1 ? "" : "s"} in this view — jump to first error cell`;
+        }
+      }
+    }).catch(() => { this.errInflight = false; });
   }
 }

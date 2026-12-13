@@ -13,11 +13,21 @@ export class MatrixGrid {
   private tableEl: HTMLTableElement | null = null;
 
   render(): HTMLElement {
-    this.store.subscribe(() => { if (this.store.notifyReason !== "focus" && this.store.notifyReason !== "stats") this.refresh(); });
+    this.store.subscribe(() => {
+      const r = this.store.notifyReason;
+      if (r === "problems") { this.syncProblemBadges(); return; }
+      if (r !== "focus" && r !== "stats") this.refresh();
+    });
     this.refresh();
     // keyboard handler on the root
     this.root.addEventListener("keydown", (e) => this.onKeyDown(e));
     return this.root;
+  }
+
+  private syncProblemBadges() {
+    for (const t of this.root.querySelectorAll<HTMLElement>(".tab[data-view-id]")) {
+      t.classList.toggle("has-problems", !!this.store.problemsForView(t.dataset.viewId!));
+    }
   }
 
   // Public methods for external access (toolbar, menus)
@@ -30,10 +40,11 @@ export class MatrixGrid {
     // tab bar
     const tabbar = el("div", { class: "tabbar" });
     for (const tab of this.store.state.openTabs) {
-      const t = el("div", { class: "tab" + (tab.viewId === this.store.state.activeTab ? " active" : "") }, [
+      const t = el("div", { class: "tab" + (tab.viewId === this.store.state.activeTab ? " active" : "") + (this.store.problemsForView(tab.viewId) ? " has-problems" : "") }, [
         document.createTextNode(tab.viewName),
         el("span", { class: "tab-close", title: "Close", onclick: (e: Event) => { e.stopPropagation(); this.closeTab(tab.viewId); } }, ["×"]),
       ]);
+      t.dataset.viewId = tab.viewId;
       t.addEventListener("click", () => { this.store.state.activeTab = tab.viewId; this.store.loadView(tab.viewId); });
       tabbar.appendChild(t);
     }
@@ -58,6 +69,11 @@ export class MatrixGrid {
     }
     this.tableEl = this.buildTable();
     gridMount.appendChild(this.tableEl);
+    if (v.revealCell) {
+      v.revealCell = false;
+      const sel = this.tableEl.querySelector("td.selected");
+      if (sel) sel.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
   }
 
   private buildTable(): HTMLTableElement {
@@ -111,6 +127,12 @@ export class MatrixGrid {
     const parts = [`addr: ${cell.addr.join("|")}`, `kind: ${cell.kind}`, `source: ${cell.explain?.source || "empty"}`];
     if (cell.explain?.rule_body) parts.push(`rule: ${cell.explain.rule_body}`);
     if (cell.explain?.error) parts.push(`error: ${cell.explain.error}`);
+    const es = cell.explain?.error_source;
+    if (es) {
+      parts.push(es.component_name
+        ? `cause: ${es.component_kind || "object"} "${es.component_name}" ${es.detail || "unavailable"}`
+        : `cause: dead reference "${es.ref_text || "?"}"`);
+    }
     return parts.join("\n");
   }
 
@@ -408,6 +430,10 @@ export class MatrixGrid {
     if (axis === "cell") {
       addItem("Edit Cell", () => this.startEdit(v.selectedRow, v.selectedCol));
       addItem("Clear Override", () => this.store.clearSelectedCells());
+      const errSrc = v.cells?.cells?.[v.selectedRow * v.colKeys.length + v.selectedCol]?.explain?.error_source;
+      if (errSrc) {
+        addItem("Go to Source Rule", () => this.store.goToErrorSource(errSrc.rule_id!, errSrc.span), !!errSrc.rule_id);
+      }
       addItem("Set Rule…", () => {
         const text = prompt(`Set Value or Rule (${SET_RULE_PLACEHOLDER}):`);
         if (text) this.store.applyInput(text);

@@ -245,6 +245,26 @@ const NOT_IN_MVP: Pick<MenuItem, "disabled" | "title"> = { disabled: true, title
  *  menu bar + toolbar (top); left docks (Model Browser, Info, Format);
  *  center view workspace with rule bar; right docks (Performance, Timeline);
  *  bottom rule panel; status bar. Mirrors lib_gui/app.py MainWindow. */
+/** Replace `Dim.Old`/`Dim:Old`/bare `Old` occurrences of the deleted item
+ *  names with the chosen substitute — mirrors the engine's rename rewrite
+ *  (Phase-1c: `.`/`:`/`[`-preceded tokens are not bare hits). */
+function substituteDeletedItems(expression: string, dimName: string, oldNames: string[], newName: string): string {
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let out = expression;
+  for (const old of oldNames) {
+    if (!old || old === newName) continue;
+    // Qualified: Dim.Old / Dim:Old
+    const qual = new RegExp(`(${esc(dimName)}[.:])${esc(old)}(?![\\w%])`, "g");
+    out = out.replace(qual, `$1${newName}`);
+    // Bare Old — not when qualified already handled above: the qualifier
+    // prefix is consumed by the first pass, so what remains preceded by
+    // `.`, `:` or `[` is a different dim's same-named item (skip those).
+    const bare = new RegExp(`(?<![.:\\[])(?<![\\w%])${esc(old)}(?![\\w%])`, "g");
+    out = out.replace(bare, newName);
+  }
+  return out;
+}
+
 export class AppShell {
   constructor(private store: Store, private opts: { preserveDocumentTitle?: boolean } = {}) {
     this.actions = new ModelActions(store);
@@ -1338,7 +1358,9 @@ export class AppShell {
     const session = this.store.captureSession(currentTheme());
     session.model = { bundle: BUNDLE_MODEL_MEMBER };
     const vp = this.store.captureViewPrefs();
-    const bytes = await makeBundle(new TextEncoder().encode(snap.json), JSON.stringify(session, null, 2), vp ? JSON.stringify(vp) : null);
+    const tmb = await this.store.api.serializeTombstones();
+    const tmbJson = tmb?.tombstones?.length ? JSON.stringify({ tombstones: tmb.tombstones }) : null;
+    const bytes = await makeBundle(new TextEncoder().encode(snap.json), JSON.stringify(session, null, 2), vp ? JSON.stringify(vp) : null, tmbJson);
     // Workspace bundles always default to OM_Workspace_<ts>.omz — a fixed
     // name collides on every save and a model-derived name misdescribes
     // the bundle (model + session, not the model file).
@@ -1387,7 +1409,9 @@ export class AppShell {
         const s = JSON.parse(json) as SessionDescriptor;
         s.model = { bundle: BUNDLE_MODEL_MEMBER };
         const vp = this.store.captureViewPrefs();
-        const bytes = await makeBundle(new TextEncoder().encode(snap.json), JSON.stringify(s, null, 2), vp ? JSON.stringify(vp) : null);
+        const tmb = await this.store.api.serializeTombstones();
+        const tmbJson = tmb?.tombstones?.length ? JSON.stringify({ tombstones: tmb.tombstones }) : null;
+        const bytes = await makeBundle(new TextEncoder().encode(snap.json), JSON.stringify(s, null, 2), vp ? JSON.stringify(vp) : null, tmbJson);
         const res = await this.store.api.saveBinaryFile(suggested.replace(/\.omsession\.json$/i, "") + BUNDLE_EXT, bytes).catch(() => null);
         if (res?.downloaded)
           await alertDialog("Saved to Downloads", "Your browser doesn't support choosing a save location — the bundle was downloaded to your default Downloads folder.");
@@ -1553,7 +1577,62 @@ export class AppShell {
       `Affected cubes (${impact.cube_count}) and data cells to be deleted (${impact.total_data_cell_count} total):\n${cubeLines}\n\n` +
       `Rules to be affected (${impact.total_affected_rules} total):\n${ruleLines}\n\n` +
       `Note: Rules referencing deleted items will show #REF! errors.`;
-    if (!(await confirmDialog("Delete Dimension Items", message, "Delete", true))) return;
+
+    // M1 consequence dialog (error-tracking MVP): when rules reference the
+    // deleted items the confirm gains View-references / Replace-with… paths;
+    // a clean delete keeps the plain confirm.
+    const ruleCount = impact.total_affected_rules ?? 0;
+    if (ruleCount > 0) {
+      const details = impact.affected_rule_details ?? [];
+      for (;;) {
+        const choice = await choiceDialog("Delete Dimension Items", message, [
+          { label: "Delete anyway", value: "delete", kind: "destructive" },
+          { label: "View references…", value: "refs" },
+          { label: "Replace with…", value: "replace" },
+          { label: "Cancel", value: "cancel" },
+        ], "cancel");
+        if (choice === "refs") {
+          const lines = details.slice(0, 24).map((d) =>
+            `- ${d.rule_id} [${d.via ?? "mask"}]: ${d.expression}`).join("\n");
+          const more = details.length > 24 ? `\n- … and ${ruleCount - 24} more` : (impact.rule_details_truncated ? `\n- … (${ruleCount} total)` : "");
+          await alertDialog("Rules referencing deleted items",
+            (lines || "- no rule details reported") + more);
+          continue;
+        }
+        if (choice === "replace") {
+          // Substitute a surviving item for the deleted ones in every affected
+          // rule (expression-only update_cell_rule), then delete. Substituting
+          // one item for many is the "keep rules alive" answer — the user
+          // picked the replacement, so nothing changes silently.
+          const dd = await this.store.api.dimensionDetail(dimId).catch(() => null);
+          const survivors = (dd?.items ?? []).filter((it) => !deleteIds.includes(it.id));
+          if (!survivors.length) { await alertDialog("Replace with…", "No other items in this dimension to substitute."); continue; }
+          const picked = await pickDialog("Replace references with", survivors.map((it) => it.name));
+          if (picked == null) continue;
+          const newName = picked;
+          let edited = 0;
+          for (const d of details) {
+            const expr = d.expression;
+            if (!expr) continue;
+            const sub = substituteDeletedItems(expr, impact.dim_name, names, newName);
+            if (sub === expr) continue;
+            try { await this.store.api.updateCellRule(d.rule_id, sub); edited += 1; }
+            catch (e: any) {
+              await alertDialog("Replace with…", `Rule ${d.rule_id}: ${e?.message || e}`);
+              continue;
+            }
+          }
+          if (!edited) { await alertDialog("Replace with…", "No rule expressions could be rewritten."); continue; }
+          // Substituted rules survive — delete proceeds with the remaining
+          // (mask-only or unreported) references still breaking.
+          break;
+        }
+        if (choice !== "delete") return; // cancel / escape
+        break;
+      }
+    } else {
+      if (!(await confirmDialog("Delete Dimension Items", message, "Delete", true))) return;
+    }
 
     try {
       await this.store.mutationWindow(async () => {

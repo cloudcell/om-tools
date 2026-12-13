@@ -425,6 +425,7 @@ export class MultilevelGrid {
     this.store.subscribe(() => {
       const reason = this.store.notifyReason;
       if (reason === "selection") this.updateSelectionPaint();
+      else if (reason === "problems") this.syncProblemBadges();
       else if (reason !== "focus" && reason !== "stats") this.refresh();
     });
     // Collapse state is dimId-keyed — stale keys can't collide across
@@ -457,7 +458,7 @@ export class MultilevelGrid {
     const tabbar = el("div", { class: "tabbar" });
     tabbar.dataset.gid = gid;
     for (const tab of grpTabs) {
-      const t = el("div", { class: "tab" + (tab.viewId === grpActive ? " active" : ""), ...(tab.viewId === grpActive ? { "data-tour": "view-tab" } : {}) }, []);
+      const t = el("div", { class: "tab" + (tab.viewId === grpActive ? " active" : "") + (this.store.problemsForView(tab.viewId) ? " has-problems" : ""), ...(tab.viewId === grpActive ? { "data-tour": "view-tab" } : {}) }, []);
       t.dataset.viewId = tab.viewId;
       t.append(
         document.createTextNode(tab.viewName),
@@ -1927,6 +1928,12 @@ export class MultilevelGrid {
     const parts = [`addr: ${cell.addr.join("|")}`, `kind: ${cell.kind}`, `source: ${cell.explain?.source || "empty"}`];
     if (cell.explain?.rule_body) parts.push(`rule: ${cell.explain.rule_body}`);
     if (cell.explain?.error) parts.push(`error: ${cell.explain.error}`);
+    const es = cell.explain?.error_source;
+    if (es) {
+      parts.push(es.component_name
+        ? `cause: ${es.component_kind || "object"} "${es.component_name}" ${es.detail || "unavailable"}`
+        : `cause: dead reference "${es.ref_text || "?"}"`);
+    }
     return parts.join("\n");
   }
 
@@ -1936,6 +1943,15 @@ export class MultilevelGrid {
    *  changed and move the current-cell indicator — no DOM rebuild. Runs on
    *  notify("selection") instead of refresh(); a click repaints ~2 nodes
    *  instead of recreating the whole grid (~500ms on large views). */
+  /** "problems" notify → toggle tab badges only — the tabbar builds inside
+   *  refresh(), so a soft reason alone would never repaint them, but a full
+   *  refresh on every poll is a churn storm. */
+  private syncProblemBadges() {
+    for (const t of this.root.querySelectorAll<HTMLElement>(".tab[data-view-id]")) {
+      t.classList.toggle("has-problems", !!this.store.problemsForView(t.dataset.viewId!));
+    }
+  }
+
   private updateSelectionPaint() {
     const v = this.store.viewOf(this.gid);
     if (!v) return;
@@ -1972,6 +1988,7 @@ export class MultilevelGrid {
       node.style.background = want ? COLORS.selBg : COLORS.headerBg;
       node.style.color = want ? COLORS.selFg : COLORS.headerFg;
     }
+    if (v.revealCell) { v.revealCell = false; this.scrollToSelection(); }
     for (const [c, node] of this.selPaintColHeaders) {
       const want = this.isColSelected(c);
       if (node.classList.contains("selected") === want) continue;
@@ -3865,6 +3882,11 @@ export class MultilevelGrid {
       if (hasRow || hasCol) addSep();
       addItem("Edit Cell", () => this.startEdit(this.selRow, this.selCol));
       addItem("Clear Override", () => this.store.clearActiveOverride(this.gid), this.store.activeCell(this.gid)?.explain?.source === "override");
+      const errSrc = this.store.activeCell(this.gid)?.explain?.error_source;
+      if (errSrc) {
+        addItem("Go to Source Rule", () => this.store.goToErrorSource(errSrc.rule_id!, errSrc.span, this.gid),
+          !!errSrc.rule_id, "Select the rule whose dead reference produced this error");
+      }
       addItem("Set Rule…", async () => {
         const text = await inputDialog("Set Value or Rule", "", SET_RULE_PLACEHOLDER);
         if (text) this.store.applyInput(text, undefined, this.gid);
