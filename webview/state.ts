@@ -1321,16 +1321,144 @@ export class Store {
     return count ? { row: firstRow, col: firstCol, count } : null;
   }
 
-  /** Problems-pill click: select the first error cell in the loaded view and
-   *  flag it for scroll-into-view on the next selection paint. */
-  jumpToErrorCell(gid?: string): boolean {
+  /** Per-cube problem census — stored verbatim from `error_count.by_cube` so
+   *  views added after a poll still flag correctly (a map lookup, not a
+   *  precomputed set). Cleared on workspace load (resetWorkspaceUi). */
+  problemCubes = new Map<string, { roots_count: number; affected_rules_count: number; error_cells_count: number; unknown_count: number }>();
+  /** Engines without `by_cube` degrade to the pill's "this view" semantics:
+   *  the focused view flags when its loaded cell_range has error cells
+   *  (viewId → error cell count). Cleared whenever by_cube is present. */
+  private degradedProblemViews = new Map<string, number>();
+  /** Cubes with a view creation in flight — a second click during
+   *  `create_view` must not double-create (name uniqueness reads
+   *  state.views, which lags the in-flight call). */
+  private creatingViews = new Set<string>();
+
+  /** Poll resolution → badge state. Dedicated "problems" reason: the badge
+   *  consumers (browser rows, view tabs) paint it surgically, and grids +
+   *  the pill's own poll list it in their skip sets. Skips the notify when
+   *  nothing changed — poll bursts aren't a repaint storm. */
+  setProblemCubes(byCube?: Record<string, { roots_count: number; affected_rules_count: number; error_cells_count: number; unknown_count: number }> | null, degradedView?: { viewId: string; count: number } | null) {
+    const next = new Map(Object.entries(byCube ?? {}));
+    const sameMap = next.size === this.problemCubes.size && [...next].every(([k, v]) => {
+      const c = this.problemCubes.get(k);
+      return !!c && c.roots_count === v.roots_count && c.affected_rules_count === v.affected_rules_count
+        && c.error_cells_count === v.error_cells_count && c.unknown_count === v.unknown_count;
+    });
+    const nextDeg = new Map<string, number>();
+    if (byCube === undefined && degradedView && degradedView.count > 0) nextDeg.set(degradedView.viewId, degradedView.count);
+    const sameDeg = nextDeg.size === this.degradedProblemViews.size && [...nextDeg].every(([k, v]) => this.degradedProblemViews.get(k) === v);
+    if (sameMap && sameDeg) return;
+    this.problemCubes = next;
+    this.degradedProblemViews = nextDeg;
+    this.notify("problems");
+  }
+
+  problemsForCube(cubeId: string) {
+    const cc = this.problemCubes.get(cubeId);
+    return cc && (cc.roots_count + cc.unknown_count + cc.error_cells_count) > 0 ? cc : null;
+  }
+
+  problemsForView(viewId: string) {
+    const cubeId = this.state.views.find((v) => v.id === viewId)?.cube_id ?? this.state.viewStates[viewId]?.cubeId;
+    const cc = cubeId ? this.problemsForCube(cubeId) : null;
+    if (cc) return cc;
+    const deg = this.degradedProblemViews.get(viewId);
+    return deg ? { roots_count: deg, affected_rules_count: 0, error_cells_count: deg, unknown_count: 0 } : null;
+  }
+
+  /** A cube's views — three-state because "none" is only trustworthy when
+   *  the view→cube mapping exists at all: an engine whose view_list lacks
+   *  cube_id AND with no opened views (no viewStates backfill) leaves every
+   *  view unmapped → "unknown" — degrade, never create on a guess. */
+  viewsForCube(cubeId: string): { kind: "views"; list: ViewSummary[] } | { kind: "none" } | { kind: "unknown" } {
+    const views = this.visibleViews();
+    if (!views.length) return { kind: "none" };
+    const anyMapped = views.some((v) => v.cube_id != null || this.state.viewStates[v.id]?.cubeId);
+    if (!anyMapped) return { kind: "unknown" };
+    const list = views.filter((v) => (v.cube_id ?? this.state.viewStates[v.id]?.cubeId) === cubeId);
+    return list.length ? { kind: "views", list } : { kind: "none" };
+  }
+
+  private uniqueViewName(base: string): string {
+    const taken = new Set(this.state.views.map((v) => v.name.toLowerCase()));
+    if (!taken.has(base.toLowerCase())) return base;
+    for (let i = 2; ; i++) {
+      const n = `${base} ${i}`;
+      if (!taken.has(n.toLowerCase())) return n;
+    }
+  }
+
+  /** Open the cube's first (name-sorted, visible) view — or create a default
+   *  view when it has none ("View of {name}", suffixed until unique). Null
+   *  on unknown mapping (old engine) or a create failure — callers degrade,
+   *  never act on a guess. */
+  async openOrCreateViewForCube(cubeId: string): Promise<{ viewId: string; viewName: string } | null> {
+    const r = this.viewsForCube(cubeId);
+    if (r.kind === "unknown") return null;
+    if (r.kind === "views") {
+      const v = [...r.list].sort((a, b) => a.name.localeCompare(b.name))[0];
+      await this.openView(v.id, v.name);
+      return { viewId: v.id, viewName: v.name };
+    }
+    if (this.creatingViews.has(cubeId)) return null;
+    this.creatingViews.add(cubeId);
+    try {
+      const cube = this.state.cubes.find((c) => c.id === cubeId);
+      let detail;
+      try { detail = await this.api.cubeDetail(cubeId); }
+      catch (e: any) { await alertDialog("Open Cube", e?.message || String(e)); return null; }
+      const user: string[] = (detail?.dimension_ids || []).filter((d: string) => d !== "@");
+      const name = this.uniqueViewName(`View of ${cube?.name ?? cubeId}`);
+      let res;
+      try { res = await this.api.createView(name, cubeId, user.length ? [user[0]] : [], user[1] ? [user[1]] : [], ["@", ...user.slice(2)]); }
+      catch (e: any) { await alertDialog("Create View", e?.message || String(e)); return null; }
+      if (!res?.id) return null;
+      await this.afterStructureChange({ viewId: res.id, viewName: name });
+      return { viewId: res.id, viewName: name };
+    } finally {
+      this.creatingViews.delete(cubeId);
+    }
+  }
+
+  /** Problems-pill click: select the first error cell — in the loaded view
+   *  when it has one; else probe flagged views (name-sorted like the
+   *  browser) until one shows an error (a flagged view can still open
+   *  clean — page pins hide cells); else a flagged cube with no view gets
+   *  one created and jumped to. */
+  async jumpToErrorCell(gid?: string): Promise<boolean> {
     const v = this.viewOf(gid);
     const hit = this.firstErrorCell(gid);
-    if (!v || !hit) return false;
-    const vr = this.visualRowIndex(v, hit.row), vc = this.visualColIndex(v, hit.col);
+    if (v && hit) {
+      const vr = this.visualRowIndex(v, hit.row), vc = this.visualColIndex(v, hit.col);
+      if (vr >= 0 && vc >= 0) { v.revealCell = true; this.setSelection(vr, vc, gid); return true; }
+    }
+    const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
+    for (const vw of this.visibleViews().filter((x) => this.problemsForView(x.id)).sort(byName)) {
+      await this.openView(vw.id, vw.name);
+      if (this.jumpInLoadedView(vw.id)) return true;
+    }
+    for (const cube of this.visibleCubes().filter((c) => this.problemsForCube(c.id)).sort(byName)) {
+      if (this.viewsForCube(cube.id).kind !== "none") continue;
+      const made = await this.openOrCreateViewForCube(cube.id);
+      if (made && this.jumpInLoadedView(made.viewId)) return true;
+    }
+    return false;
+  }
+
+  private jumpInLoadedView(viewId: string): boolean {
+    const v = this.state.viewStates[viewId];
+    if (!v?.cells || !v.colKeys.length) return false;
+    const cols = v.colKeys.length;
+    let row = -1, col = -1;
+    v.cells.cells.forEach((c, i) => {
+      if (c.kind === "error" && row < 0) { row = Math.floor(i / cols); col = i % cols; }
+    });
+    if (row < 0) return false;
+    const vr = this.visualRowIndex(v, row), vc = this.visualColIndex(v, col);
     if (vr < 0 || vc < 0) return false;
     v.revealCell = true;
-    this.setSelection(vr, vc, gid);
+    this.setSelection(vr, vc, this.groupForView(viewId) ?? undefined);
     return true;
   }
 
@@ -1737,6 +1865,8 @@ export class Store {
     this.dimCache.clear();
     this.cubeCache.clear();
     this.viewPrefsByView = {};
+    this.problemCubes.clear();
+    this.degradedProblemViews.clear();
     Object.assign(this.state, {
       selectionStats: {}, filePath, dirty: false, pendingEditsWhileUntracked: 0,
       viewGroups: [{ id: "g0", tabs: [], activeTab: null, rulesOpen: true, rulesCollapsed: false }],

@@ -425,6 +425,7 @@ export class MultilevelGrid {
     this.store.subscribe(() => {
       const reason = this.store.notifyReason;
       if (reason === "selection") this.updateSelectionPaint();
+      else if (reason === "problems") this.syncProblemBadges();
       else if (reason !== "focus" && reason !== "stats") this.refresh();
     });
     // Collapse state is dimId-keyed — stale keys can't collide across
@@ -457,7 +458,7 @@ export class MultilevelGrid {
     const tabbar = el("div", { class: "tabbar" });
     tabbar.dataset.gid = gid;
     for (const tab of grpTabs) {
-      const t = el("div", { class: "tab" + (tab.viewId === grpActive ? " active" : ""), ...(tab.viewId === grpActive ? { "data-tour": "view-tab" } : {}) }, []);
+      const t = el("div", { class: "tab" + (tab.viewId === grpActive ? " active" : "") + (this.store.problemsForView(tab.viewId) ? " has-problems" : ""), ...(tab.viewId === grpActive ? { "data-tour": "view-tab" } : {}) }, []);
       t.dataset.viewId = tab.viewId;
       t.append(
         document.createTextNode(tab.viewName),
@@ -1942,6 +1943,15 @@ export class MultilevelGrid {
    *  changed and move the current-cell indicator — no DOM rebuild. Runs on
    *  notify("selection") instead of refresh(); a click repaints ~2 nodes
    *  instead of recreating the whole grid (~500ms on large views). */
+  /** "problems" notify → toggle tab badges only — the tabbar builds inside
+   *  refresh(), so a soft reason alone would never repaint them, but a full
+   *  refresh on every poll is a churn storm. */
+  private syncProblemBadges() {
+    for (const t of this.root.querySelectorAll<HTMLElement>(".tab[data-view-id]")) {
+      t.classList.toggle("has-problems", !!this.store.problemsForView(t.dataset.viewId!));
+    }
+  }
+
   private updateSelectionPaint() {
     const v = this.store.viewOf(this.gid);
     if (!v) return;

@@ -96,9 +96,9 @@ export class StatusBar {
     // view-scan fallback on engines without it). Hidden at zero; click or
     // Enter/Space jumps to the first error cell in the loaded view.
     const errPill = el("span", { class: "sb-section sb-errors", style: { display: "none" }, role: "button", tabindex: "0" }, [""]);
-    errPill.addEventListener("click", () => this.store.jumpToErrorCell());
+    errPill.addEventListener("click", () => void this.store.jumpToErrorCell());
     errPill.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); this.store.jumpToErrorCell(); }
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void this.store.jumpToErrorCell(); }
     });
     const errSep = el("span", { class: "sb-sep", style: { display: "none" } }, ["|"]);
     const sep0 = el("span", { class: "sb-sep" }, ["|"]);
@@ -248,7 +248,7 @@ export class StatusBar {
    *  from flooding the engine without ever dropping the last refresh. */
   private refreshErrors(pill: HTMLElement, sep: HTMLElement, force = false) {
     const reason = this.store.notifyReason;
-    if (!force && (reason === "selection" || reason === "rule-selection" || reason === "focus" || reason === "stats" || reason === "scroll" || reason === "view-layout")) return;
+    if (!force && (reason === "selection" || reason === "rule-selection" || reason === "focus" || reason === "stats" || reason === "scroll" || reason === "view-layout" || reason === "problems")) return;
     if (this.errInflight) { this.errAgain = true; return; }
     if (!force) {
       // Trailing debounce: non-force calls never poll directly — they arm
@@ -264,7 +264,17 @@ export class StatusBar {
     this.store.api.errorCount().then((res) => {
       this.errInflight = false;
       if (this.errAgain) { this.errAgain = false; this.refreshErrors(pill, sep); return; }
+      // Per-cube census → browser/tab badges (its own "problems" notify —
+      // the reason is in this poll's skip set, no feedback loop). Engines
+      // without by_cube degrade to flagging the focused view when its
+      // loaded cells show errors.
+      const dv = this.store.viewOf();
+      const dh = this.store.firstErrorCell();
+      this.store.setProblemCubes(res?.by_cube, dh && dv ? { viewId: dv.viewId, count: dh.count } : null);
       if (res) {
+        // Ledger path: N counts root causes (attributed + unattributed),
+        // not affected cells — "1 problem (3 rules)": the cause is primary,
+        // the affected-rule count shows the repair scope.
         // Ledger path: N counts root causes (attributed + unattributed),
         // not affected cells — "1 problem (3 rules)": the cause is primary,
         // the affected-rule count shows the repair scope.
@@ -286,7 +296,7 @@ export class StatusBar {
       } else {
         // Fallback for engines without `error_count`: count error cells in
         // the loaded view — honest about being view-scoped.
-        const hit = this.store.firstErrorCell();
+        const hit = dh;
         const show = !!hit;
         pill.style.display = show ? "" : "none";
         sep.style.display = show ? "" : "none";

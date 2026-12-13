@@ -643,6 +643,21 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 .tree > .tree-node:has(> .tree-children) > .tree-row .tree-label { font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); }
 .tree-children { margin-left: 6px; }
 
+/* Problem badge — 8px red dot: tree rows get it at the icon's bottom-right,
+ * tabs at the tab's bottom-right corner. */
+.tree-row.has-problems .tree-icon { position: relative; }
+.tree-row.has-problems .tree-icon::after,
+.tab.has-problems::after {
+  content: "";
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ml-error);
+  box-shadow: 0 0 0 1px var(--panel-bg);
+}
+.tree-row.has-problems .tree-icon::after { right: -3px; bottom: -2px; }
+
 /* ---- View workspace tabs ---- */
 .tabbar {
   height: var(--tabbar-height);
@@ -676,6 +691,8 @@ body.splitter-dragging-y, body.splitter-dragging-y * { cursor: row-resize !impor
 .tab.active { background: transparent; color: var(--name-badge-fg); border-bottom-color: var(--accent); font-weight: 500; }
 .tab .tab-close { font-size: 14px; color: var(--text-muted); width: 14px; text-align: center; }
 .tab .tab-close:hover { color: var(--error); }
+.tab.has-problems { position: relative; }
+.tab.has-problems::after { right: 3px; bottom: 3px; }
 
 /* ---- Pivot bar (legacy, kept for compat) ---- */
 .pivotbar {
