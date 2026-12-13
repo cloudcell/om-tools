@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.61
+
+- **Error tracking**: `tombstones.omz` member, delete-consequence dialog,
+  error-cell tooltip + go-to-source.
+- **Problems pill**: click/Enter jumps to the first error cell; secondary
+  affected-rules count `N problems (M rules)`; badges on cube/view/tab
+  rows with cross-view pill jump; cube-click opens-or-creates a view;
+  debounced refresh fix.
+- **Engine**: wasm @`afe5eef` (`b3c54c3`, provenance verified) —
+  `#REF!` propagation through aggregates, `setViewAxes` single-axis fix,
+  error-source attribution + tombstone ledger + `error_count`
+  (roots/by_cube/view_list cube_id), `delete_cube` tombstone + stale-cell
+  cleanup, `rule_coverage` dead-ref → live.
+- `tools/sync-engine.sh --no-build` for orchestrated wasm releases.
+
 ## 0.1.60
 
 - **Splitter fixes**: bottom-dock max clamps to the center region (was
