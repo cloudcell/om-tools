@@ -19,6 +19,10 @@ Create separate cubes and views for each major output:
 - `CashFlowStatement`
 - `DCFValuation`
 - `Checks`
+- `Assumptions` — scalar inputs that shouldn't hide inside statement cells
+  (growth, WACC seed, asset life, valuation parameters)
+- `Depreciation` — the capex tranche schedule, when the model carries
+  capex/PP&E (see "Depreciation tranche table")
 
 Do not combine PL, BS, CFS, and valuation in one cube. Do not add a statement
 dimension merely to merge statements into one cube.
@@ -54,6 +58,12 @@ Examples:
 Do not retain a space-containing name by assuming OM Core will display it
 nicely. Rename or recreate objects before finalizing.
 
+View names carry a two-digit numeric prefix (`01-`, `02-`, …) so the Views
+tree sorts sheets in logical model order — inputs, statements, supporting
+schedules, valuation, checks (see the build sequence for the canonical
+order). When repairing or extending a model, renumber existing views to
+the same scheme.
+
 Names must not start with `#` — `#`-names are reserved for engine error
 markers (`#REF!`, `#CIRC!`, `#DIV0!`). Object creation or rename is rejected.
 
@@ -76,8 +86,8 @@ Use explicit item selectors only for actual periods, scenario overrides, or
 other genuine exceptions:
 
 ```text
-rule DCFValuation::DCFMetric.PVOfUFCF:Year.2030E:Scenario.Downside =
-  CashFlowStatement::[CashFlowItem.UFCF] * 3.29
+rule ProfitLoss::ProfitLossItem.Revenue:Scenario.Downside =
+  ProfitLoss::ProfitLossItem.Revenue:Scenario.Base * 0.90
 ```
 
 Do not add slice wildcards for dimensions absent from the target. In
@@ -409,8 +419,14 @@ specificity and rule order produce the intended hierarchy.
 3. Suspend dependency tracking (`set_dependency_tracking` false), then
    create years, scenarios, statement line-item dimensions, DCF metrics, and
    check metrics — dimension items via `create_dimension_items_batch`.
-4. Create four statement/valuation cubes and a checks cube.
-5. Create one view for each cube.
+4. Create the required cubes (statements, DCF, checks, plus
+   `Assumptions`/`Depreciation` when used).
+5. Create one view for each cube, named `NN-CubeName` with a two-digit
+   numeric prefix so the Views tree sorts sheets in logical order:
+   `01-Assumptions` (inputs first, when present), `02-ProfitLoss`,
+   `03-BalanceSheet`, `04-CashFlowStatement`, `05-Depreciation` (when
+   present), `06-DCFValuation`, `07-Checks`. Number sequentially over the
+   cubes actually built — skip, don't leave gaps.
 6. Enter only actual and assumption hardcodes with
    `set_cell_hardvalues_batch_by_addr`.
 7. Add slice formulas for totals and derived values with
@@ -476,6 +492,8 @@ For a standard three-statement model:
 
 ### DCFValuation
 
+- ValuationDate
+- StubFraction
 - WACC
 - TerminalGrowth
 - DiscountFactor
@@ -492,13 +510,17 @@ For a standard three-statement model:
 A DCF valuation table must not stop at terminal value and enterprise value.
 Populate a complete annual discounted-cash-flow schedule:
 
+- ValuationDate (hardcoded input) and StubFraction (the remaining share of
+  the first forecast period — 1.0 when the valuation date is a period start)
 - WACC for every forecast year and applicable scenario
-- TerminalGrowth at the terminal-year forecast, normally 2030E
-- DiscountFactor for every forecast year
-- Annual UFCF from the CashFlowStatement
+- TerminalGrowth at the terminal forecast period
+- DiscountFactor for every forecast year — mid-period exponents (below)
+- Annual UFCF from the CashFlowStatement — stub-scaled in the first
+  forecast period when StubFraction < 1
 - PVOfAnnualUFCF for every forecast year
-- PVOfUFCF as the sum of 2026E–2030E present values
-- PVOfTerminalValue at 2030E
+- PVOfUFCF as the sum of the forecast present values — anchored to the
+  terminal period by position (`POSMAX`), never by label
+- PVOfTerminalValue at the terminal period — same position anchoring
 - EnterpriseValue, debt, cash, and equity value
 - One `EquityValue` metric evaluated across the `Scenario` dimension. Keep
   `Base`, `Upside`, and `Downside` as scenario members; do not create separate
@@ -507,20 +529,22 @@ Populate a complete annual discounted-cash-flow schedule:
 
 Use an intuitive DCF row order:
 
-1. WACC
-2. TerminalGrowth
-3. EBITMargin
-4. RevenueGrowth
-5. TerminalRevenueMargin
-6. UFCF
-7. DiscountFactor
-8. PVOfAnnualUFCF
-9. PVOfUFCF
-10. PVOfTerminalValue
-11. EnterpriseValue
-12. Debt
-13. Cash
-14. EquityValue
+1. ValuationDate
+2. StubFraction
+3. WACC
+4. TerminalGrowth
+5. EBITMargin
+6. RevenueGrowth
+7. TerminalRevenueMargin
+8. UFCF
+9. DiscountFactor
+10. PVOfAnnualUFCF
+11. PVOfUFCF
+12. PVOfTerminalValue
+13. EnterpriseValue
+14. Debt
+15. Cash
+16. EquityValue
 
 Financial cash-flow and valuation lines are in USD millions. Format them with
 one decimal and thousands grouping, not as per-share or whole-dollar values:
@@ -536,17 +560,6 @@ EBITMargin, and DiscountFactor as percentages:
 'preset:percent(decimals=1)'
 ```
 
-Use recurrence only for the discount-factor chain:
-
-```text
-rule DCFValuation::DCFMetric.DiscountFactor:Year.2026E =
-  1 / (1 + DCFValuation::[DCFMetric.WACC])
-
-rule DCFValuation::DCFMetric.DiscountFactor:Year.2027E =
-  DCFValuation::DCFMetric.DiscountFactor:Year[PREV] /
-  (1 + DCFValuation::[DCFMetric.WACC])
-```
-
 Every recurrence rule that may evaluate before the first valid predecessor
 must guard `PREV`, `NEXT`, `FIRST`, or `LAST` with `POS(...)` and `IF(...)`.
 Do not allow a recurrence to escape to 2024A or 2025A unless those periods
@@ -558,40 +571,140 @@ IF(POS(Year)=1,929,
      CashFlowStatement::CashFlowItem.EndingCash:Year[PREV]))
 ```
 
-For discount factors:
-
-```text
-IF(POS(Year)<3,0,
-  IF(POS(Year)=3,
-     1/(1+DCFValuation::[DCFMetric.WACC]),
-     DCFValuation::DCFMetric.DiscountFactor:Year[PREV]/(1+DCFValuation::[DCFMetric.WACC])))
-```
-
 `POS(Year)` is 1-based. Use it to return a seed or omit the recurrence branch
 before evaluating `[PREV]`. This prevents `#REF!` at the beginning of an
 ordered dimension.
 
-Then calculate annual present value as:
+### Valuation timing — mid-period convention, valuation date, stub
+
+Forecast cash flows are earned continuously, so each period's cash flow is
+discounted as received at the period's **midpoint**, not its end — the
+mid-period (mid-year) convention. Period-end discounting mechanically
+understates value (~4.9% at 10% WACC). Discount factors are computed
+directly from exponents, not by chaining:
 
 ```text
+DF_k = POWER(1 + WACC, -(k - 0.5))     k = forecast-period index, 1..N
+```
+
+The valuation date anchors period 1. Record it as `ValuationDate` (a
+hardcoded input) and derive `StubFraction` — the remaining share of the
+first forecast period (e.g. valuation 30 Sep against a 31 Dec year-end →
+0.25). A valuation date on a period start means `StubFraction = 1` and the
+formulas reduce to plain mid-year.
+
+With stub fraction `s`:
+
+- the stub period's cash flow is `UFCF × s` — only the unearned remainder
+  counts (already-earned cash sits in net debt; for strongly seasonal
+  businesses use the sub-period budget share, not linear proration)
+- the stub's discount exponent is `s / 2` (midpoint of the stub)
+- later period `k` (k ≥ 2): exponent `s + k − 1.5`
+- the terminal value sits at the **end** of the last period: exponent
+  `s + N − 1` (N = remaining periods incl. the stub year; s=0.25 and five
+  periods → 4.25)
+
+One floating rule per output, position-gated (the `POS(Year)<3` guard keeps
+actuals at 0; forecast index `k = POS(Year) - 2`):
+
+```text
+rule DCFValuation::DCFMetric.DiscountFactor =
+  IF(POS(Year) < 3, 0,
+    POWER(1 + DCFValuation::[DCFMetric.WACC],
+      -(IF(POS(Year) = 3,
+         DCFValuation::[DCFMetric.StubFraction] / 2,
+         DCFValuation::[DCFMetric.StubFraction] + (POS(Year) - 2) - 1.5))))
+
 rule DCFValuation::DCFMetric.PVOfAnnualUFCF =
   CashFlowStatement::[CashFlowItem.UFCF] *
+  IF(POS(Year) = 3, DCFValuation::[DCFMetric.StubFraction], 1) *
   DCFValuation::[DCFMetric.DiscountFactor]
 ```
 
-At 2030E:
+### Position-anchored terminal period — never name the last label
+
+Labels change (`2030E` → `2031E`, horizon extensions) — a rule that means
+"the last period" must anchor by **position**, never by label. Identify the
+terminal period with `POS(Year) = POSMAX(Year)` and read terminal-period
+inputs with the `Year[LAST]` accessor; do not pin `Year.2030E` on the LHS
+or write `Year.2026E..2030E` literal ranges for terminal outputs. Note that
+an omitted shared dimension resolves to the *current member*, not a sum —
+aggregate over the forecast horizon with an explicit structural expansion
+(`Year.%DET`), which actuals contribute as 0 through the guard. Terminal
+metrics are one floating rule each, gated on `POSMAX` — the formula emits 0
+at every non-terminal position instead of pinning the target:
 
 ```text
-rule DCFValuation::DCFMetric.PVOfUFCF:Year.2030E =
-  SUM(DCFValuation::DCFMetric.PVOfAnnualUFCF:Year.2026E..2030E)
+rule DCFValuation::DCFMetric.PVOfUFCF =
+  IF(POS(Year) = POSMAX(Year),
+    SUM(DCFValuation::[DCFMetric.PVOfAnnualUFCF:Year.%DET]), 0)
 
-rule DCFValuation::DCFMetric.PVOfTerminalValue:Year.2030E =
-  CashFlowStatement::CashFlowItem.UFCF:Year.2030E *
-  (1 + DCFValuation::[DCFMetric.TerminalGrowth]) /
-  (DCFValuation::[DCFMetric.WACC] -
-   DCFValuation::[DCFMetric.TerminalGrowth]) *
-  DCFValuation::[DCFMetric.DiscountFactor]
+rule DCFValuation::DCFMetric.PVOfTerminalValue =
+  IF(POS(Year) = POSMAX(Year),
+    CashFlowStatement::CashFlowItem.UFCF:Year[LAST] *
+    (1 + DCFValuation::[DCFMetric.TerminalGrowth]) /
+    (DCFValuation::[DCFMetric.WACC] - DCFValuation::[DCFMetric.TerminalGrowth]) *
+    POWER(1 + DCFValuation::[DCFMetric.WACC],
+      -(DCFValuation::[DCFMetric.StubFraction] + POSMAX(Year) - 2 - 1)), 0)
 ```
+
+`POSMAX(Year) - 2` is N — the count of forecast periods including the stub
+year (here `POS` counts the whole `Year` dimension and positions 1–2 are
+actuals; if a model starts the forecast elsewhere, shift the offset).
+
+### Depreciation tranche table — mid-period per capex tranche
+
+Depreciation is a tranche schedule, never a flat rate on accumulated PP&E:
+each year's capex is its own tranche with its own half-period convention —
+a tranche placed in service during year `t` earns half a year's
+depreciation in `t`, full years through `t + L − 1` (L = asset life), and
+the remaining half year in `t + L`.
+
+Build a `Depreciation` cube on a `CapexTranche` dimension (one item per
+capex year — `T2026E`, `T2027E`, …) × `Year` × `Scenario` with a
+`DepMetric` line dimension (`Capex`, `AnnualDep`, `AccumDep`, `NBV`).
+Seed each tranche's `Capex` line as a **tranche-constant slice** — one
+anchored rule per tranche, tranche pinned and Year floating, pulling that
+tranche's spend from the statement (`= CashFlowStatement::[CashFlowItem.Capex:Year.2026E]`
+for `CapexTranche.T2026E`, and so on). Filling `Capex` across every year of
+the tranche is what lets `AnnualDep` resolve `[DepMetric.Capex]` at any
+year position. The spend-year tie lives only in this seed — tranche
+definition is where label-pinning belongs. Then one floating position rule
+does all the timing. The index spaces differ —
+`POS(CapexTranche)` is the tranche's *forecast-period* index (1..N) while
+`POS(Year)` counts the whole Year dimension including actuals — so compare
+forecast indexes: tranche offset `k = (POS(Year) − 2) − POS(CapexTranche)`
+(the `-2` assumes positions 1–2 are actuals; shift it for models that
+differ). `k = 0` is the tranche's spend year (half convention), `k = 1..L−1`
+are full years, `k = L` catches the remaining half year:
+
+```text
+rule Depreciation::DepMetric.AnnualDep =
+  Depreciation::[DepMetric.Capex] *
+  IF(POS(Year) - 2 < POS(CapexTranche), 0,
+    IF(POS(Year) - 2 = POS(CapexTranche),
+      0.5 / Assumptions::[InputItem.AssetLife],
+      IF(POS(Year) - 2 - POS(CapexTranche) < Assumptions::[InputItem.AssetLife],
+        1 / Assumptions::[InputItem.AssetLife],
+        IF(POS(Year) - 2 - POS(CapexTranche) = Assumptions::[InputItem.AssetLife],
+          0.5 / Assumptions::[InputItem.AssetLife], 0))))
+```
+
+`CapexTranche` items must be created 1:1 in forecast-year order
+(`T2026E` first …) — the position alignment is what makes
+`POS(CapexTranche)` usable as the spend-year index. Statement
+`DA` / depreciation lines aggregate over all tranches explicitly (the
+tranche dimension is non-shared, so an omitted pin is unresolvable):
+
+```text
+rule ProfitLoss::ProfitLossItem.DA =
+  SUM(Depreciation::[DepMetric.AnnualDep:CapexTranche.%DET])
+```
+
+`NBV` per tranche is `Capex − AccumDep` with `AccumDep` a `Year[PREV]`
+recurrence; total `NetPPE` on the balance sheet is the sum over tranches
+plus opening NBV — it must agree with `OpeningPPE + ΣCapex − ΣDA` in the
+checks cube.
 
 Do not claim a statement is linked or reconciled unless the relevant values were
 actually queried and verified.
@@ -613,6 +726,8 @@ Checks should verify:
 - CFS ending cash agrees with the BS cash balance
 - no `#REF`, `#CIRC`, `#DIV0`, `#EXPR`, or `#ERROR` output
 - DCF equity value is consistent with enterprise value less debt plus cash
+- `StubFraction` lies in (0, 1], and `NetPPE` equals opening PP&E plus
+  cumulative capex less cumulative depreciation across all tranches
 
 Checks are formulas or hardcodes only after the underlying statements are
 verified. Never return "PASS" while leaving hardcoded or unchecked values.
@@ -635,13 +750,17 @@ verify the same check in every scenario.
 Before finishing:
 
 - Query `cube_list` and `view_list`.
-- Confirm all five cubes exist.
+- Confirm every required cube exists (statements, DCF, checks, plus
+  `Assumptions`/`Depreciation` when used).
 - Recalculate with `scope: "all"`.
-- Read representative and 2030E cells from every view.
+- Read representative and terminal-period cells from every view.
 - Search returned values for kinds or display values containing `#`.
 - Verify the BS assets equal liabilities and equity for every scenario/year.
 - Verify CFS beginning cash plus net change in cash equals ending cash.
 - Verify UFCF is derived from EBIT, taxes, D&A, capital expenditures, and NWC.
+- Verify discount factors use mid-period exponents, the first forecast
+  period is stub-scaled when `StubFraction` < 1, and no DCF rule anchors
+  the terminal period by label.
 - Verify DCF enterprise and equity values reconcile.
 
 Do not describe the model as complete, correct, or fixed if recalculation
