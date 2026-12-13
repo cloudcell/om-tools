@@ -58,6 +58,12 @@ Examples:
 Do not retain a space-containing name by assuming OM Core will display it
 nicely. Rename or recreate objects before finalizing.
 
+View names carry a two-digit numeric prefix (`01-`, `02-`, …) so the Views
+tree sorts sheets in logical model order — inputs, statements, supporting
+schedules, valuation, checks (see the build sequence for the canonical
+order). When repairing or extending a model, renumber existing views to
+the same scheme.
+
 Names must not start with `#` — `#`-names are reserved for engine error
 markers (`#REF!`, `#CIRC!`, `#DIV0!`). Object creation or rename is rejected.
 
@@ -413,8 +419,14 @@ specificity and rule order produce the intended hierarchy.
 3. Suspend dependency tracking (`set_dependency_tracking` false), then
    create years, scenarios, statement line-item dimensions, DCF metrics, and
    check metrics — dimension items via `create_dimension_items_batch`.
-4. Create four statement/valuation cubes and a checks cube.
-5. Create one view for each cube.
+4. Create the required cubes (statements, DCF, checks, plus
+   `Assumptions`/`Depreciation` when used).
+5. Create one view for each cube, named `NN-CubeName` with a two-digit
+   numeric prefix so the Views tree sorts sheets in logical order:
+   `01-Assumptions` (inputs first, when present), `02-ProfitLoss`,
+   `03-BalanceSheet`, `04-CashFlowStatement`, `05-Depreciation` (when
+   present), `06-DCFValuation`, `07-Checks`. Number sequentially over the
+   cubes actually built — skip, don't leave gaps.
 6. Enter only actual and assumption hardcodes with
    `set_cell_hardvalues_batch_by_addr`.
 7. Add slice formulas for totals and derived values with
