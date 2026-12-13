@@ -551,7 +551,7 @@ function createEngineSession(om, hooks) {
     },
     async view_list() {
       const ws = await getWs();
-      return { views: Object.entries(ws.views ?? {}).map(([id, v]) => ({ id, name: v.name ?? id })) };
+      return { views: Object.entries(ws.views ?? {}).map(([id, v]) => ({ id, name: v.name ?? id, cube_id: v.cube_id })) };
     },
     async dimension_detail(p) {
       const ws = await getWs();
