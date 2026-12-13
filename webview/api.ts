@@ -203,8 +203,9 @@ export class OmApi {
   serializeTombstones(): Promise<{ tombstones: any[] } | null> { return this.t.request("query", { query_id: "serialize_tombstones" }).catch(() => null); }
   /** Install a tombstones.json payload after workspace load — best-effort. */
   loadTombstones(payload: { tombstones: any[] }) { return this.t.request("command", { command_id: "load_tombstones", params: { payload } }).catch(() => null); }
-  /** Status-pill backing (error-source MVP): null = engine lacks the query. */
-  errorCount(): Promise<{ roots_count: number; error_cells_count: number; unknown_count: number; truncated: boolean } | null> { return this.t.request("query", { query_id: "error_count" }).catch(() => null); }
+  /** Status-pill backing (error-source MVP): null = engine lacks the query.
+   *  `affected_rules_count` is absent on engines predating it. */
+  errorCount(): Promise<{ roots_count: number; affected_rules_count?: number; error_cells_count: number; unknown_count: number; truncated: boolean } | null> { return this.t.request("query", { query_id: "error_count" }).catch(() => null); }
   loadWorkspace(path: string) { return this.t.request("command", { command_id: "load_workspace", params: { path } }); }
   createNewWorkspace(engineType = "python") { return this.t.request("command", { command_id: "create_new_workspace", params: { engine_type: engineType } }); }
   undo() { return this.t.request("command", { command_id: "undo", params: {} }); }

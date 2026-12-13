@@ -266,15 +266,20 @@ export class StatusBar {
       if (this.errAgain) { this.errAgain = false; this.refreshErrors(pill, sep); return; }
       if (res) {
         // Ledger path: N counts root causes (attributed + unattributed),
-        // not affected cells — the tooltip carries the cells split.
+        // not affected cells — "1 problem (3 rules)": the cause is primary,
+        // the affected-rule count shows the repair scope.
         const problems = res.roots_count + res.unknown_count;
+        const rules = res.affected_rules_count ?? 0;
         const show = problems > 0;
         pill.style.display = show ? "" : "none";
         sep.style.display = show ? "" : "none";
         if (show) {
           const cells = res.error_cells_count;
-          pill.textContent = `⚠ ${problems} problem${problems === 1 ? "" : "s"}`;
-          pill.title = `${problems} problem${problems === 1 ? "" : "s"} · ${cells} affected cell${cells === 1 ? "" : "s"}`
+          pill.textContent = `⚠ ${problems} problem${problems === 1 ? "" : "s"}`
+            + (rules > 0 ? ` (${rules} rule${rules === 1 ? "" : "s"})` : "");
+          pill.title = `${problems} problem${problems === 1 ? "" : "s"}`
+            + (rules > 0 ? ` · ${rules} affected rule${rules === 1 ? "" : "s"}` : "")
+            + ` · ${cells} affected cell${cells === 1 ? "" : "s"}`
             + (res.truncated ? " · count truncated" : "")
             + " — jump to first error cell";
         }
