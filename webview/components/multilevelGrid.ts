@@ -1978,6 +1978,7 @@ export class MultilevelGrid {
       node.style.background = want ? COLORS.selBg : COLORS.headerBg;
       node.style.color = want ? COLORS.selFg : COLORS.headerFg;
     }
+    if (v.revealCell) { v.revealCell = false; this.scrollToSelection(); }
     for (const [c, node] of this.selPaintColHeaders) {
       const want = this.isColSelected(c);
       if (node.classList.contains("selected") === want) continue;

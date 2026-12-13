@@ -51,6 +51,9 @@ export interface ViewState {
   presentation?: "normal" | "outline";
   /** Row-axis nesting level → extra child-depth indent steps (bundle pref). */
   levelIndent?: Record<string, number>;
+  /** Set by jumpToErrorCell — the grid scrolls the new selection into view
+   *  on the next selection paint. Transient. */
+  revealCell?: boolean;
   loading: boolean;
 }
 
@@ -1299,6 +1302,36 @@ export class Store {
     g.rulesTab = "rules";
     if (g.rulesCollapsed) g.rulesCollapsed = false;
     this.notify("rule-selection");
+  }
+
+  /** First error cell in the loaded view → data [row, col]; null when the
+   *  loaded cell_range has none. Also the fallback counter for engines
+   *  without `error_count` — pass `countOnly` to skip selection math. */
+  firstErrorCell(gid?: string): { row: number; col: number; count: number } | null {
+    const v = this.viewOf(gid);
+    if (!v?.cells || !v.colKeys.length) return null;
+    const cols = v.colKeys.length;
+    let firstRow = -1, firstCol = -1, count = 0;
+    v.cells.cells.forEach((c, i) => {
+      if (c.kind === "error") {
+        count++;
+        if (firstRow < 0) { firstRow = Math.floor(i / cols); firstCol = i % cols; }
+      }
+    });
+    return count ? { row: firstRow, col: firstCol, count } : null;
+  }
+
+  /** Problems-pill click: select the first error cell in the loaded view and
+   *  flag it for scroll-into-view on the next selection paint. */
+  jumpToErrorCell(gid?: string): boolean {
+    const v = this.viewOf(gid);
+    const hit = this.firstErrorCell(gid);
+    if (!v || !hit) return false;
+    const vr = this.visualRowIndex(v, hit.row), vc = this.visualColIndex(v, hit.col);
+    if (vr < 0 || vc < 0) return false;
+    v.revealCell = true;
+    this.setSelection(vr, vc, gid);
+    return true;
   }
 
   /** Pane-focused rule (grid coverage source) for a group. */

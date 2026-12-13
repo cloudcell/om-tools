@@ -1536,8 +1536,11 @@ table.matrix td.cell.rule-marker::before { content: ""; }
 .statusbar .sb-recalc:hover { filter: brightness(0.97); }
 .statusbar .sb-recalc:focus-visible { outline: 1px solid var(--selection); outline-offset: -1px; }
 .statusbar .sb-recalc.flash { animation: sbRecalcFlash 0.9s ease-out; }
-/* Error ledger pill — same chip shape as sb-recalc, warning tint. Display-only. */
-.statusbar .sb-errors { font-family: ui-monospace, monospace; font-size: 11px; padding: 1px 8px; border-radius: 9px; border: 1px solid var(--warn-border); background: var(--warn-bg); color: var(--warn); font-weight: 600; user-select: none; }
+/* Error ledger pill — same chip shape as sb-recalc, error red (#c00).
+ * Button: click/Enter/Space jumps to the first error cell in the view. */
+.statusbar .sb-errors { font-family: ui-monospace, monospace; font-size: 11px; padding: 1px 8px; border-radius: 9px; border: 1px solid var(--ml-error); background: transparent; color: var(--ml-error); font-weight: 600; cursor: pointer; user-select: none; }
+.statusbar .sb-errors:hover { filter: brightness(0.97); background: var(--warn-bg); }
+.statusbar .sb-errors:focus-visible { outline: 1px solid var(--selection); outline-offset: -1px; }
 @keyframes sbRecalcFlash {
   0%, 45% { background: var(--warn-bg); border-color: var(--warn); box-shadow: 0 0 0 3px var(--warn-bg); }
   100% { background: transparent; box-shadow: none; }

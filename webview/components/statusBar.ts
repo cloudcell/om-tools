@@ -92,9 +92,14 @@ export class StatusBar {
     const recalcTxt = el("span", {}, [""]);
     recalcPill.appendChild(recalcDot);
     recalcPill.appendChild(recalcTxt);
-    // `⚠ N problems` — error ledger readout (engine `error_count` query).
-    // Hidden at zero; display-only, tooltip carries the roots/cells split.
-    const errPill = el("span", { class: "sb-section sb-errors", style: { display: "none" } }, [""]);
+    // `⚠ N problems` — error ledger readout (engine `error_count` query,
+    // view-scan fallback on engines without it). Hidden at zero; click or
+    // Enter/Space jumps to the first error cell in the loaded view.
+    const errPill = el("span", { class: "sb-section sb-errors", style: { display: "none" }, role: "button", tabindex: "0" }, [""]);
+    errPill.addEventListener("click", () => this.store.jumpToErrorCell());
+    errPill.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); this.store.jumpToErrorCell(); }
+    });
     const errSep = el("span", { class: "sb-sep", style: { display: "none" } }, ["|"]);
     const sep0 = el("span", { class: "sb-sep" }, ["|"]);
     const focusPath = el("span", { class: "sb-section" }, ["OM Core"]);
@@ -259,15 +264,31 @@ export class StatusBar {
     this.store.api.errorCount().then((res) => {
       this.errInflight = false;
       if (this.errAgain) { this.errAgain = false; this.refreshErrors(pill, sep); return; }
-      const cells = res?.error_cells_count ?? 0;
-      const show = !!res && cells > 0;
-      pill.style.display = show ? "" : "none";
-      sep.style.display = show ? "" : "none";
-      if (show && res) {
-        pill.textContent = `⚠ ${cells} problem${cells === 1 ? "" : "s"}`;
-        pill.title = `${res.roots_count} root cause${res.roots_count === 1 ? "" : "s"} · ${cells} error cell${cells === 1 ? "" : "s"}`
-          + (res.unknown_count ? ` · ${res.unknown_count} unattributed` : "")
-          + (res.truncated ? " · count truncated" : "");
+      if (res) {
+        // Ledger path: N counts root causes (attributed + unattributed),
+        // not affected cells — the tooltip carries the cells split.
+        const problems = res.roots_count + res.unknown_count;
+        const show = problems > 0;
+        pill.style.display = show ? "" : "none";
+        sep.style.display = show ? "" : "none";
+        if (show) {
+          const cells = res.error_cells_count;
+          pill.textContent = `⚠ ${problems} problem${problems === 1 ? "" : "s"}`;
+          pill.title = `${problems} problem${problems === 1 ? "" : "s"} · ${cells} affected cell${cells === 1 ? "" : "s"}`
+            + (res.truncated ? " · count truncated" : "")
+            + " — jump to first error cell";
+        }
+      } else {
+        // Fallback for engines without `error_count`: count error cells in
+        // the loaded view — honest about being view-scoped.
+        const hit = this.store.firstErrorCell();
+        const show = !!hit;
+        pill.style.display = show ? "" : "none";
+        sep.style.display = show ? "" : "none";
+        if (hit) {
+          pill.textContent = `⚠ ${hit.count} problem${hit.count === 1 ? "" : "s"}`;
+          pill.title = `${hit.count} error${hit.count === 1 ? "" : "s"} in this view — jump to first error cell`;
+        }
       }
     }).catch(() => { this.errInflight = false; });
   }

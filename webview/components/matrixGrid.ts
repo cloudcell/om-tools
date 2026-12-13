@@ -58,6 +58,11 @@ export class MatrixGrid {
     }
     this.tableEl = this.buildTable();
     gridMount.appendChild(this.tableEl);
+    if (v.revealCell) {
+      v.revealCell = false;
+      const sel = this.tableEl.querySelector("td.selected");
+      if (sel) sel.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
   }
 
   private buildTable(): HTMLTableElement {
