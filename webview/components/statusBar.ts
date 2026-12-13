@@ -234,24 +234,31 @@ export class StatusBar {
 
   // ---- Error ledger pill ----
   private errInflight = false;
-  private errPending = false;
-  private errLastPoll = 0;
+  private errAgain = false;
+  private errTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Poll `error_count` on cell-affecting notifies — soft reasons (selection,
    *  rule-selection, focus, stats, scroll) can never change cell values.
-   *  In-flight dedupe + a short interval floor keep rapid edit bursts from
-   *  flooding the engine. */
+   *  In-flight dedupe + a short trailing debounce keep rapid edit bursts
+   *  from flooding the engine without ever dropping the last refresh. */
   private refreshErrors(pill: HTMLElement, sep: HTMLElement, force = false) {
     const reason = this.store.notifyReason;
     if (!force && (reason === "selection" || reason === "rule-selection" || reason === "focus" || reason === "stats" || reason === "scroll" || reason === "view-layout")) return;
-    const now = Date.now();
-    if (this.errInflight) { this.errPending = true; return; }
-    if (!force && now - this.errLastPoll < 400) { this.errPending = true; return; }
+    if (this.errInflight) { this.errAgain = true; return; }
+    if (!force) {
+      // Trailing debounce: non-force calls never poll directly — they arm
+      // one 400ms timer that coalesces the burst and always lands the last
+      // refresh (no dropped poll, no flood).
+      if (this.errTimer == null) {
+        this.errTimer = setTimeout(() => { this.errTimer = null; this.refreshErrors(pill, sep, true); }, 400);
+      }
+      return;
+    }
+    if (this.errTimer) { clearTimeout(this.errTimer); this.errTimer = null; }
     this.errInflight = true;
-    this.errLastPoll = now;
     this.store.api.errorCount().then((res) => {
       this.errInflight = false;
-      if (this.errPending) { this.errPending = false; this.refreshErrors(pill, sep); return; }
+      if (this.errAgain) { this.errAgain = false; this.refreshErrors(pill, sep); return; }
       const cells = res?.error_cells_count ?? 0;
       const show = !!res && cells > 0;
       pill.style.display = show ? "" : "none";
