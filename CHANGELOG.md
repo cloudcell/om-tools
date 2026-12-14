@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.65
+
+- **Engine**: wasm @`4321611` (`91ab5f5`, provenance verified) —
+  issue 182: wildcard aggregate invalidation + dep-edge preservation +
+  heap-graph UAFs; issue 184: streaming wildcard expansion.
+
 ## 0.1.64
 
 - **Theme**: off-palette purples removed — accent/dialog/chip/rule colors
