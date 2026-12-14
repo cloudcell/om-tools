@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.64
+
+- **Theme**: off-palette purples removed — accent/dialog/chip/rule colors
+  stay in the blue family.
+- Calc flow: deleted cube/dim/item addresses diagnosed on cell navigation.
+- Rule subpane: double-click opens inline rule edit; rule selection is
+  exclusive across panes — one selected rule total.
+- **Engine**: wasm @`1cba47e` (`ea8f3e3`, provenance verified) —
+  `error_count` counts rules whose target mask went dead on item delete.
+
 ## 0.1.63
 
 - **Engine**: wasm @`403553e` (`cdcb85b`, provenance verified) — skill
