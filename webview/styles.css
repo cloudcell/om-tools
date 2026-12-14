@@ -31,7 +31,7 @@
   --grid-header: #f0f0f0;
   --grid-header-border: #c8c8c8;
   --error: #d32f2f;
-  --rule: #6a3fb6;
+  --rule: #2a7ab0;
   --override: #1b8a3a;
   --left-dock-width: 250px;
   --right-dock-width: 280px;
@@ -119,9 +119,9 @@
   --warn-border: #e0c060;
   --cf-expr: #4d5b73;
   --cf-up: #2166b5;
-  --cf-down: #6d4cc2;
+  --cf-down: #7a8599;
   --cf-up-hi: #00b8d4;
-  --cf-down-hi: #d04aff;
+  --cf-down-hi: #2166b5;
   --cf-graph-bg: #fafbfd;
   --cf-node-bg: #f5f7fb;
   --cf-node-fg: #1d2533;
@@ -174,15 +174,15 @@
   --row-alt: #1f232a;
   --selection: #283056;
   --selection-text: #fff;      /* dark --selection block takes light text */
-  --selection-border: #8ea2ff;
+  --selection-border: #6fa8ff;
   --text: #e6e9f0;
   --text-muted: #9aa3b6;
-  --accent: #8ea2ff;
+  --accent: #6fa8ff;
   --grid-line: #2d323d;
   --grid-header: #242831;
   --grid-header-border: #3a404c;
   --error: #ff6b6b;
-  --rule: #b69cff;
+  --rule: #6fa8ff;
   --override: #4cd28a;
   --menubar-text: #e6e9f0;
   --popup-bg: #242831;
@@ -226,13 +226,13 @@
   --pv-side-bg: #20242c;
   --pv-line: #343a46;
   --pv-placeholder: #8a93a6;
-  --chip-bg: #8ea2ff;
-  --chip-border: #8ea2ff;
+  --chip-bg: #6fa8ff;
+  --chip-border: #6fa8ff;
   --chip-fg: #10131f;
-  --chip-hover-bg: #a3b3ff;
-  --chip-hover-border: #a3b3ff;
-  --chip-grip: #2b3350;
-  --chip-accent: #8ea2ff;
+  --chip-hover-bg: #d6e6f2;
+  --chip-hover-border: #d6e6f2;
+  --chip-grip: #10131f;
+  --chip-accent: #6fa8ff;
   --hairline: #262a33;
   --rule-grip: #7d8699;
   --filter-bg: #20242c;
@@ -243,9 +243,9 @@
   --warn-border: #7a6a2a;
   --cf-expr: #aab3c5;
   --cf-up: #6fa8ff;
-  --cf-down: #b69cff;
+  --cf-down: #aab3c5;
   --cf-up-hi: #3de0f5;
-  --cf-down-hi: #e08cff;
+  --cf-down-hi: #e6e9f0;
   --cf-graph-bg: #181b21;
   --cf-node-bg: #242831;
   --cf-node-fg: #e6e9f0;
@@ -259,11 +259,11 @@
   --dlg-label: #aab3c5;
   --dlg-border: #3a404c;
   --dlg-btn-bg: #2b303a;
-  --dlg-primary: #8ea2ff;
+  --dlg-primary: #6fa8ff;
   --dlg-danger: #ff6b6b;
   --seg-bg: #242831;
   --name-badge-bg: #283056;
-  --name-badge-fg: #8ea2ff;
+  --name-badge-fg: #6fa8ff;
   --page-bg: #13151a;
 }
 

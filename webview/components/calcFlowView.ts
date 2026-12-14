@@ -353,6 +353,31 @@ export class CalcFlowView {
    *  "no view"/"not on page"; we slice and create instead. */
   async navigateToCell(cubeId: string, addr: string[]) {
     if (!cubeId || !addr?.length) return;
+    // Dead-address diagnosis first: a deleted cube/dimension/item can never be
+    // navigated to — name the cause instead of hunting a view for a ghost.
+    if (!this.store.state.cubes.some((c) => c.id === cubeId)) {
+      await alertDialog("Calculation Flow", "This cell can't be shown — its cube was deleted.");
+      return;
+    }
+    // Cube dimension order maps addr positions to dims (needed to slice pages).
+    let dimIds: string[] = [];
+    try { dimIds = (await this.store.api.cubeDetail(cubeId))?.dimension_ids ?? []; } catch {}
+    const dimIdx = new Map(dimIds.map((d, i) => [d, i]));
+    await this.store.ensureDimCache(dimIds);
+    for (let i = 0; i < addr.length && i < dimIds.length; i++) {
+      const dimId = dimIds[i];
+      if (!dimId || dimId === "@") continue;
+      const dim = this.store.state.dimensions.find((d) => d.id === dimId);
+      if (!dim) {
+        await alertDialog("Calculation Flow", "This cell can't be shown — a dimension in its address was deleted.");
+        return;
+      }
+      const items = this.store.dimItems(dimId);
+      if (items.length && !items.some((it) => it.id === addr[i])) {
+        await alertDialog("Calculation Flow", `This cell can't be shown — its ${dim.name} item was deleted.`);
+        return;
+      }
+    }
     // 1. Target a view: active same-cube → a tab already open on the cube →
     //    the first view of the cube → create a default one.
     const cur = this.store.viewOf(this.ctx.gidFor());
@@ -364,10 +389,6 @@ export class CalcFlowView {
         if (t) { viewId = t.viewId; viewName = t.viewName; break; }
       }
     }
-    // Cube dimension order maps addr positions to dims (needed to slice pages).
-    let dimIds: string[] = [];
-    try { dimIds = (await this.store.api.cubeDetail(cubeId))?.dimension_ids ?? []; } catch {}
-    const dimIdx = new Map(dimIds.map((d, i) => [d, i]));
     if (!viewId) {
       for (const vs of this.store.state.views) {
         try {
@@ -417,7 +438,7 @@ export class CalcFlowView {
     const vr = i === undefined ? -1 : this.store.visualRowIndex(v, Math.floor(i / v.colKeys.length));
     const vc = i === undefined ? -1 : this.store.visualColIndex(v, i % v.colKeys.length);
     if (i === undefined || vr < 0 || vc < 0) {
-      await alertDialog("Calculation Flow", `The cell is not visible in '${v.viewName || "the view"}' — the item may be filtered or the address stale.`);
+      await alertDialog("Calculation Flow", `The cell is not visible in '${v.viewName || "the view"}' — the item may be filtered or hidden by the view's page selections.`);
       return;
     }
     const tgid = this.store.groupForView(viewId) ?? this.store.state.focusedGroup;

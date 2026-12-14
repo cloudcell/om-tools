@@ -1283,6 +1283,8 @@ export class Store {
   setRuleSelection(ruleId: string | null, gid?: string) {
     const g = this.group(gid ?? this.state.focusedGroup);
     if (!g) return;
+    // Rule selection is exclusive across panes — one selected rule total.
+    for (const o of this.state.viewGroups) if (o !== g) this.clearRuleSelection(o);
     g.selectedRuleId = g.selectedRuleId === ruleId ? null : ruleId;
     g.ruleMarkSource = "rule";
     g.ruleSourceJump = undefined;
@@ -1295,6 +1297,7 @@ export class Store {
   goToErrorSource(ruleId: string, span: [number, number] | undefined, gid?: string) {
     const g = this.group(gid ?? this.state.focusedGroup);
     if (!g) return;
+    for (const o of this.state.viewGroups) if (o !== g) this.clearRuleSelection(o);
     g.selectedRuleId = ruleId;
     g.ruleMarkSource = "rule";
     g.ruleSourceJump = { ruleId, span };
