@@ -91,6 +91,12 @@ over its newline-delimited JSON envelope socket protocol.
   `repair_unresolved_refs` command. Object names can't start with `#` (reserved
   for error markers).
 - `run_recalculation` requires `scope` (e.g. "all").
+- `tx_begin`/`tx_commit`/`tx_rollback` (zig engine) bracket a multi-mutation burst
+  into one compound workspace tx: the O(workspace) per-RPC commit work runs once
+  at `tx_commit`, undo granularity is the whole burst, and `undo`/`redo` are
+  rejected while a user tx is open. Session layer (`engineSession.ts`) should
+  wrap multi-mutation UI flows in these — that's the remaining work for
+  om-tools#187. Older engines without them degrade to per-RPC commits.
 - `set_cell_hardvalue_by_addr` addr is a list of item IDs in dimension order, **including
   the `@` channel first** (e.g. `["at_value", month_item_id, metric_item_id]`).
 - `delete_rule` uses `rule_id` only (no `cube_id`).
