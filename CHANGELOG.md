@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.68
+
+- **MCP**: tools surface `error_count` + `update_rule` for error-rule
+  repair; test:mcp harness unbroken (.md loader for bundled skill
+  import, getConn option rename).
+- Rule edit input closes as soon as the engine accepts the edit (fast
+  resolve reply), not the mutation reply.
+- Problems pill click reveals the first affected rule when no error
+  cell is visible.
+- **Engine**: wasm @`0b8a6ef` (`1cfd5ff`, provenance verified) —
+  `error_count`: eval-error rule attribution + `rule_ids`.
+
 ## 0.1.67
 
 - **Analytics**: web analytics now require explicit consent and the
