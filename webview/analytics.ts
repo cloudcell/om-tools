@@ -9,7 +9,18 @@
  *  - Hosts own consent: initAnalytics({enabled:false}) never creates the SDK —
  *    zero requests by construction. */
 
-import posthog from "posthog-js";
+let posthog: typeof import("posthog-js").default;
+let revision = 0;
+let delivery: AbortController | undefined;
+
+// posthog-js 1.455.4 passes fetch_options through to fetch and retains it
+// on retries. Give each permission period its own cancellation signal.
+function webDelivery() {
+  delivery?.abort();
+  delivery = new AbortController();
+  const fetch_options = { cache: "no-store" as const, signal: delivery.signal };
+  return { api_transport: "fetch" as const, disable_beacon: true, fetch_options };
+}
 
 const POSTHOG_TOKEN = "phc_tNWp5uFqUj3ge2Xvtekk5ERDydmYEa5hijFsAtuvGRuE";
 const POSTHOG_HOST = "https://eu.i.posthog.com";
@@ -22,10 +33,8 @@ export interface AnalyticsConfig {
   release?: string;
   /** Additional super-properties — safe identifiers only (engine_mode, backend). */
   superProps?: Record<string, string>;
-  /** Web only: consent tri-state. 'allow' → persistent profile (opt_in);
-   *  'undecided' → cookieless anonymous (opt_out under cookieless_mode
-   *  'on_reject' — SDK semantics: rejected ⇒ cookieless, undecided ⇒ off). */
-  consent?: "allow" | "undecided" | "deny";
+  /** Web capture requires an explicit positive choice, even when enabled. */
+  consent?: "allow" | "cookieless" | "undecided" | "deny";
   /** Test hook: point at a capture server instead of the EU host. */
   apiHost?: string;
 }
@@ -178,7 +187,14 @@ function start(c: AnalyticsConfig): void {
     capture_performance: true,          // web vitals
     capture_heatmaps: true,
     capture_exceptions: false,          // error text can embed model strings
-    ...(c.hostKind === "web" ? { cookieless_mode: "on_reject" as const } : {}),
+    ...(c.hostKind === "web" ? {
+      // Never leave a batch to flush on pagehide after consent is withdrawn.
+      request_batching: false,
+      ...webDelivery(),
+      cookieless_mode: "on_reject" as const,
+      persistence: "localStorage" as const,
+      cross_subdomain_cookie: false,
+    } : {}),
     disable_session_recording: true,
     advanced_disable_flags: true,          // no /decide → remote config can't
     advanced_disable_feature_flags: true,  //   flip anything on (incl. replay)
@@ -189,63 +205,75 @@ function start(c: AnalyticsConfig): void {
     before_send: cleanEvent,
   });
   inited = true;
-  capturing = true;
   const sup: Record<string, string> = { host: c.hostKind, ...(c.release ? { release: c.release } : {}), ...(c.superProps ?? {}) };
   posthog.register(sup);
   installSurfaceMasks();
-  // Web consent state: posthog's 'on_reject' keeps undecided sessions fully
-  // opted out — opt_out_capturing() is what ACTIVATES cookieless anonymous
-  // capture; opt_in upgrades to the persistent profile.
-  if (c.hostKind === "web") applyWebConsent(c.consent ?? "undecided");
-  // Pageview now that the consent state is settled — safe to call for any
-  // host/state: posthog drops it itself if capturing is off.
-  try { posthog.capture("$pageview"); } catch { /* never break the app */ }
+  if (c.hostKind === "web") applyWebConsent(c.consent);
+  else capturing = true;
+  if (capturing) posthog.capture("$pageview");
 }
 
-function applyWebConsent(consent: string): void {
-  try {
-    if (consent === "allow") posthog.opt_in_capturing();
-    else posthog.opt_out_capturing();
-  } catch { /* never break the app */ }
-}
-
-/** First contact point: hosts call this once with their consent decision. */
-export function initAnalytics(c: AnalyticsConfig): void {
-  cfg = c;
-  if (c.enabled) start(c);
-}
-
-/** Consent turned on after init was skipped or opted out. */
-export function enableAnalytics(): void {
-  if (!cfg) return;
-  cfg.enabled = true;
-  if (!inited) { start(cfg); return; }
-  try { posthog.opt_in_capturing(); } catch { /* never break the app */ }
-  capturing = true;
-}
-
-/** Consent withdrawn: opt out + wipe SDK persistence. Inert if never inited. */
-export function disableAnalytics(): void {
-  if (!inited) return;
-  try { posthog.opt_out_capturing(); } catch { /* never break the app */ }
-  try { posthog.reset(); } catch { /* never break the app */ }
+function applyWebConsent(choice: AnalyticsConfig["consent"]): void {
+  // In on_reject mode SDK opt-out *enables* cookieless capture. Keep
+  // before_send closed through identity changes and all teardown callbacks.
   capturing = false;
-}
-
-/** Convenience for hosts: flip to match a boolean gate. */
-export function setAnalyticsEnabled(enabled: boolean): void {
-  if (enabled) enableAnalytics(); else disableAnalytics();
-}
-
-/** Web host live consent (privacy.js → window.omAnalyticsConsent).
- *  'allow' → persistent profile; null/other → cookieless anonymous;
- *  'deny' → hard off (kill-switch in before_send drops everything). */
-export function setWebConsent(choice: string | null): void {
-  if (choice === "deny") { disableAnalytics(); return; }
-  if (cfg) cfg.consent = choice === "allow" ? "allow" : "undecided";
-  if (!inited) { enableAnalytics(); return; } // start() applies cfg.consent
+  if (choice === "allow") posthog.opt_in_capturing();
+  else if (choice === "cookieless") posthog.opt_out_capturing();
+  else return;
   capturing = true;
-  applyWebConsent(cfg?.consent ?? "undecided");
+}
+
+export async function initAnalytics(c: AnalyticsConfig): Promise<void> {
+  if (inited) return;
+  cfg = c;
+  if (c.enabled) await enableAnalytics();
+}
+
+export async function enableAnalytics(): Promise<void> {
+  const c = cfg;
+  if (!c || (c.hostKind === "web" && c.consent !== "allow" && c.consent !== "cookieless")) return;
+  c.enabled = true;
+  const ticket = ++revision;
+  try {
+    if (!inited) {
+      const sdk = await import("posthog-js");
+      if (ticket !== revision || cfg !== c || !c.enabled) return;
+      posthog = sdk.default;
+      start(c);
+    } else if (c.hostKind === "web") {
+      posthog.set_config(webDelivery());
+      applyWebConsent(c.consent);
+    } else {
+      posthog.opt_in_capturing();
+      capturing = true;
+    }
+  } catch { capturing = false; } // Analytics must never interrupt modeling.
+}
+
+export function disableAnalytics(): void {
+  ++revision;
+  if (cfg) cfg.enabled = false;
+  capturing = false;
+  delivery?.abort();
+  if (!inited) return;
+  try { posthog.opt_out_capturing(); } catch { /* best effort */ }
+  try { posthog.reset(); } catch { /* best effort */ }
+}
+
+export function setAnalyticsEnabled(enabled: boolean): void {
+  if (enabled) void enableAnalytics(); else disableAnalytics();
+}
+
+export async function setWebConsent(choice: string | null): Promise<void> {
+  if (!cfg || cfg.hostKind !== "web") return;
+  if (choice !== "allow" && choice !== "cookieless") {
+    cfg.consent = "deny";
+    disableAnalytics();
+    return;
+  }
+  if (cfg.consent === choice && capturing) return;
+  cfg.consent = choice;
+  await enableAnalytics();
 }
 
 /* ---------- custom events (schema-checked at the call site) ---------- */

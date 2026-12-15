@@ -10,7 +10,8 @@ function check(name: string, ok: boolean) {
   else { failures++; console.log(`FAIL  ${name}`); }
 }
 
-initAnalytics({ hostKind: "vscode", enabled: true });
+async function run() {
+await initAnalytics({ hostKind: "vscode", enabled: true });
 const c = initConfig.cfg ?? {};
 check("vscode init called", calls.some(x => x.init));
 check("vscode: NO cookieless_mode (persistent distinct_id)", !("cookieless_mode" in c));
@@ -20,3 +21,6 @@ check("vscode: EU host", c.api_host === "https://eu.i.posthog.com");
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) FAILED`);
 process.exit(failures === 0 ? 0 : 1);
+
+}
+void run().catch(error => { console.error(error); process.exitCode = 1; });

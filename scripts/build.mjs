@@ -66,7 +66,15 @@ await build({
   // ESM variant of the om-gui library: exports mount()/transports, no self-mount.
   // Hosts that can import modules (om-tools-web, future embedders) use this.
   entryPoints: ["webview/index.ts"], bundle: true, platform: "browser", format: "esm",
+  // Keep the desktop IIFE self-contained. Only the ESM host loads the SDK on demand.
+  plugins: [{ name: "defer-web-analytics", setup(build) {
+    build.onResolve({ filter: /^posthog-js$/ }, () => ({ path: "./posthog.mjs", external: true }));
+  } }],
   define: guiDefine, loader: { ".png": "dataurl" }, outfile: "dist/webview.mjs",
+});
+await build({
+  entryPoints: ["posthog-js"], bundle: true, platform: "browser", format: "esm",
+  minify: true, outfile: "dist/posthog.mjs",
 });
 copyFileSync("webview/index.html", "dist/index.html");
 // Bundled examples: repo-root examples/ + shared/catalog.json → dist/examples/.

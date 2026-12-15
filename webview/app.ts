@@ -18,13 +18,14 @@ export interface MountOptions {
   transport: Transport;
   /** Analytics wiring. VS Code supplies nothing — enabled comes from the
    *  pushed AppConfig. The web host passes `{ hostKind: "web", enabled:
-   *  consent !== 'deny' }` and drives live changes via
+   *  explicitOptIn }` and drives live changes via
    *  `window.omAnalyticsConsent`. */
   analytics?: {
     hostKind?: "vscode" | "web";
     enabled?: boolean;
-    /** Web only: 'allow' → persistent profile; anything else → cookieless. */
-    consent?: "allow" | "undecided" | "deny";
+    /** Read after transport startup so consent changes during boot are honored. */
+    readConsent?: () => string | null;
+    consent?: "cookieless" | "allow" | "undecided" | "deny";
     superProps?: Record<string, string>;
     apiHost?: string;   // test harness override
   };
@@ -103,18 +104,20 @@ export async function mount(root: HTMLElement, opts: MountOptions): Promise<OmGu
     // Analytics: the host resolves consent — VS Code AND-gates VS Code
     // telemetry × omCore.telemetry into cfg.analytics.enabled; the web host
     // passes its own decision via MountOptions. Live pushes keep it in sync.
-    const enabled = hostKind === "vscode" ? cfg.analytics?.enabled === true : opts.analytics?.enabled === true;
-    initAnalytics({
+    const choice = opts.analytics?.readConsent ? opts.analytics.readConsent() : opts.analytics?.consent;
+    const enabled = hostKind === "vscode" ? cfg.analytics?.enabled === true :
+      opts.analytics?.readConsent ? choice === "allow" || choice === "cookieless" : opts.analytics?.enabled === true;
+    const ready = initAnalytics({
       hostKind, enabled, release: cfg.ext_version || cfg.git_sha || undefined,
       apiHost: opts.analytics?.apiHost,
-      consent: opts.analytics?.consent === "allow" ? "allow" : "undecided",
+      consent: choice === "allow" || choice === "cookieless" ? choice : "undecided",
       superProps: { engine_mode: cfg.endpoint?.startsWith("wasm://") ? "embedded" : "socket", ...(opts.analytics?.superProps ?? {}) },
     });
     if (hostKind === "vscode")
       transport.onConfig?.((c) => setAnalyticsEnabled(c.analytics?.enabled === true));
     if (hostKind === "web")
       (window as any).omAnalyticsConsent = (choice: string | null) => setWebConsent(choice);
-    track("gui_mounted", { host: hostKind, engine_mode: cfg.endpoint?.startsWith("wasm://") ? "embedded" : "socket", theme: document.documentElement.dataset.theme === "light" ? "light" : "dark", version: cfg.ext_version || cfg.git_sha || "unknown" });
+    void ready.then(() => track("gui_mounted", { host: hostKind, engine_mode: cfg.endpoint?.startsWith("wasm://") ? "embedded" : "socket", theme: document.documentElement.dataset.theme === "light" ? "light" : "dark", version: cfg.ext_version || cfg.git_sha || "unknown" }));
     store.state.hostInfoLoaded = true;
     store.notify();
   }).catch(() => { store.state.hostInfoLoaded = true; store.notify(); });
