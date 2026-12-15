@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.66
+
+- **Engine**: wasm @`0095d5d` (`8515030`, provenance verified) —
+  deep-rule-chain iterative eval (om-tools#183); issue-188 closed as fixed.
+- Docs: `tx_begin`/`tx_commit`/`tx_rollback` compound-tx gotcha for
+  session-layer adoption (om-tools#187).
+
 ## 0.1.65
 
 - **Engine**: wasm @`4321611` (`91ab5f5`, provenance verified) —
