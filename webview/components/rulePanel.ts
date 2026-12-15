@@ -253,7 +253,7 @@ export class RulePanel {
       const row = el("div", { class: "rule-row selected" });
       const input = el("input", { class: "rule-edit", type: "text", value: this.ruleToText(rule) }) as HTMLInputElement;
       input.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") { e.preventDefault(); this.commitRuleEdit(rule, input.value); }
+        if (e.key === "Enter") { e.preventDefault(); if (this.editingRuleId === rule.id) this.commitRuleEdit(rule, input.value); }
         else if (e.key === "Escape") { this.editingRuleId = null; this.panelEl && this.refresh(this.panelEl); }
       });
       input.addEventListener("blur", () => { if (this.editingRuleId === rule.id) this.commitRuleEdit(rule, input.value); });
@@ -456,7 +456,11 @@ export class RulePanel {
   }
 
   /** Qt `_on_rule_edited`: split at the first "=", "$" marks an anchored rule, resolve the LHS, update_rule.
-   *  Unchanged text sends nothing. */
+   *  Unchanged text sends nothing. The editor closes on the fast target-resolve reply — the
+   *  update_rule reply itself is held behind the post-mutation recompute (tens of seconds on
+   *  big models), so awaiting it before repainting reads as "can't submit" and invites a
+   *  duplicate Enter. The row shows the submitted text optimistically; refreshRules at the
+   *  end of afterRuleChange lands the authoritative row. */
   private async commitRuleEdit(rule: RuleDTO, text: string) {
     this.editingRuleId = null;
     const m = text.trim().match(/^=?\s*(.*?)\s*=\s*(.+)$/);
@@ -465,12 +469,26 @@ export class RulePanel {
     const rhs = m[2].trim();
     const anchored = lhs.startsWith("$");
     if (anchored) lhs = lhs.slice(1).trim();
+    let resolved: any;
     try {
-      const resolved = await this.store.api.ruleTargetResolve(rule.cube_id, lhs);
+      resolved = await this.store.api.ruleTargetResolve(rule.cube_id, lhs);
       if (resolved?.error || !resolved?.targets?.length) throw new Error(resolved?.error || `Cannot resolve rule target "${lhs}"`);
-      await this.store.api.updateRule(rule.id, resolved.targets, rhs, anchored);
     } catch (e: any) {
       await alertDialog("Rule error", e?.message || String(e));
+      this.panelEl && this.refresh(this.panelEl);
+      return;
+    }
+    const prev = { expression: rule.expression, targets: rule.targets, is_anchored: rule.is_anchored };
+    rule.expression = rhs;
+    rule.targets = resolved.targets;
+    rule.is_anchored = anchored;
+    this.panelEl && this.refresh(this.panelEl);
+    try {
+      await this.store.api.updateRule(rule.id, resolved.targets, rhs, anchored);
+    } catch (e: any) {
+      Object.assign(rule, prev);
+      await alertDialog("Rule error", e?.message || String(e));
+      try { await this.store.refreshRules(); } catch {}
       this.panelEl && this.refresh(this.panelEl);
       return;
     }

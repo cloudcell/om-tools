@@ -31,7 +31,7 @@ const check = (name, cond, extra = '') => {
 import { buildSync } from 'esbuild';
 const bundle = (entry) => {
     const out = join(WORK, `${entry.replace(/\W+/g, '_')}.cjs`);
-    buildSync({ entryPoints: [join(root, entry)], bundle: true, platform: 'node', format: 'cjs', outfile: out });
+    buildSync({ entryPoints: [join(root, entry)], bundle: true, platform: 'node', format: 'cjs', outfile: out, loader: { '.md': 'text' } });
     return out;
 };
 
@@ -82,7 +82,7 @@ try {
     console.log(`session: ${sessionId.slice(0, 8)}`);
 
     const mcp = await startOmMcpServer({
-        getClient: () => client,
+        getConn: async () => client,
         resolveFileDir: () => WORK,
         port: MCP_PORT,
         log: (m) => console.log(`[mcp-server] ${m}`),
@@ -167,7 +167,7 @@ try {
         `cubes=${cubeIds.length}`);
 
     // ── 5. disconnected path: isError, not a crash ────────────────────────
-    const mcpDown = await startOmMcpServer({ getClient: () => null, resolveFileDir: () => WORK, port: 0 });
+    const mcpDown = await startOmMcpServer({ getConn: async () => null, resolveFileDir: () => WORK, port: 0 });
     const t2 = new StreamableHTTPClientTransport(new URL(mcpDown.url));
     const mc2 = new Client({ name: 'mcp-check-down', version: '0.0.0' });
     await mc2.connect(t2);

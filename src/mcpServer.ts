@@ -54,8 +54,11 @@ const QUERY_TOOL_DESC =
   "Run an om-core query against the connected runtime. " +
   "query_id is an om-core query name (e.g. workspace_summary, dimension_list, cube_list, view_list, " +
   "dimension_detail, cube_detail, view_detail, view_row_keys, view_col_keys, view_row_header, " +
-  "view_col_header, cell_range, selection_stats, workspace_rules, rule_target_resolve, " +
-  "calculation_mode_state); " +
+  "view_col_header, cell_range, selection_stats, workspace_rules, rule_detail, rule_target_resolve, " +
+  "error_count, unresolved_refs, calculation_mode_state); " +
+  "error_count returns the problem census the status-bar pill reads — roots_count/error_cells_count/" +
+  "unknown_count plus by_cube keyed on cube_id, each entry carrying rule_ids of the rules producing " +
+  "error cells (includes @-channel errors like @fill that no view displays). " +
   "params is the query's parameter object (see om-core lib_command/commands/query.py). " +
   "Returns the query's data payload as JSON text.";
 
@@ -71,7 +74,10 @@ const SERVER_INSTRUCTIONS =
   `forecast, scenarios, valuation, DCF), read ${FINANCIAL_MODEL_SKILL_URI} or invoke the ` +
   `"financial-model" prompt and follow it — it defines the required cube/dimension architecture ` +
   "and slice-first rule style. Mutations refresh open GUI views automatically; prefer " +
-  "workspace_summary/dimension_list/cube_list to orient before writing.";
+  "workspace_summary/dimension_list/cube_list to orient before writing. " +
+  "To find and repair error-producing rules: om_query error_count — by_cube[].rule_ids " +
+  "flags them; inspect via workspace_rules/rule_detail, fix via om_command update_rule, " +
+  "re-check error_count.";
 
 const COMMAND_TOOL_DESC =
   "Run an om-core command against the connected runtime (mutates the live workspace — " +
@@ -79,7 +85,10 @@ const COMMAND_TOOL_DESC =
   "(e.g. create_dimension, create_dimension_item, create_dimension_items_batch, " +
   "create_cube, create_view, set_cell_hardvalue_by_addr, " +
   "set_cell_hardvalues_batch_by_addr, clear_cell_hardvalue, set_rule, set_rule_anchored, " +
-  "apply_rule_batch, delete_rule, set_calculation_mode, run_recalculation, undo, redo); " +
+  "update_rule, update_cell_rule, apply_rule_batch, delete_rule, set_calculation_mode, " +
+  "run_recalculation, undo, redo); " +
+  "update_rule repairs a rule flagged by error_count's by_cube rule_ids — pass rule_id plus " +
+  "expression and/or targets (unchanged fields: read them from workspace_rules and pass them back); " +
   "params is the command's parameter object " +
   "(see om-core lib_command). Required-param gotchas: create_dimension needs dim_type " +
   "(\"set\"|\"seq\"); set_rule needs is_anchored (bool) and targets as [[dim_name, item_name]] " +

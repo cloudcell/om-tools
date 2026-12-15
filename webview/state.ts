@@ -1327,7 +1327,7 @@ export class Store {
   /** Per-cube problem census — stored verbatim from `error_count.by_cube` so
    *  views added after a poll still flag correctly (a map lookup, not a
    *  precomputed set). Cleared on workspace load (resetWorkspaceUi). */
-  problemCubes = new Map<string, { roots_count: number; affected_rules_count: number; error_cells_count: number; unknown_count: number }>();
+  problemCubes = new Map<string, { roots_count: number; affected_rules_count: number; error_cells_count: number; unknown_count: number; rule_ids?: string[] }>();
   /** Engines without `by_cube` degrade to the pill's "this view" semantics:
    *  the focused view flags when its loaded cell_range has error cells
    *  (viewId → error cell count). Cleared whenever by_cube is present. */
@@ -1341,12 +1341,13 @@ export class Store {
    *  consumers (browser rows, view tabs) paint it surgically, and grids +
    *  the pill's own poll list it in their skip sets. Skips the notify when
    *  nothing changed — poll bursts aren't a repaint storm. */
-  setProblemCubes(byCube?: Record<string, { roots_count: number; affected_rules_count: number; error_cells_count: number; unknown_count: number }> | null, degradedView?: { viewId: string; count: number } | null) {
+  setProblemCubes(byCube?: Record<string, { roots_count: number; affected_rules_count: number; error_cells_count: number; unknown_count: number; rule_ids?: string[] }> | null, degradedView?: { viewId: string; count: number } | null) {
     const next = new Map(Object.entries(byCube ?? {}));
     const sameMap = next.size === this.problemCubes.size && [...next].every(([k, v]) => {
       const c = this.problemCubes.get(k);
       return !!c && c.roots_count === v.roots_count && c.affected_rules_count === v.affected_rules_count
-        && c.error_cells_count === v.error_cells_count && c.unknown_count === v.unknown_count;
+        && c.error_cells_count === v.error_cells_count && c.unknown_count === v.unknown_count
+        && (c.rule_ids ?? []).join("") === (v.rule_ids ?? []).join("");
     });
     const nextDeg = new Map<string, number>();
     if (byCube === undefined && degradedView && degradedView.count > 0) nextDeg.set(degradedView.viewId, degradedView.count);
@@ -1367,7 +1368,7 @@ export class Store {
     const cc = cubeId ? this.problemsForCube(cubeId) : null;
     if (cc) return cc;
     const deg = this.degradedProblemViews.get(viewId);
-    return deg ? { roots_count: deg, affected_rules_count: 0, error_cells_count: deg, unknown_count: 0 } : null;
+    return deg ? { roots_count: deg, affected_rules_count: 0, error_cells_count: deg, unknown_count: 0, rule_ids: [] as string[] } : null;
   }
 
   /** A cube's views — three-state because "none" is only trustworthy when
@@ -1445,6 +1446,18 @@ export class Store {
       if (this.viewsForCube(cube.id).kind !== "none") continue;
       const made = await this.openOrCreateViewForCube(cube.id);
       if (made && this.jumpInLoadedView(made.viewId)) return true;
+    }
+    // No error cell visible in any view — the problems may live on a
+    // channel no grid displays (@fill, @format_number, …). Fall back to
+    // revealing the first affected rule the engine reported for each
+    // flagged cube (name-sorted, same order as the browser).
+    for (const cube of this.visibleCubes().filter((c) => this.problemsForCube(c.id)).sort(byName)) {
+      const ruleIds = this.problemCubes.get(cube.id)?.rule_ids;
+      if (!ruleIds?.length) continue;
+      const target = await this.openOrCreateViewForCube(cube.id);
+      if (!target) continue;
+      this.goToErrorSource(ruleIds[0], undefined, this.groupForView(target.viewId) ?? undefined);
+      return true;
     }
     return false;
   }
