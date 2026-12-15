@@ -253,7 +253,7 @@ export class RulePanel {
       const row = el("div", { class: "rule-row selected" });
       const input = el("input", { class: "rule-edit", type: "text", value: this.ruleToText(rule) }) as HTMLInputElement;
       input.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") { e.preventDefault(); this.commitRuleEdit(rule, input.value); }
+        if (e.key === "Enter") { e.preventDefault(); if (this.editingRuleId === rule.id) this.commitRuleEdit(rule, input.value); }
         else if (e.key === "Escape") { this.editingRuleId = null; this.panelEl && this.refresh(this.panelEl); }
       });
       input.addEventListener("blur", () => { if (this.editingRuleId === rule.id) this.commitRuleEdit(rule, input.value); });
@@ -469,11 +469,21 @@ export class RulePanel {
       const resolved = await this.store.api.ruleTargetResolve(rule.cube_id, lhs);
       if (resolved?.error || !resolved?.targets?.length) throw new Error(resolved?.error || `Cannot resolve rule target "${lhs}"`);
       await this.store.api.updateRule(rule.id, resolved.targets, rhs, anchored);
+      // The engine accepted the edit — close the input now. afterRuleChange's
+      // mutationWindow suspends notifies for the whole recalc (tens of seconds
+      // on big models): without this the input lingers, reads as "not
+      // submitted", and a re-Enter fires a duplicate update_rule that the
+      // engine rejects mid-recompute. Optimistically show the submitted text;
+      // refreshRules at the chain's end lands the authoritative row.
+      rule.expression = rhs;
+      rule.targets = resolved.targets;
+      rule.is_anchored = anchored;
     } catch (e: any) {
       await alertDialog("Rule error", e?.message || String(e));
       this.panelEl && this.refresh(this.panelEl);
       return;
     }
+    this.panelEl && this.refresh(this.panelEl);
     await this.store.afterRuleChange();
   }
 
