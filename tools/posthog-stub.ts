@@ -7,6 +7,7 @@ export const initConfig: { token?: string; cfg?: any } = {};
 
 const posthog: any = {
   init(token: string, cfg: any) { initConfig.token = token; initConfig.cfg = cfg; calls.push({ init: true }); },
+  set_config(cfg: any) { Object.assign(initConfig.cfg, cfg); },
   capture(name: string, props: any) { calls.push({ capture: { name, props } }); },
   register(props: any) { calls.push({ register: props }); },
   opt_in_capturing() { calls.push({ opt_in: true }); },

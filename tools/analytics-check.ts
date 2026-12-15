@@ -17,15 +17,24 @@ function hasCanary(obj: unknown): boolean {
   return JSON.stringify(obj).includes(CANARY);
 }
 
+async function run() {
 /* 1. enabled:false → SDK never initializes (zero requests by construction). */
-initAnalytics({ hostKind: "web", enabled: false });
+await initAnalytics({ hostKind: "web", enabled: false });
 check("disabled host: init never called", calls.length === 0);
 check("disabled host: not capturing", !analyticsCapturing());
 
 /* 2. Web host init config — the remote-disable stack + cookieless mode.
  *     posthog 'on_reject' semantics: undecided ⇒ opted out entirely,
  *     opt_out ⇒ cookieless anonymous, opt_in ⇒ persistent profile. */
-enableAnalytics(); // consent appears mid-session (undecided → cookieless)
+await enableAnalytics();
+await setWebConsent(null);
+await setWebConsent("unexpected");
+check("missing and invalid consent never initialize", calls.length === 0);
+const pending = setWebConsent("allow");
+await setWebConsent("deny");
+await pending;
+check("withdrawal cancels pending import", calls.length === 0);
+await setWebConsent("cookieless");
 const c = initConfig.cfg ?? {};
 check("web init after enable", calls.some(x => x.init));
 check("session recording hard-off", c.disable_session_recording === true);
@@ -40,8 +49,8 @@ check("cookieless on_reject (web)", c.cookieless_mode === "on_reject");
 check("identified-only profiles", c.person_profiles === "identified_only");
 check("before_send wired", typeof c.before_send === "function");
 check("api host is EU", initConfig.cfg.api_host === "https://eu.i.posthog.com");
-check("undecided → opt_out activates cookieless", calls.some(x => x.opt_out));
-check("undecided → NOT opt_in", !calls.some(x => x.opt_in));
+check("explicit cookieless → opt_out activates cookieless", calls.some(x => x.opt_out));
+check("explicit cookieless → NOT opt_in", !calls.some(x => x.opt_in));
 check("auto pageview disabled (manual fire post-consent)", c.capture_pageview === false);
 check("$pageview fired after consent applied", calls.some(x => x.capture?.name === "$pageview"));
 
@@ -130,11 +139,13 @@ check("custom event keeps schema prop", ce?.properties?.method === CANARY); // m
 check("custom event drops non-schema prop", !("payload" in (ce?.properties ?? {})));
 
 /* 9. setWebConsent transitions. */
-setWebConsent("allow");
+await setWebConsent("allow");
 check("allow → opt_in (persistent profile)", calls.some(x => x.opt_in));
-setWebConsent(null);
-check("null → back to cookieless", calls.filter(x => x.opt_out).length >= 2);
-setWebConsent("deny");
+const previous = c.fetch_options.signal;
+await setWebConsent(null);
+check("withdrawal aborts pending delivery", previous.aborted && c.request_batching === false);
+check("null stops capture", !analyticsCapturing());
+await setWebConsent("deny");
 check("deny → not capturing", !analyticsCapturing());
 const dropped = cleanEvent({ event: "$pageview", properties: { $host: "x", $pathname: "/" } });
 check("deny → before_send drops everything (kill-switch)", dropped === null);
@@ -151,8 +162,11 @@ check("no capture after deny", calls.length === preTrack);
  *     can only be one kind per page; vscode-specific config is covered by
  *     tools/analytics-check-vscode.ts in a fresh process). */
 const preDup = calls.length;
-initAnalytics({ hostKind: "vscode", enabled: true });
+await initAnalytics({ hostKind: "vscode", enabled: true });
 check("double init is a no-op", calls.length === preDup);
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) FAILED`);
 process.exit(failures === 0 ? 0 : 1);
+
+}
+void run().catch(error => { console.error(error); process.exitCode = 1; });
