@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.67
+
+- **Analytics**: web analytics now require explicit consent and the
+  PostHog SDK lazy-loads in ESM builds — no requests before consent.
+
 ## 0.1.66
 
 - **Engine**: wasm @`0095d5d` (`8515030`, provenance verified) —
