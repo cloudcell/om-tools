@@ -137,10 +137,14 @@ export function ruleTooltip(mask: string, specificity: number): string {
 export function computeRuleInfos(
   rules: RuleDTO[], opts: { dimIds: string[] | null; hasCube: boolean; dimName: (id: string) => string },
 ): RuleInfo[] {
-  let atSlot: number | null = null;
-  if (opts.hasCube) {
-    if (opts.dimIds) { const i = opts.dimIds.indexOf("@"); atSlot = i < 0 ? null : i; } else atSlot = 0;
-  }
+  // @ is structurally slot 0 of every engine addr_mask (dimension_ids always
+  // lead with the channel dimension), so normalise it whenever the slot is
+  // known — including the all-cubes listing (hasCube false) and dimIds that
+  // lack "@". Skipping normalisation leaves the stored mask's null @ slot a
+  // wildcard, so a channel-pinned (@.format_number) anchored rule reads as
+  // overriding every overlapping lower-spec value rule.
+  let atSlot: number | null = 0;
+  if (opts.dimIds) { const i = opts.dimIds.indexOf("@"); atSlot = i < 0 ? 0 : i; }
   const meta = rules.map((r) => {
     const mask = normalizeMask((r.addr_mask || []) as Mask, atSlot);
     return { cube: r.cube_id, mask, spec: mask.reduce((n, v) => n + (v != null ? 1 : 0), 0) };
