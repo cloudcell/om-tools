@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.69
+
+- **Engine**: wasm @`c6fe8f5` (`29172ed`, provenance verified) —
+  plan-11 eval stack-byte budget + `wasm-eval-budget-bytes` option.
+
 ## 0.1.68
 
 - **MCP**: tools surface `error_count` + `update_rule` for error-rule
