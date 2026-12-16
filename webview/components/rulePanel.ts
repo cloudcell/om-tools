@@ -233,7 +233,7 @@ export class RulePanel {
         && v.selectedRow >= 0 && v.selectedCol >= 0 && v.cells) {
       const cell = this.store.cellAtVisual(v, v.selectedRow, v.selectedCol);
       if (cell?.addr) {
-        const atSlot = dimIds ? (dimIds.indexOf("@") >= 0 ? dimIds.indexOf("@") : null) : 0;
+        const atSlot = dimIds && dimIds.indexOf("@") >= 0 ? dimIds.indexOf("@") : 0;
         const isAgg = aggregateClassifier(dimIds, (id) => this.store.dimCache.get(id)?.outline);
         cellWinnerId = computingRuleForCell(rules, cell, atSlot, isAgg);
         claimants = new Set(dormantClaimantsForCell(rules, cell, atSlot, isAgg));
