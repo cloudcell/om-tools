@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.70
+
+- Rule panel: always normalize the @ channel slot in precedence checks.
+- **Engine**: wasm @`911b371` (`ca3f0f3`, provenance verified) —
+  stamp `9453ba2`.
+
 ## 0.1.69
 
 - **Engine**: wasm @`c6fe8f5` (`29172ed`, provenance verified) —
