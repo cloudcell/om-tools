@@ -419,6 +419,7 @@
     "test:openexample": "esbuild ./tools/openexample-check.ts --bundle --platform=node --format=cjs --outfile=dist/openexample-check.js && node dist/openexample-check.js",
     "test:respawn": "esbuild ./tools/respawn-check.ts --bundle --platform=node --format=cjs --outfile=dist/respawn-check.js && node dist/respawn-check.js",
     "test:rulemarks": "esbuild ./tools/rulemarks-check.ts --bundle --platform=node --format=cjs --outfile=dist/rulemarks-check.js && node dist/rulemarks-check.js",
+    "test:ruleinfo": "esbuild ./tools/ruleinfo-check.ts --bundle --platform=node --format=cjs --outfile=dist/ruleinfo-check.js && node dist/ruleinfo-check.js",
     "test:viewprefs": "esbuild ./tools/viewprefs-check.ts --bundle --platform=node --format=cjs --outfile=dist/viewprefs-check.js && node dist/viewprefs-check.js",
     "test:analytics": "esbuild ./tools/analytics-check.ts --bundle --platform=node --format=cjs --alias:posthog-js=./tools/posthog-stub.ts --outfile=dist/analytics-check.js && node dist/analytics-check.js && esbuild ./tools/analytics-check-vscode.ts --bundle --platform=node --format=cjs --alias:posthog-js=./tools/posthog-stub.ts --outfile=dist/analytics-check-vscode.js && node dist/analytics-check-vscode.js"
   },

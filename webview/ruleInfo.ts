@@ -133,7 +133,9 @@ export function ruleTooltip(mask: string, specificity: number): string {
 
 /** `rules` — the rules of ONE cube in evaluation order (`rule_order`). `dimIds` — the cube's `dimension_ids`, null
  *  until `cube_detail` is loaded (then the `@` slot is assumed to be the first, as the engine puts it, and the mask
- *  lists only the dimensions the rule names). `hasCube` false = rules of all cubes (no active view): no normalisation. */
+ *  lists only the dimensions the rule names). `hasCube` false = rules of all cubes (no active view): the status line
+ *  stays "<Unique>" (no cube context), but the stored mask's `@` slot is still normalised before comparison —
+ *  leaving it null makes a wildcard `@` overlap channel-pinned (@.format_number) masks and fabricates overrides. */
 export function computeRuleInfos(
   rules: RuleDTO[], opts: { dimIds: string[] | null; hasCube: boolean; dimName: (id: string) => string },
 ): RuleInfo[] {
