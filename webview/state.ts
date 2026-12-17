@@ -1327,7 +1327,7 @@ export class Store {
   /** Per-cube problem census — stored verbatim from `error_count.by_cube` so
    *  views added after a poll still flag correctly (a map lookup, not a
    *  precomputed set). Cleared on workspace load (resetWorkspaceUi). */
-  problemCubes = new Map<string, { roots_count: number; affected_rules_count: number; error_cells_count: number; unknown_count: number; rule_ids?: string[] }>();
+  problemCubes = new Map<string, { roots_count: number; affected_rules_count: number; error_cells_count: number; unknown_count: number; rule_ids?: string[]; error_addrs?: string[] }>();
   /** Engines without `by_cube` degrade to the pill's "this view" semantics:
    *  the focused view flags when its loaded cell_range has error cells
    *  (viewId → error cell count). Cleared whenever by_cube is present. */
@@ -1341,7 +1341,7 @@ export class Store {
    *  consumers (browser rows, view tabs) paint it surgically, and grids +
    *  the pill's own poll list it in their skip sets. Skips the notify when
    *  nothing changed — poll bursts aren't a repaint storm. */
-  setProblemCubes(byCube?: Record<string, { roots_count: number; affected_rules_count: number; error_cells_count: number; unknown_count: number; rule_ids?: string[] }> | null, degradedView?: { viewId: string; count: number } | null) {
+  setProblemCubes(byCube?: Record<string, { roots_count: number; affected_rules_count: number; error_cells_count: number; unknown_count: number; rule_ids?: string[]; error_addrs?: string[] }> | null, degradedView?: { viewId: string; count: number } | null) {
     const next = new Map(Object.entries(byCube ?? {}));
     const sameMap = next.size === this.problemCubes.size && [...next].every(([k, v]) => {
       const c = this.problemCubes.get(k);
@@ -1441,23 +1441,67 @@ export class Store {
     for (const vw of this.visibleViews().filter((x) => this.problemsForView(x.id)).sort(byName)) {
       await this.openView(vw.id, vw.name);
       if (this.jumpInLoadedView(vw.id)) return true;
+      if (await this.jumpViaErrorAddrs(vw.id)) return true;
     }
     for (const cube of this.visibleCubes().filter((c) => this.problemsForCube(c.id)).sort(byName)) {
       if (this.viewsForCube(cube.id).kind !== "none") continue;
       const made = await this.openOrCreateViewForCube(cube.id);
       if (made && this.jumpInLoadedView(made.viewId)) return true;
+      if (made && (await this.jumpViaErrorAddrs(made.viewId))) return true;
     }
     // No error cell visible in any view — the problems may live on a
     // channel no grid displays (@fill, @format_number, …). Fall back to
     // revealing the first affected rule the engine reported for each
     // flagged cube (name-sorted, same order as the browser).
     for (const cube of this.visibleCubes().filter((c) => this.problemsForCube(c.id)).sort(byName)) {
-      const ruleIds = this.problemCubes.get(cube.id)?.rule_ids;
-      if (!ruleIds?.length) continue;
+      const cc = this.problemCubes.get(cube.id);
+      if (!cc?.rule_ids?.length && !cc?.error_addrs?.length) continue;
       const target = await this.openOrCreateViewForCube(cube.id);
       if (!target) continue;
-      this.goToErrorSource(ruleIds[0], undefined, this.groupForView(target.viewId) ?? undefined);
+      if (await this.jumpViaErrorAddrs(target.viewId)) return true;
+      if (!cc?.rule_ids?.length) continue;
+      this.goToErrorSource(cc.rule_ids![0], undefined, this.groupForView(target.viewId) ?? undefined);
       return true;
+    }
+    return false;
+  }
+
+  /** Page-chip flip to a reported error cell: takes the cube's
+   *  `error_addrs` (normalized addr_keys — item ids in cube
+   *  `dimension_ids` order, `@` slot first), maps each addr onto the
+   *  view's axes, flips differing page selections in ONE mutationWindow
+   *  (batched set_page_item_id + single loadView — not per-chip
+   *  setPageItem), then rescans the loaded slice. Tries successive
+   *  addrs when the first doesn't surface an error cell (e.g. its
+   *  row/col item filtered off a grouped axis). Generic across page
+   *  dims — `@.format_number` ↔ `@.value` flips and Year.2026 ↔ 2030
+   *  use the same path. */
+  private async jumpViaErrorAddrs(viewId: string): Promise<boolean> {
+    const v = this.state.viewStates[viewId];
+    const cubeId = v?.cubeId ?? this.state.views.find((x) => x.id === viewId)?.cube_id;
+    const addrs = cubeId ? this.problemCubes.get(cubeId)?.error_addrs : undefined;
+    if (!v || !cubeId || !addrs?.length) return false;
+    await this.ensureCubeDetail(cubeId);
+    const dimIds = this.cubeDimensionIds(cubeId);
+    if (!dimIds) return false;
+    for (const addr of addrs) {
+      const parts = addr.split("|");
+      if (parts.length !== dimIds.length) continue;
+      const flips: [string, string][] = [];
+      let mappable = true;
+      for (const pd of v.pageDimIds) {
+        const i = dimIds.indexOf(pd);
+        if (i < 0) { mappable = false; break; }
+        if (v.pageSelections[pd] !== parts[i]) flips.push([pd, parts[i]]);
+      }
+      if (!mappable || !flips.length) continue;
+      try {
+        await this.mutationWindow(async () => {
+          for (const [d, it] of flips) await this.api.setPageItemId(v.viewId, d, it);
+          await this.loadView(v.viewId);
+        });
+      } catch { continue; }
+      if (this.jumpInLoadedView(viewId)) return true;
     }
     return false;
   }
