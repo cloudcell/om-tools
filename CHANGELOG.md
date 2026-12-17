@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.71
+
+- ruleInfo: regression test for cross-channel 'Overridden by' false
+  positive.
+- **Engine**: wasm @`25c8290` (`4abf034`, provenance verified) —
+  plan-12: python channel plumb + bool hardvalues + `set_style` bridge.
+
 ## 0.1.70
 
 - Rule panel: always normalize the @ channel slot in precedence checks.
