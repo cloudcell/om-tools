@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.73
+
+- ruleInfo: classify the channel from the mask's `@` slot when a rule
+  carries no `targets` — engines that never send `targets` previously
+  classified every rule as `@.value`, breaking channel pill filtering.
+
 ## 0.1.72
 
 - Rule panel: render LHS from `addr_mask` when a rule carries no
