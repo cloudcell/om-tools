@@ -422,14 +422,13 @@ export class RulePanel {
     return `${this.ruleLhs(rule)} = ${rule.expression}`;
   }
 
-  /** Qt `RulePanel._format_rule_lhs`, targets branch: the text must survive `rule_target_resolve`
-   *  when edited back. Several targets go in brackets — "Month.*, Metric.Price" without them
-   *  resolves to the dimension "Month.*, Metric". All wildcards → "Cube::*.*". */
+  /** Qt `RulePanel._format_rule_lhs`: `targets` when the rule carries names,
+   *  the `addr_mask` branch otherwise — see `ruleLhsFromMask`. */
   private ruleLhs(rule: RuleDTO): string {
     const cubeName = this.store.state.cubes.find((c) => c.id === rule.cube_id)?.name || "";
     const wholeCube = cubeName ? `${cubeName}::*.*` : "*.*";
     const targets: [string, string][] = (rule.targets || []).filter((t: any) => Array.isArray(t) && t.length === 2);
-    if (!targets.length) return wholeCube;
+    if (!targets.length) return this.ruleLhsFromMask(rule, wholeCube);
     let allWild = true;
     const dimsByName = new Map(this.store.state.dimensions.map((d) => [d.name.toLowerCase(), d]));
     const parts = targets.map(([dim, item]) => {
@@ -447,6 +446,54 @@ export class RulePanel {
     if (allWild) return wholeCube;
     const lhs = parts.length === 1 ? parts[0] : `[${parts.join(", ")}]`;
     return (rule.is_anchored ? "$" : "") + lhs;
+  }
+
+  /** Qt `RulePanel._format_rule_lhs`, addr_mask branch: rules stored without
+   *  `targets` (anchored, imported or converted models) still carry the
+   *  engine mask — one slot per cube `dimension_ids` ("@" first), `null` =
+   *  any item. Render only the pinned slots as `Dim.Item`, so a mask of
+   *  `[null, "item_Cash", null, null]` reads `BSLine.Cash`, not `*.*`. */
+  private ruleLhsFromMask(rule: RuleDTO, wholeCube: string): string {
+    const dimIds = this.store.cubeDimensionIds(rule.cube_id);
+    const mask = (rule.addr_mask || []) as (string | null)[];
+    const itemName = (dimId: string, itemId: string): string | null =>
+      this.store.dimItems(dimId).find((it) => it.id === itemId)?.name
+      ?? this.store.state.dimensions.find((d) => d.id === dimId)?.item_list?.find((it) => it.id === itemId)?.name
+      ?? null;
+    if (!dimIds?.length || mask.length !== dimIds.length) {
+      // Qt degenerate path: name the first resolvable item so a corrupt or
+      // misaligned mask is never mistaken for a wildcard rule.
+      if (dimIds) {
+        for (let i = 0; i < mask.length && i < dimIds.length; i++) {
+          const m = mask[i];
+          if (m != null && m !== "#REF!") {
+            const n = itemName(dimIds[i], m);
+            if (n) return `#REF!.${n}`;
+          }
+        }
+      }
+      return "#REF!";
+    }
+    const parts: string[] = [];
+    for (let i = 0; i < dimIds.length; i++) {
+      const itemId = mask[i];
+      if (itemId == null) continue;
+      const dimId = dimIds[i];
+      if (dimId === "@") {
+        const ch = this.store.dimItems("@").find((it) => it.id === itemId)?.name
+          ?? (String(itemId).startsWith("at_") ? String(itemId).slice(3) : null);
+        parts.push(ch ? `@.${ch}` : "@.#REF!");
+        continue;
+      }
+      const dim = this.store.state.dimensions.find((d) => d.id === dimId);
+      if (!dim) { parts.push(String(itemId)); continue; }
+      const tok = String(itemId).trim().toUpperCase();
+      if (tok === "%DET" || tok === "%AGG") { parts.push(`${dim.name}.${tok}`); continue; }
+      const n = itemName(dimId, itemId);
+      parts.push(`${dim.name}.${n ?? "#REF!"}`);
+    }
+    const result = !parts.length ? wholeCube : parts.length === 1 ? parts[0] : `[${parts.join(", ")}]`;
+    return (rule.is_anchored ? "$" : "") + result;
   }
 
   /** Enter inline edit on a rule row — context-menu "Edit…" and row dblclick. */
