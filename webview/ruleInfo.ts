@@ -102,16 +102,29 @@ export function masksOverlap(a: Mask, b: Mask): boolean {
   return true;
 }
 
-function channelOf(rule: RuleDTO): string {
+/** Channel from `targets` when the rule carries names; else the mask's `@`
+ *  slot (`at_<channel>` item id → `@.<channel>`). Engines that never send
+ *  `targets` (the zig wire DTO) would otherwise classify every rule as
+ *  `@.value` and the channel pills could not filter. `mask` is the
+ *  normalized mask — an empty `@` slot already reads `at_value`. */
+function channelOf(rule: RuleDTO, mask: Mask, atSlot: number | null): string {
   for (const t of rule.targets || []) if (Array.isArray(t) && t[0] === "@") return `@.${t[1]}`;
+  if (atSlot !== null && atSlot < mask.length) {
+    const m = mask[atSlot];
+    if (m != null) {
+      if (m.startsWith("at_")) return `@.${m.slice(3)}`;
+      if (m.startsWith("@.")) return m;
+      return `@.${m}`;
+    }
+  }
   return "@.value";
 }
 
-function maskText(rule: RuleDTO, dimIds: string[] | null, dimName: (id: string) => string): string {
+function maskText(rule: RuleDTO, dimIds: string[] | null, dimName: (id: string) => string, channel: string): string {
   // Dimension names are case-insensitive in rules: "a.totalgg" is a rule on dimension "A". Show the item as typed.
   const item = new Map<string, { dim: string; item: string }>();
   for (const t of rule.targets || []) if (Array.isArray(t) && t.length === 2) item.set(String(t[0]).toLowerCase(), { dim: String(t[0]), item: String(t[1]) });
-  const parts = [`@=${item.get("@")?.item ?? "value"}`];
+  const parts = [`@=${item.get("@")?.item ?? channel.slice(2)}`];
   if (dimIds) {
     for (const id of dimIds) {
       if (id === "@") continue;
@@ -169,8 +182,9 @@ export function computeRuleInfos(
       else if (overrides.length) status = `Overrides ${list(overrides)}`;
       else if (overridden.length) status = `Overridden by ${list(overridden)}`;
     }
-    const mask = maskText(rule, opts.dimIds, opts.dimName);
-    return { number: i + 1, channel: channelOf(rule), status, specificity: me.spec, mask, tooltip: ruleTooltip(mask, me.spec) };
+    const channel = channelOf(rule, me.mask, atSlot);
+    const mask = maskText(rule, opts.dimIds, opts.dimName, channel);
+    return { number: i + 1, channel, status, specificity: me.spec, mask, tooltip: ruleTooltip(mask, me.spec) };
   });
 }
 
