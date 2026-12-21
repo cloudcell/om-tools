@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.72
+
+- Rule panel: render LHS from `addr_mask` when a rule carries no
+  `targets` (anchored/imported models) — Qt `_format_rule_lhs` port.
+- Jump-to-error flips page chips to the cell where the error lives
+  (plan-13).
+- **Engine**: wasm @`7922c5c` (`154c38d`, provenance verified) —
+  `error_count` per-cube `error_addrs`.
+
 ## 0.1.71
 
 - ruleInfo: regression test for cross-channel 'Overridden by' false
