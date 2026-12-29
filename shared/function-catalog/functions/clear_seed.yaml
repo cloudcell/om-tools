@@ -1,5 +1,5 @@
 name: CLEAR_SEED
-summary: Clears the function PRNG seed, reverting RAND/RANDBETWEEN to a time-seeded stream.
+summary: "Deprecated — pass a seed directly to RAND([seed]) / RANDBETWEEN(bottom, top[, seed]) instead. Clears the function PRNG seed, reverting unseeded RAND/RANDBETWEEN to a time-seeded stream."
 syntax: CLEAR_SEED()
 arguments: []
 returns:

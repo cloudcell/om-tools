@@ -53,8 +53,8 @@ const SEED = [
   { n:"POWER", syn:"POWER(base, exponent)", d:"Base raised to the given exponent.", o:"compute", s:"numeric", det:"deterministic", x:"Math & Trig", q:"Math" },
   { n:"QUOTIENT", syn:"QUOTIENT(numerator, denominator)", d:"Integer part of a division, without the remainder.", o:"compute", s:"numeric", det:"deterministic", x:"Math & Trig" },
   { n:"RADIANS", syn:"RADIANS(x)", d:"Converts degrees to radians.", o:"compute", s:"numeric", det:"deterministic", x:"Math & Trig", q:"Trigonometric" },
-  { n:"RAND", syn:"RAND()", d:"Random number in [0, 1). Draws from the engine's PRNG stream — see SEED for reproducible sequences.", o:"compute", s:"numeric", det:"volatile", dv:"engine-verified", x:"Math & Trig", q:"Math" },
-  { n:"RANDBETWEEN", syn:"RANDBETWEEN(bottom, top)", d:"Random integer between bottom and top, inclusive.", o:"compute", s:"numeric", det:"volatile", dv:"engine-verified", x:"Math & Trig" },
+  { n:"RAND", syn:"RAND([seed])", d:"Random number in [0, 1). Pass a seed for a reproducible draw — deterministic per call site and identical across engines.", o:"compute", s:"numeric", det:"volatile", dv:"engine-verified", x:"Math & Trig", q:"Math" },
+  { n:"RANDBETWEEN", syn:"RANDBETWEEN(bottom, top[, seed])", d:"Random integer between bottom and top, inclusive. Pass a seed for a reproducible draw — deterministic per call site and identical across engines.", o:"compute", s:"numeric", det:"volatile", dv:"engine-verified", x:"Math & Trig" },
   { n:"ROUND", syn:"ROUND(x, digits)", d:"Rounds a number to the given number of digits.", o:"compute", s:"numeric", det:"deterministic", x:"Math & Trig", q:"Math" },
   { n:"ROUNDDOWN", syn:"ROUNDDOWN(x, digits)", d:"Rounds a number toward zero to the given number of digits.", o:"compute", s:"numeric", det:"deterministic", x:"Math & Trig", q:"Math" },
   { n:"ROUNDUP", syn:"ROUNDUP(x, digits)", d:"Rounds a number away from zero to the given number of digits.", o:"compute", s:"numeric", det:"deterministic", x:"Math & Trig", q:"Math" },
@@ -132,8 +132,8 @@ const SEED = [
   { n:"XLS_COLUMNS", syn:"XLS_COLUMNS(range)", d:"Item count along the second axis — Excel-compatible semantics.", o:"describe", s:"structural", det:"deterministic", aka:["COLUMNS (Excel)"], x:"Lookup & Reference" },
   { n:"XLS_ROWS", syn:"XLS_ROWS(range)", d:"Item count along the first axis — Excel-compatible semantics.", o:"describe", s:"structural", det:"deterministic", aka:["ROWS (Excel)"], x:"Lookup & Reference" },
   // control · systemic
-  { n:"CLEAR_SEED", syn:"CLEAR_SEED()", d:"Clears the function PRNG seed, reverting RAND/RANDBETWEEN to a time-seeded stream.", o:"control", s:"systemic", det:"stateful", dv:"engine-verified" },
-  { n:"SEED", syn:"SEED(n)", d:"Sets the PRNG seed that RAND/RANDBETWEEN draw from — makes random sequences reproducible. Returns the argument.", o:"control", s:"systemic", det:"stateful", dv:"engine-verified" },
+  { n:"CLEAR_SEED", syn:"CLEAR_SEED()", d:"Deprecated — pass a seed directly to RAND([seed]) / RANDBETWEEN(bottom, top[, seed]) instead. Clears the function PRNG seed, reverting unseeded RAND/RANDBETWEEN to a time-seeded stream.", o:"control", s:"systemic", det:"stateful", dv:"engine-verified" },
+  { n:"SEED", syn:"SEED(n)", d:"Deprecated — pass a seed directly to RAND([seed]) / RANDBETWEEN(bottom, top[, seed]) instead. Sets the PRNG seed that unseeded RAND/RANDBETWEEN draw from. Returns the argument.", o:"control", s:"systemic", det:"stateful", dv:"engine-verified" },
 ];
 
 const CLASSIFICATIONS = `domains:

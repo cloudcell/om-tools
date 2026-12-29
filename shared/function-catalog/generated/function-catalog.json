@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "generated": {
-    "tool": "a9e00fc",
-    "engine": "6d94e74",
+    "tool": "31be14e",
+    "engine": "eaf9148",
     "engineFunctions": 102,
     "temml": "0.14.0"
   },
@@ -447,7 +447,7 @@
     },
     "CLEAR_SEED": {
       "name": "CLEAR_SEED",
-      "summary": "Clears the function PRNG seed, reverting RAND/RANDBETWEEN to a time-seeded stream.",
+      "summary": "Deprecated — pass a seed directly to RAND([seed]) / RANDBETWEEN(bottom, top[, seed]) instead. Clears the function PRNG seed, reverting unseeded RAND/RANDBETWEEN to a time-seeded stream.",
       "syntax": "CLEAR_SEED()",
       "arguments": [],
       "returns": {
@@ -2104,12 +2104,19 @@
     },
     "RAND": {
       "name": "RAND",
-      "summary": "Random number in [0, 1). Draws from the engine's PRNG stream — see SEED for reproducible sequences.",
-      "syntax": "RAND()",
-      "arguments": [],
+      "summary": "Random number in [0, 1). Pass a seed for a reproducible draw — deterministic per call site and identical across engines.",
+      "syntax": "RAND([seed])",
+      "arguments": [
+        {
+          "name": "seed",
+          "type": "any",
+          "required": false,
+          "description": "Optional seed — a number or text string pins the draw to a deterministic value for that call site (audit-friendly reproducibility). Blank, 0, or \"\" falls back to the unseeded PRNG stream (classic Excel behavior)."
+        }
+      ],
       "returns": {
         "type": "number",
-        "description": "Pseudo-random value in [0, 1); volatile."
+        "description": "Pseudo-random value in [0, 1); volatile unless seeded."
       },
       "classification": {
         "om": {
@@ -2125,8 +2132,8 @@
     },
     "RANDBETWEEN": {
       "name": "RANDBETWEEN",
-      "summary": "Random integer between bottom and top, inclusive.",
-      "syntax": "RANDBETWEEN(bottom, top)",
+      "summary": "Random integer between bottom and top, inclusive. Pass a seed for a reproducible draw — deterministic per call site and identical across engines.",
+      "syntax": "RANDBETWEEN(bottom, top[, seed])",
       "arguments": [
         {
           "name": "bottom",
@@ -2139,11 +2146,17 @@
           "type": "number",
           "required": true,
           "description": "Upper bound (inclusive)."
+        },
+        {
+          "name": "seed",
+          "type": "any",
+          "required": false,
+          "description": "Optional seed — a number or text string pins the draw to a deterministic value for that call site. Blank, 0, or \"\" falls back to the unseeded PRNG stream (classic Excel behavior)."
         }
       ],
       "returns": {
         "type": "number",
-        "description": "Pseudo-random integer in [bottom, top]."
+        "description": "Pseudo-random integer in [bottom, top]; volatile unless seeded."
       },
       "classification": {
         "om": {
@@ -2434,7 +2447,7 @@
     },
     "SEED": {
       "name": "SEED",
-      "summary": "Sets the PRNG seed that RAND/RANDBETWEEN draw from — makes random sequences reproducible. Returns the argument.",
+      "summary": "Deprecated — pass a seed directly to RAND([seed]) / RANDBETWEEN(bottom, top[, seed]) instead. Sets the PRNG seed that unseeded RAND/RANDBETWEEN draw from. Returns the argument.",
       "syntax": "SEED(n)",
       "arguments": [
         {

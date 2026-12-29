@@ -1,6 +1,6 @@
 name: RANDBETWEEN
-summary: Random integer between bottom and top, inclusive.
-syntax: RANDBETWEEN(bottom, top)
+summary: Random integer between bottom and top, inclusive. Pass a seed for a reproducible draw — deterministic per call site and identical across engines.
+syntax: RANDBETWEEN(bottom, top[, seed])
 arguments:
   - name: bottom
     type: number
@@ -10,9 +10,13 @@ arguments:
     type: number
     required: true
     description: Upper bound (inclusive).
+  - name: seed
+    type: any
+    required: false
+    description: Optional seed — a number or text string pins the draw to a deterministic value for that call site. Blank, 0, or "" falls back to the unseeded PRNG stream (classic Excel behavior).
 returns:
   type: number
-  description: Pseudo-random integer in [bottom, top].
+  description: Pseudo-random integer in [bottom, top]; volatile unless seeded.
 classification:
   om:
     operation: compute
