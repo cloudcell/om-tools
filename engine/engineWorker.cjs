@@ -546,8 +546,8 @@ function createEngineSession(om, hooks) {
   }
   const QUERIES = {
     // Live workspace bytes for .omz bundle capture — same payload save_workspace writes.
-    async serialize_workspace() {
-      return { json: await workspaceSnapshotJson() };
+    async serialize_workspace(p) {
+      return { json: await workspaceSnapshotJson(p?.include_derived !== false) };
     },
     // plan-20 P3: derived_values/ chunk capture for the .omz bundle —
     // {cube_id: base64} or absent on old engines / chunkless workspaces.
@@ -975,8 +975,8 @@ function createEngineSession(om, hooks) {
     "rename_checkpoint",
     "delete_checkpoint"
   ]);
-  async function workspaceSnapshotJson() {
-    const snap = await rpcResult("get_workspace_snapshot");
+  async function workspaceSnapshotJson(includeDerived = true) {
+    const snap = await rpcResult("get_workspace_snapshot", includeDerived ? void 0 : { include_derived: false });
     const ws = { ...snap.workspace ?? snap };
     delete ws.graph;
     const ORDER = [
