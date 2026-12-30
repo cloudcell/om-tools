@@ -29,7 +29,7 @@ var fs = __toESM(require("fs"));
 // src/omEngine.ts
 var enc = new TextEncoder();
 var dec = new TextDecoder();
-async function createOmEngine(wasmBytes, logSink) {
+async function createOmEngine(wasmBytes, logSink, pushSink) {
   let memory;
   const env = {
     omz_host_now_ns: () => BigInt(Math.floor(performance.now() * 1e6)),
@@ -37,6 +37,12 @@ async function createOmEngine(wasmBytes, logSink) {
     omz_host_log: (ptr, len) => {
       const line = dec.decode(new Uint8Array(memory.buffer, Number(ptr), Number(len)));
       (logSink ?? ((l) => console.log("[om_engine]", l)))(line);
+    },
+    omz_host_push: (ptr, len) => {
+      try {
+        pushSink?.(new Uint8Array(memory.buffer, Number(ptr), Number(len)).slice());
+      } catch {
+      }
     }
   };
   const result = await WebAssembly.instantiate(wasmBytes, { env });
@@ -461,6 +467,9 @@ function createEngineSession(om, hooks) {
     const req = { id: `w${reqSeq++}`, method, kwargs };
     if (args) req.args = args;
     const frames = decodeFrames(om.rpc(encodeBytes(req)));
+    if (hooks.onProgress) {
+      for (const f of frames) if (f?.progress) hooks.onProgress(f.progress);
+    }
     const r = frames.find((f) => f && f.id === req.id) ?? frames[frames.length - 1] ?? {};
     if (r.error && !quiet) log2(`${method} error: ${JSON.stringify(r.error)}`);
     return r;
@@ -539,6 +548,11 @@ function createEngineSession(om, hooks) {
     // Live workspace bytes for .omz bundle capture — same payload save_workspace writes.
     async serialize_workspace() {
       return { json: await workspaceSnapshotJson() };
+    },
+    // plan-20 P3: derived_values/ chunk capture for the .omz bundle —
+    // {cube_id: base64} or absent on old engines / chunkless workspaces.
+    async serialize_derived_chunks() {
+      return { derived_chunks: await serializeDerivedChunks().catch(() => void 0) };
     },
     // Deleted-identity ledger ferry (error-source MVP): the client packs
     // these bytes as the tombstones.json .omz member. Engines without
@@ -982,6 +996,33 @@ function createEngineSession(om, hooks) {
     for (const k of Object.keys(ws)) if (!(k in ordered)) ordered[k] = ws[k];
     return JSON.stringify({ schema_version: 17, workspace: ordered }, null, 2);
   }
+  function chunksToB64(chunks) {
+    const out = {};
+    for (const [cube, v] of Object.entries(chunks ?? {})) {
+      const u8 = v instanceof Uint8Array ? v : null;
+      if (u8 && u8.length) out[cube] = Buffer.from(u8).toString("base64");
+    }
+    return out;
+  }
+  async function serializeDerivedChunks() {
+    const snap = await rpcResult("get_workspace_snapshot");
+    if (snap?.derived_chunks) return chunksToB64(snap.derived_chunks);
+    const refs = snap?.chunk_refs;
+    if (!refs) return void 0;
+    const out = {};
+    for (const cube of Object.keys(refs)) {
+      const r = await rpcResult("get_workspace_snapshot", { chunks_filter: [cube] }).catch(() => null);
+      const c = r?.derived_chunks?.[cube];
+      if (c instanceof Uint8Array && c.length) out[cube] = Buffer.from(c).toString("base64");
+    }
+    return Object.keys(out).length ? out : void 0;
+  }
+  function b64ToChunks(b64map) {
+    const out = {};
+    for (const [cube, v] of Object.entries(b64map ?? {}))
+      if (typeof v === "string" && v) out[cube] = new Uint8Array(Buffer.from(v, "base64"));
+    return out;
+  }
   async function handleCommand(command_id, params) {
     if (STUB_OK.has(command_id)) return { ok: true };
     if (command_id === "save_workspace") {
@@ -996,6 +1037,22 @@ function createEngineSession(om, hooks) {
         const obj = JSON.parse(new TextDecoder().decode(buf));
         bytes = encodeBytes(obj);
       } catch {
+      }
+      const chunks = b64ToChunks(params?.derived_chunks);
+      if (Object.keys(chunks).length) {
+        try {
+          let obj = null;
+          try {
+            obj = JSON.parse(new TextDecoder().decode(buf));
+          } catch {
+            obj = decode(buf);
+          }
+          if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+            obj.derived_chunks = chunks;
+            bytes = encodeBytes(obj);
+          }
+        } catch {
+        }
       }
       const r2 = await zrpc("load_workspace_msgpack", {}, [bytes]);
       if (r2.error) throw new Error(`load_workspace: ${r2.error}`);
@@ -1205,7 +1262,17 @@ async function main() {
   const { wasmPath, stateBytes, scratchBytes } = import_worker_threads.workerData;
   const om = await createOmEngine(
     new Uint8Array(fs.readFileSync(wasmPath)),
-    (line) => console.error(`[om_engine] ${line}`)
+    (line) => console.error(`[om_engine] ${line}`),
+    // plan-20 P3: live progress pushes — omz_host_push hands the raw
+    // msgpack push payload mid-RPC; decode → event push to the host.
+    (payload) => {
+      try {
+        const v = decode(payload);
+        if (v && typeof v === "object" && v.progress)
+          import_worker_threads.parentPort.postMessage({ event: { topic: "event.engine.progress", data: v.progress } });
+      } catch {
+      }
+    }
   );
   om.serverCreate(stateBytes ?? 8 << 20, scratchBytes ?? 2 << 20);
   const session = createEngineSession(om, {
@@ -1214,7 +1281,12 @@ async function main() {
     },
     loadWorkspaceBytes: async (p) => new Uint8Array(fs.readFileSync(p)),
     onEvent: (topic, data) => import_worker_threads.parentPort.postMessage({ event: { topic, data } }),
+    // Reply-buffer push frames (native path + wasm end-of-call copy) —
+    // same event; consumers render the latest value so dups are fine.
+    onProgress: (p) => import_worker_threads.parentPort.postMessage({ event: { topic: "event.engine.progress", data: p } }),
     log
+  });
+  await session.zrpc("set_recalc_mechanism", { mechanism: "auto" }).catch(() => {
   });
   const serialize = createSerializer();
   const sessionId = `embedded-${Date.now().toString(36)}`;

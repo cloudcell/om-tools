@@ -31,7 +31,7 @@ var path = __toESM(require("path"));
 // src/omEngine.ts
 var enc = new TextEncoder();
 var dec = new TextDecoder();
-async function createOmEngine(wasmBytes, logSink) {
+async function createOmEngine(wasmBytes, logSink, pushSink) {
   let memory;
   const env = {
     omz_host_now_ns: () => BigInt(Math.floor(performance.now() * 1e6)),
@@ -39,6 +39,12 @@ async function createOmEngine(wasmBytes, logSink) {
     omz_host_log: (ptr, len) => {
       const line = dec.decode(new Uint8Array(memory.buffer, Number(ptr), Number(len)));
       (logSink ?? ((l) => console.log("[om_engine]", l)))(line);
+    },
+    omz_host_push: (ptr, len) => {
+      try {
+        pushSink?.(new Uint8Array(memory.buffer, Number(ptr), Number(len)).slice());
+      } catch {
+      }
     }
   };
   const result = await WebAssembly.instantiate(wasmBytes, { env });
