@@ -54,9 +54,11 @@ interface CentralEntry { name: string; method: number; csize: number; usize: num
 
 // Import-boundary caps (a-08-0d D.3.3): a hostile .omz must not be able to
 // declare or inflate beyond these. Bundles carry 3 members; 64 is generous.
+// Member/total sized ~8x above the measured 32 MB per-cube derived chunk at
+// 4M cells (plan-20 P0) — a zip-bomb guard, not a model-size limit.
 export const ZIP_MAX_ENTRIES = 64;
-export const ZIP_MAX_MEMBER_BYTES = 64 * 1024 * 1024;
-export const ZIP_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
+export const ZIP_MAX_MEMBER_BYTES = 256 * 1024 * 1024;
+export const ZIP_MAX_TOTAL_BYTES = 512 * 1024 * 1024;
 
 export async function unzip(u8: Uint8Array): Promise<Map<string, Uint8Array>> {
   if (!isZip(u8)) throw new Error("not a zip file");
@@ -109,6 +111,16 @@ export async function unzip(u8: Uint8Array): Promise<Map<string, Uint8Array>> {
 
 // ── write ──
 export async function makeZip(entries: [string, Uint8Array][]): Promise<Uint8Array> {
+  // Write-side enforcement mirrors unzip's parse bounds — a bundle that
+  // would fail its own reader must fail loudly here instead of
+  // persisting an unopenable file.
+  let totalRaw = 0;
+  for (const [name, raw] of entries) {
+    if (raw.length > ZIP_MAX_MEMBER_BYTES) throw new Error(`zip: member too large (${name}: ${raw.length} bytes)`);
+    totalRaw += raw.length;
+    if (totalRaw > ZIP_MAX_TOTAL_BYTES) throw new Error(`zip: archive too large (${totalRaw} bytes uncompressed)`);
+  }
+  if (entries.length > ZIP_MAX_ENTRIES) throw new Error(`zip: too many entries (${entries.length} > ${ZIP_MAX_ENTRIES})`);
   const te = new TextEncoder();
   const method = hasDeflate() ? 8 : 0;
   const parts: Uint8Array[] = [];
@@ -217,7 +229,26 @@ export async function makeBundle(modelBytes: Uint8Array, sessionJson: string, vi
   const manifestObj: Record<string, any> = { schema: BUNDLE_SCHEMA, model: BUNDLE_MODEL_MEMBER, session: BUNDLE_SESSION_MEMBER };
   if (viewprefsJson) manifestObj.viewprefs = BUNDLE_VIEWPREFS_MEMBER;
   if (tombstonesJson) manifestObj.tombstones = BUNDLE_TOMBSTONES_MEMBER;
-  const cubes = Object.keys(derivedChunks ?? {}).filter((c) => derivedChunks![c]?.length).sort();
+  // Derived chunks are a disposable cache: a member over the zip bound
+  // is dropped (the cube just cold-paths on next load) — never a save
+  // failure and never an unreadable bundle. Same for the archive-total
+  // bound: accept chunks until hard members + accepted chunks approach
+  // the cap.
+  const hardBytes = modelBytes.length + te.encode(sessionJson).length
+    + (viewprefsJson ? te.encode(viewprefsJson).length : 0)
+    + (tombstonesJson ? te.encode(tombstonesJson).length : 0)
+    + 256; // manifest headroom
+  let chunkBytes = 0;
+  const cubes = Object.keys(derivedChunks ?? {})
+    .filter((c) => {
+      const b = derivedChunks![c];
+      if (!b?.length) return false;
+      if (b.length > ZIP_MAX_MEMBER_BYTES) return false;
+      if (hardBytes + chunkBytes + b.length > ZIP_MAX_TOTAL_BYTES) return false;
+      chunkBytes += b.length;
+      return true;
+    })
+    .sort();
   if (cubes.length) manifestObj.derived_values = cubes.map((c) => `${BUNDLE_DERIVED_PREFIX}${c}.bin`);
   const members: [string, Uint8Array][] = [
     [BUNDLE_MANIFEST_MEMBER, te.encode(JSON.stringify(manifestObj))],
