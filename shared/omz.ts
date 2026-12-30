@@ -17,6 +17,9 @@ export const BUNDLE_SESSION_MEMBER = "session.omsession.json";
 export const BUNDLE_MANIFEST_MEMBER = "manifest.json";
 export const BUNDLE_VIEWPREFS_MEMBER = "viewprefs.json";
 export const BUNDLE_TOMBSTONES_MEMBER = "tombstones.json";
+// plan-20: warm-load payload — one msgpack chunk per cube (om-engine
+// derived_chunk format). Old readers ignore unknown members.
+export const BUNDLE_DERIVED_PREFIX = "derived_values/";
 
 export function isZip(u8: Uint8Array): boolean {
   return u8.length > 4 && u8[0] === 0x50 && u8[1] === 0x4b && u8[2] === 0x03 && u8[3] === 0x04;
@@ -159,6 +162,8 @@ export interface BundleContents {
   sessionText: string | null;
   viewprefsText: string | null;
   tombstonesText: string | null;
+  /** Derived-value chunks, keyed by cube id (derived_values/<cube>.bin). */
+  derivedChunks: Record<string, Uint8Array>;
   members: string[];
 }
 
@@ -197,16 +202,23 @@ export async function readBundle(u8: Uint8Array): Promise<BundleContents> {
     const b = (name && files.get(name)) ?? files.get(BUNDLE_TOMBSTONES_MEMBER);
     return b && b.length <= MAX_SESSION_TEXT_BYTES ? td.decode(b) : null;
   };
-  return { manifest, modelBytes: pickModel(), sessionText: pickSession(), viewprefsText: pickViewPrefs(), tombstonesText: pickTombstones(), members: [...files.keys()] };
+  // plan-20: derived_values/<cube>.bin members — the warm-load payload.
+  const derivedChunks: Record<string, Uint8Array> = {};
+  for (const [n, b] of files)
+    if (n.startsWith(BUNDLE_DERIVED_PREFIX) && n.endsWith(".bin") && b.length)
+      derivedChunks[n.slice(BUNDLE_DERIVED_PREFIX.length, -4)] = b;
+  return { manifest, modelBytes: pickModel(), sessionText: pickSession(), viewprefsText: pickViewPrefs(), tombstonesText: pickTombstones(), derivedChunks, members: [...files.keys()] };
 }
 
 /** Wrap model bytes + a session descriptor into a single .omz. The session's
  *  `model` field should be `{bundle: "model.json"}` — the caller sets it. */
-export async function makeBundle(modelBytes: Uint8Array, sessionJson: string, viewprefsJson?: string | null, tombstonesJson?: string | null): Promise<Uint8Array> {
+export async function makeBundle(modelBytes: Uint8Array, sessionJson: string, viewprefsJson?: string | null, tombstonesJson?: string | null, derivedChunks?: Record<string, Uint8Array> | null): Promise<Uint8Array> {
   const te = new TextEncoder();
-  const manifestObj: Record<string, string> = { schema: BUNDLE_SCHEMA, model: BUNDLE_MODEL_MEMBER, session: BUNDLE_SESSION_MEMBER };
+  const manifestObj: Record<string, any> = { schema: BUNDLE_SCHEMA, model: BUNDLE_MODEL_MEMBER, session: BUNDLE_SESSION_MEMBER };
   if (viewprefsJson) manifestObj.viewprefs = BUNDLE_VIEWPREFS_MEMBER;
   if (tombstonesJson) manifestObj.tombstones = BUNDLE_TOMBSTONES_MEMBER;
+  const cubes = Object.keys(derivedChunks ?? {}).filter((c) => derivedChunks![c]?.length).sort();
+  if (cubes.length) manifestObj.derived_values = cubes.map((c) => `${BUNDLE_DERIVED_PREFIX}${c}.bin`);
   const members: [string, Uint8Array][] = [
     [BUNDLE_MANIFEST_MEMBER, te.encode(JSON.stringify(manifestObj))],
     [BUNDLE_MODEL_MEMBER, modelBytes],
@@ -214,5 +226,6 @@ export async function makeBundle(modelBytes: Uint8Array, sessionJson: string, vi
   ];
   if (viewprefsJson) members.push([BUNDLE_VIEWPREFS_MEMBER, te.encode(viewprefsJson)]);
   if (tombstonesJson) members.push([BUNDLE_TOMBSTONES_MEMBER, te.encode(tombstonesJson)]);
+  for (const c of cubes) members.push([`${BUNDLE_DERIVED_PREFIX}${c}.bin`, derivedChunks![c]]);
   return makeZip(members);
 }

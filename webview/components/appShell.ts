@@ -41,6 +41,21 @@ function timestamp(d = new Date()): string {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
+/** {cube_id: base64} wire shape → {cube_id: bytes} for makeBundle —
+ *  binary members can't ride the JSON message boundary. */
+function b64ChunkMap(b64map: Record<string, string> | null | undefined): Record<string, Uint8Array> | null {
+  if (!b64map) return null;
+  const out: Record<string, Uint8Array> = {};
+  for (const [cube, b64] of Object.entries(b64map)) {
+    if (!b64) continue;
+    const bin = atob(b64);
+    const u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    out[cube] = u8;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 /** Panel limits, px (T-045). The grid keeps at least GRID_MIN_HEIGHT under a tall bottom panel
  *  (styles.css repeats it in `.rule-panel { max-height }` for when the window shrinks). */
 const LEFT_MIN = 160;
@@ -1360,7 +1375,11 @@ export class AppShell {
     const vp = this.store.captureViewPrefs();
     const tmb = await this.store.api.serializeTombstones();
     const tmbJson = tmb?.tombstones?.length ? JSON.stringify({ tombstones: tmb.tombstones }) : null;
-    const bytes = await makeBundle(new TextEncoder().encode(snap.json), JSON.stringify(session, null, 2), vp ? JSON.stringify(vp) : null, tmbJson);
+    // plan-20: derived_values/<cube>.bin members carry the persisted
+    // computed values — absent on old engines (load stays cold).
+    const dc = await this.store.api.serializeDerivedChunks();
+    const derivedChunks = b64ChunkMap(dc?.derived_chunks);
+    const bytes = await makeBundle(new TextEncoder().encode(snap.json), JSON.stringify(session, null, 2), vp ? JSON.stringify(vp) : null, tmbJson, derivedChunks);
     // Workspace bundles always default to OM_Workspace_<ts>.omz — a fixed
     // name collides on every save and a model-derived name misdescribes
     // the bundle (model + session, not the model file).
@@ -1411,7 +1430,9 @@ export class AppShell {
         const vp = this.store.captureViewPrefs();
         const tmb = await this.store.api.serializeTombstones();
         const tmbJson = tmb?.tombstones?.length ? JSON.stringify({ tombstones: tmb.tombstones }) : null;
-        const bytes = await makeBundle(new TextEncoder().encode(snap.json), JSON.stringify(s, null, 2), vp ? JSON.stringify(vp) : null, tmbJson);
+        const dc = await this.store.api.serializeDerivedChunks();
+        const derivedChunks = b64ChunkMap(dc?.derived_chunks);
+        const bytes = await makeBundle(new TextEncoder().encode(snap.json), JSON.stringify(s, null, 2), vp ? JSON.stringify(vp) : null, tmbJson, derivedChunks);
         const res = await this.store.api.saveBinaryFile(suggested.replace(/\.omsession\.json$/i, "") + BUNDLE_EXT, bytes).catch(() => null);
         if (res?.downloaded)
           await alertDialog("Saved to Downloads", "Your browser doesn't support choosing a save location — the bundle was downloaded to your default Downloads folder.");

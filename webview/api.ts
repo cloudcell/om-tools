@@ -201,6 +201,9 @@ export class OmApi {
   /** Deleted-identity ledger for the tombstones.json .omz member — null when
    *  the engine lacks the feature (member simply isn't written). */
   serializeTombstones(): Promise<{ tombstones: any[] } | null> { return this.t.request("query", { query_id: "serialize_tombstones" }).catch(() => null); }
+  /** plan-20 warm-load payload for the derived_values/*.bin .omz members —
+   *  {cube_id: base64}; null when the engine predates the feature. */
+  serializeDerivedChunks(): Promise<{ derived_chunks?: Record<string, string> } | null> { return this.t.request("query", { query_id: "serialize_derived_chunks" }).catch(() => null); }
   /** Install a tombstones.json payload after workspace load — best-effort. */
   loadTombstones(payload: { tombstones: any[] }) { return this.t.request("command", { command_id: "load_tombstones", params: { payload } }).catch(() => null); }
   /** Status-pill backing (error-source MVP): null = engine lacks the query.
