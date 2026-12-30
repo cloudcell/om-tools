@@ -718,6 +718,10 @@ export class Store {
         levelIndent: prev?.levelIndent,
         loading: false,
       };
+      // A session-restored tab loading late (inactive at apply) picks up
+      // its saved selection/scroll here, once cells exist to clamp them.
+      if (this.pendingSessionViews?.[viewId])
+        this.applySessionViewState([{ viewId }], this.pendingSessionViews);
       // The rule bar / window title describe the focused pane — a background pane
       // reloading its view must not retitle the app.
       if (this.viewOf(this.state.focusedGroup)?.viewId === viewId) this.state.focusPath = `OM Core View: ${detail.name}`;
@@ -1930,6 +1934,7 @@ export class Store {
     this.dimCache.clear();
     this.cubeCache.clear();
     this.viewPrefsByView = {};
+    this.pendingSessionViews = null;
     this.problemCubes.clear();
     this.degradedProblemViews.clear();
     Object.assign(this.state, {
@@ -1976,6 +1981,11 @@ export class Store {
   /** Scroll offsets waiting for a session-restored view's first grid render — viewId → px.
    *  Consumed by MultilevelGrid at its scroll-restore points. */
   pendingScrollByView = new Map<string, { left: number; top: number }>();
+  /** Session `views` entries for tabs whose first loadView hasn't run yet
+   *  (session apply renders only active tabs eagerly — the rest lazy-load
+   *  on activation). Consumed by applySessionViewState at that view's
+   *  first successful load. Cleared in resetWorkspaceUi. */
+  private pendingSessionViews: Record<string, SessionViewState> | null = null;
   /** Session-seeded per-view presentation prefs (viewprefs.json member /
    *  session `viewprefs` key), consulted at viewStates[viewId] skeleton init.
    *  Persists for the session's lifetime — viewStates GC'd on tab-close must
@@ -2182,28 +2192,20 @@ export class Store {
         catch (e) { skips.push(`chip not applied on ${t.viewId}: ${dimId} → ${itemId} — ${(e as Error)?.message || e}`); }
       }
     }
+    // Only each pane's ACTIVE tab renders eagerly — serially loadView'ing
+    // every restored tab blocked apply behind ~N cold first-opens on large
+    // models (each pays the lazy-eval cascade). Inactive tabs render on
+    // activation (tab click → loadView); the backend's idle prewarm warms
+    // their cells meanwhile. Their selection/scroll state stashes in
+    // pendingSessionViews and applies at first load.
+    this.pendingSessionViews = pendingViews;
+    const eagerTabs = new Set(kept.map((g) => g.activeTab).filter((v): v is string => !!v));
     for (const t of uniqueTabs) {
+      if (!eagerTabs.has(t.viewId)) continue;
       try { await this.loadView(t.viewId); }
       catch { skips.push(`view failed to load: ${t.viewId}`); }
     }
-    const clamp = (x: unknown, hi: number) => typeof x === "number" && Number.isFinite(x) && x >= 0 ? Math.min(Math.floor(x), hi - 1) : 0;
-    for (const t of uniqueTabs) {
-      const sv: SessionViewState | undefined = pendingViews[t.viewId];
-      const v = this.state.viewStates[t.viewId];
-      if (!sv || !v || !v.cells) continue;
-      const sel = sv.selection;
-      if (sel && v.rowKeys.length && v.colKeys.length) {
-        if (sel.mode === "cell" || sel.mode === "row" || sel.mode === "col" || sel.mode === "all") v.selMode = sel.mode;
-        if (sel.row !== undefined) v.selectedRow = clamp(sel.row, v.rowKeys.length);
-        if (sel.col !== undefined) v.selectedCol = clamp(sel.col, v.colKeys.length);
-        if (sel.anchorRow !== undefined) v.anchorRow = clamp(sel.anchorRow, v.rowKeys.length);
-        if (sel.anchorCol !== undefined) v.anchorCol = clamp(sel.anchorCol, v.colKeys.length);
-        if (Array.isArray(sel.indices)) v.selIndices = new Set(sel.indices.filter((i): i is number => typeof i === "number"));
-      }
-      const sc = sv.scroll;
-      if (sc && (typeof sc.left === "number" || typeof sc.top === "number"))
-        this.pendingScrollByView.set(t.viewId, { left: Math.max(0, sc.left ?? 0), top: Math.max(0, sc.top ?? 0) });
-    }
+    this.applySessionViewState(uniqueTabs, pendingViews);
 
     // Dock zones mirror DockLayout; dockVisible derives from pane placement.
     const dock = session.dock;
@@ -2248,6 +2250,31 @@ export class Store {
     this.syncViewMirror();
     this.notify();
     return skips;
+  }
+
+  /** Apply a session descriptor's saved selection/scroll to views that have
+   *  cells — the eager (active) tabs right after apply, deferred tabs at
+   *  first loadView. Entries consumed get dropped from `views`. */
+  private applySessionViewState(tabs: { viewId: string }[], views: Record<string, SessionViewState>) {
+    const clamp = (x: unknown, hi: number) => typeof x === "number" && Number.isFinite(x) && x >= 0 ? Math.min(Math.floor(x), hi - 1) : 0;
+    for (const t of tabs) {
+      const sv = views[t.viewId];
+      const v = this.state.viewStates[t.viewId];
+      if (!sv || !v || !v.cells) continue;
+      const sel = sv.selection;
+      if (sel && v.rowKeys.length && v.colKeys.length) {
+        if (sel.mode === "cell" || sel.mode === "row" || sel.mode === "col" || sel.mode === "all") v.selMode = sel.mode;
+        if (sel.row !== undefined) v.selectedRow = clamp(sel.row, v.rowKeys.length);
+        if (sel.col !== undefined) v.selectedCol = clamp(sel.col, v.colKeys.length);
+        if (sel.anchorRow !== undefined) v.anchorRow = clamp(sel.anchorRow, v.rowKeys.length);
+        if (sel.anchorCol !== undefined) v.anchorCol = clamp(sel.anchorCol, v.colKeys.length);
+        if (Array.isArray(sel.indices)) v.selIndices = new Set(sel.indices.filter((i): i is number => typeof i === "number"));
+      }
+      const sc = sv.scroll;
+      if (sc && (typeof sc.left === "number" || typeof sc.top === "number"))
+        this.pendingScrollByView.set(t.viewId, { left: Math.max(0, sc.left ?? 0), top: Math.max(0, sc.top ?? 0) });
+      delete views[t.viewId];
+    }
   }
 
   /** Live UI state → descriptor JSON. `model` points at the current file (`om-example:`
