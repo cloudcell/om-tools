@@ -1824,12 +1824,17 @@ export class Store {
 
   /** Commands that change rule coverage or values where a dirty-scope recalc may
    *  not reach every stale cell on older runtimes (T-047) — external events get
-   *  a full recalc, matching `afterRuleChange("all")`. */
+   *  a full recalc, matching `afterRuleChange("all")`.
+   *  load_workspace / create_new_workspace / restore_checkpoint are NOT here:
+   *  they replace the entire workspace state — a freshly loaded state is
+   *  authoritative and cannot leave stale dependents the way rule edits can.
+   *  A full recalc on load was a silent ~minutes-long stall on large models
+   *  (4M covered cells → recalculate_all ~217s); their echoes get "dirty"
+   *  scope, which is a no-op on a clean load. */
   private static readonly FULL_RECALC_COMMANDS = new Set([
     "set_rule", "update_rule", "update_rule_full", "delete_rule",
     "set_rule_order", "apply_rule_batch", "set_rule_anchored",
     "delete_rule_anchored", "undo", "redo",
-    "load_workspace", "create_new_workspace", "restore_checkpoint",
   ]);
 
   /** Commands that only mutate UI/session state — selection, active view,
