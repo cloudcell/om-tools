@@ -197,7 +197,7 @@ export class OmApi {
   saveWorkspace(path?: string) { return this.t.request("command", { command_id: "save_workspace", params: { path: path || null } }); }
   /** Engine-serialized workspace JSON — the same bytes save_workspace writes.
    *  Used to embed the live model into an .omz bundle without touching files. */
-  serializeWorkspace(): Promise<{ json: string }> { return this.t.request("query", { query_id: "serialize_workspace" }); }
+  serializeWorkspace(includeDerived = true): Promise<{ json: string }> { return this.t.request("query", { query_id: "serialize_workspace", params: includeDerived ? {} : { include_derived: false } }); }
   /** Deleted-identity ledger for the tombstones.json .omz member — null when
    *  the engine lacks the feature (member simply isn't written). */
   serializeTombstones(): Promise<{ tombstones: any[] } | null> { return this.t.request("query", { query_id: "serialize_tombstones" }).catch(() => null); }

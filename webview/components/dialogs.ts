@@ -780,6 +780,19 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
     dlg.appendChild(el("div", { style: { fontSize: "11px", color: "var(--text-label)", marginBottom: "16px" } },
       ["how many items the FLOW panel lists in each direction per cell before flagging the trace truncated"]));
 
+    // — Saving —
+    dlg.appendChild(el("div", { style: { fontSize: "11px", fontWeight: "600", color: "var(--text-label)", textTransform: "uppercase", letterSpacing: "0.4px", marginBottom: "8px" } }, ["Saving"]));
+    const omzCb = document.createElement("input");
+    omzCb.type = "checkbox"; omzCb.checked = current.omzIncludeDerivedValues;
+    const omzDefault = el("span", { style: { fontSize: "11px", color: "var(--text-label)", marginLeft: "auto" } },
+      [`default: ${DEFAULT_OPTIONS.omzIncludeDerivedValues ? "on" : "off"}`]);
+    dlg.appendChild(el("label", { style: { display: "flex", gap: "6px", alignItems: "center", fontSize: "13px", marginBottom: "16px", cursor: "pointer" } }, [
+      omzCb,
+      document.createTextNode("Store computed values in .omz bundles"),
+      el("span", { style: { fontSize: "11px", color: "var(--text-label)" } }, ["faster reopen, larger file"]),
+      omzDefault,
+    ]));
+
     // — Buttons —
     const btnRow = el("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px" } }) as HTMLElement;
     const resetBtn = el("button", { style: {
@@ -810,6 +823,7 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
       tipsCb.checked = DEFAULT_OPTIONS.showTips;
       nameSelect.value = DEFAULT_OPTIONS.newItemNaming;
       traceIn.value = String(DEFAULT_OPTIONS.flowTraceLimit);
+      omzCb.checked = DEFAULT_OPTIONS.omzIncludeDerivedValues;
       for (const k of Object.keys(markPicked) as MarkColorKey[]) delete markPicked[k];
       for (const { btns, customIn } of markRows) {
         for (const b of btns) b.dataset.sel = btns.indexOf(b) === 0 ? "1" : "0";
@@ -829,7 +843,7 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
     const done = (v: { options: UiOptions; calculationMode: "automatic" | "manual" } | null) => { closeOverlay(); resolve(v); };
     cancelBtn.addEventListener("click", () => done(null));
     okBtn.addEventListener("click", () => done({
-      options: { markHardvalues: hvCb.checked, shadeSelectedRule: srCb.checked, aggregateSign: signSelect.value, assistant: aiCb.checked, docking: dockCb.checked, advancedPanels: advCb.checked, showTips: tipsCb.checked, newItemNaming: nameSelect.value, markColors: { ...markPicked }, flowTraceLimit: Math.min(500, Math.max(1, Math.floor(Number(traceIn.value)) || DEFAULT_OPTIONS.flowTraceLimit)) },
+      options: { markHardvalues: hvCb.checked, shadeSelectedRule: srCb.checked, aggregateSign: signSelect.value, assistant: aiCb.checked, docking: dockCb.checked, advancedPanels: advCb.checked, showTips: tipsCb.checked, newItemNaming: nameSelect.value, markColors: { ...markPicked }, flowTraceLimit: Math.min(500, Math.max(1, Math.floor(Number(traceIn.value)) || DEFAULT_OPTIONS.flowTraceLimit)), omzIncludeDerivedValues: omzCb.checked },
       calculationMode: manualRb.checked ? "manual" : "automatic",
     }));
     dlg.addEventListener("keydown", (e) => {

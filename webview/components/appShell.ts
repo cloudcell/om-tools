@@ -1365,7 +1365,8 @@ export class AppShell {
    *  share artifact. The model is serialized live from the engine (so unsaved edits
    *  ride along); the session's model source becomes the bundle's own member. */
   private async bundleBytes(): Promise<{ suggested: string; bytes: Uint8Array } | null> {
-    const snap = await this.store.api.serializeWorkspace().catch(() => null);
+    const includeDerived = this.store.state.options.omzIncludeDerivedValues;
+    const snap = await this.store.api.serializeWorkspace(includeDerived).catch(() => null);
     if (!snap?.json) {
       await alertDialog("Save Workspace", "This engine cannot serialize the workspace — bundles need an engine that supports it.");
       return null;
@@ -1376,8 +1377,9 @@ export class AppShell {
     const tmb = await this.store.api.serializeTombstones();
     const tmbJson = tmb?.tombstones?.length ? JSON.stringify({ tombstones: tmb.tombstones }) : null;
     // plan-20: derived_values/<cube>.bin members carry the persisted
-    // computed values — absent on old engines (load stays cold).
-    const dc = await this.store.api.serializeDerivedChunks();
+    // computed values — absent on old engines (load stays cold) or
+    // when the user opts out in Tools → Options.
+    const dc = includeDerived ? await this.store.api.serializeDerivedChunks() : null;
     const derivedChunks = b64ChunkMap(dc?.derived_chunks);
     const bytes = await makeBundle(new TextEncoder().encode(snap.json), JSON.stringify(session, null, 2), vp ? JSON.stringify(vp) : null, tmbJson, derivedChunks);
     // Workspace bundles always default to OM_Workspace_<ts>.omz — a fixed
@@ -1420,7 +1422,8 @@ export class AppShell {
       onDownload: async (json) => {
         // The self-host artifact is an .omz — the session's model pointer becomes
         // the bundle's own member, so the uploaded file needs nothing beside it.
-        const snap = await this.store.api.serializeWorkspace().catch(() => null);
+        const includeDerived = this.store.state.options.omzIncludeDerivedValues;
+        const snap = await this.store.api.serializeWorkspace(includeDerived).catch(() => null);
         if (!snap?.json) {
           await alertDialog("Share", "This engine cannot serialize the workspace — bundles need an engine that supports it.");
           return;
@@ -1430,7 +1433,7 @@ export class AppShell {
         const vp = this.store.captureViewPrefs();
         const tmb = await this.store.api.serializeTombstones();
         const tmbJson = tmb?.tombstones?.length ? JSON.stringify({ tombstones: tmb.tombstones }) : null;
-        const dc = await this.store.api.serializeDerivedChunks();
+        const dc = includeDerived ? await this.store.api.serializeDerivedChunks() : null;
         const derivedChunks = b64ChunkMap(dc?.derived_chunks);
         const bytes = await makeBundle(new TextEncoder().encode(snap.json), JSON.stringify(s, null, 2), vp ? JSON.stringify(vp) : null, tmbJson, derivedChunks);
         const res = await this.store.api.saveBinaryFile(suggested.replace(/\.omsession\.json$/i, "") + BUNDLE_EXT, bytes).catch(() => null);

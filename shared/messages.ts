@@ -251,6 +251,10 @@ export interface UiOptions {
    *  (diagnostics_calculation_flow max_precedents_per_node, 1–500). Display
    *  only — never affects calculation. */
   flowTraceLimit?: number;
+  /** .omz bundles carry derived_values/*.bin chunks of computed cells —
+   *  reopening warms them instead of re-running the lazy cascade. Off =
+   *  smaller bundle, cold load (values recompute on first read). */
+  omzIncludeDerivedValues?: boolean;
 }
 
 /** What a fresh install uses — shown next to each control in the Options dialog. */
@@ -265,6 +269,7 @@ export const DEFAULT_OPTIONS: Required<UiOptions> = {
   newItemNaming: "random5",
   markColors: {},
   flowTraceLimit: 12,
+  omzIncludeDerivedValues: true,
 };
 
 /** Auto-created dimension-item naming schemas offered in Tools → Options.
