@@ -137,6 +137,11 @@ export class OmApi {
   viewColKeys(viewId: string): Promise<{ keys: string[][] }> { return this.t.request("query", { query_id: "view_col_keys", params: { view_id: viewId } }); }
   viewRowHeader(viewId: string, section: number): Promise<{ header: string }> { return this.t.request("query", { query_id: "view_row_header", params: { view_id: viewId, section } }); }
   viewColHeader(viewId: string, section: number): Promise<{ header: string }> { return this.t.request("query", { query_id: "view_col_header", params: { view_id: viewId, section } }); }
+  // Batched whole-axis variants — session layer resolves names client-side,
+  // one keys RPC instead of one per section. Old engines throw → callers
+  // fall back to the per-section queries.
+  viewRowHeaders(viewId: string): Promise<{ headers: string[] }> { return this.t.request("query", { query_id: "view_row_headers", params: { view_id: viewId } }); }
+  viewColHeaders(viewId: string): Promise<{ headers: string[] }> { return this.t.request("query", { query_id: "view_col_headers", params: { view_id: viewId } }); }
   cellRange(viewId: string, rowKeys: string[][], colKeys: string[][]): Promise<CellRangeDTO> {
     return this.t.request("query", { query_id: "cell_range", params: { view_id: viewId, row_keys: rowKeys, col_keys: colKeys } });
   }
@@ -197,10 +202,13 @@ export class OmApi {
   saveWorkspace(path?: string) { return this.t.request("command", { command_id: "save_workspace", params: { path: path || null } }); }
   /** Engine-serialized workspace JSON — the same bytes save_workspace writes.
    *  Used to embed the live model into an .omz bundle without touching files. */
-  serializeWorkspace(): Promise<{ json: string }> { return this.t.request("query", { query_id: "serialize_workspace" }); }
+  serializeWorkspace(includeDerived = true): Promise<{ json: string }> { return this.t.request("query", { query_id: "serialize_workspace", params: includeDerived ? {} : { include_derived: false } }); }
   /** Deleted-identity ledger for the tombstones.json .omz member — null when
    *  the engine lacks the feature (member simply isn't written). */
   serializeTombstones(): Promise<{ tombstones: any[] } | null> { return this.t.request("query", { query_id: "serialize_tombstones" }).catch(() => null); }
+  /** plan-20 warm-load payload for the derived_values/*.bin .omz members —
+   *  {cube_id: base64}; null when the engine predates the feature. */
+  serializeDerivedChunks(): Promise<{ derived_chunks?: Record<string, string> } | null> { return this.t.request("query", { query_id: "serialize_derived_chunks" }).catch(() => null); }
   /** Install a tombstones.json payload after workspace load — best-effort. */
   loadTombstones(payload: { tombstones: any[] }) { return this.t.request("command", { command_id: "load_tombstones", params: { payload } }).catch(() => null); }
   /** Status-pill backing (error-source MVP): null = engine lacks the query.

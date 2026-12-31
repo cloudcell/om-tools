@@ -31,25 +31,46 @@ var path = __toESM(require("path"));
 // src/omEngine.ts
 var enc = new TextEncoder();
 var dec = new TextDecoder();
-async function createOmEngine(wasmBytes, logSink) {
+async function createOmEngine(wasmBytes, logSink, pushSink) {
   let memory;
   const env = {
     omz_host_now_ns: () => BigInt(Math.floor(performance.now() * 1e6)),
     omz_host_local_ms: () => Date.now() - (/* @__PURE__ */ new Date()).getTimezoneOffset() * 6e4,
     omz_host_log: (ptr, len) => {
-      const line = dec.decode(new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0));
+      const line = dec.decode(new Uint8Array(memory.buffer, Number(ptr), Number(len)));
       (logSink ?? ((l) => console.log("[om_engine]", l)))(line);
+    },
+    omz_host_push: (ptr, len) => {
+      try {
+        pushSink?.(new Uint8Array(memory.buffer, Number(ptr), Number(len)).slice());
+      } catch {
+      }
     }
   };
   const result = await WebAssembly.instantiate(wasmBytes, { env });
   const instance = result.instance;
   memory = instance.exports.memory;
   const x = instance.exports;
+  let probe, is64;
+  try {
+    probe = x.omz_wasm_alloc(4n);
+    is64 = true;
+  } catch {
+    probe = x.omz_wasm_alloc(4);
+    is64 = false;
+  }
+  const asPtr = is64 ? (p) => BigInt(p) : (p) => Number(p) >>> 0;
+  const asUsize = is64 ? (n) => BigInt(n) : (n) => Number(n) >>> 0;
+  const asNum = (p) => Number(p);
+  x.omz_wasm_free(probe, is64 ? 4n : 4);
   const u32 = (ptr) => new DataView(memory.buffer, ptr, 4).getUint32(0, true);
   function alloc(size) {
-    const p = x.omz_wasm_alloc(size) >>> 0;
+    const p = asNum(x.omz_wasm_alloc(asUsize(size)));
     if (!p) throw new Error("omz_wasm_alloc failed");
     return p;
+  }
+  function free(ptr, size) {
+    x.omz_wasm_free(asPtr(ptr), asUsize(size));
   }
   function allocStr(s) {
     const bytes = enc.encode(s);
@@ -58,43 +79,51 @@ async function createOmEngine(wasmBytes, logSink) {
     return { p, len: bytes.length };
   }
   function alignUp(ptr, align) {
-    return ptr + align - 1 & -align;
+    return Math.ceil(ptr / align) * align;
   }
-  const LIMITS_SIZE = 24, LAYOUT_SIZE = 24;
+  const LIMITS_SIZE = is64 ? 40 : 24, LAYOUT_SIZE = is64 ? 48 : 24;
+  const LIM = is64 ? { max_expression_bytes: 8, max_tokens: 16, max_nodes: 20, max_parse_depth: 24, state_bytes: 32 } : { max_expression_bytes: 4, max_tokens: 8, max_nodes: 12, max_parse_depth: 16, state_bytes: 20 };
+  const LAY = is64 ? { total_bytes: 8, alignment: 40 } : { total_bytes: 4, alignment: 20 };
+  const getUsize = (dv, off) => is64 ? Number(dv.getBigUint64(off, true)) : dv.getUint32(off, true);
+  const setUsize = (dv, off, n) => {
+    is64 ? dv.setBigUint64(off, BigInt(n), true) : dv.setUint32(off, n >>> 0, true);
+  };
   const limitsPtr = alloc(LIMITS_SIZE);
   const layoutPtr = alloc(LAYOUT_SIZE);
-  check(x.omz_engine_limits_default(limitsPtr), "limits_default");
+  check(x.omz_engine_limits_default(asPtr(limitsPtr)), "limits_default");
   function setStateBytes(n) {
-    new DataView(memory.buffer, limitsPtr + 20, 4).setUint32(0, n, true);
+    setUsize(new DataView(memory.buffer, limitsPtr, LIMITS_SIZE), LIM.state_bytes, n);
   }
   function limits() {
     const v = new DataView(memory.buffer, limitsPtr, LIMITS_SIZE);
     return {
-      max_expression_bytes: v.getUint32(4, true),
-      max_tokens: v.getUint32(8, true),
-      max_nodes: v.getUint32(12, true),
-      max_parse_depth: v.getUint32(16, true),
-      state_bytes: v.getUint32(20, true)
+      max_expression_bytes: getUsize(v, LIM.max_expression_bytes),
+      max_tokens: v.getUint32(LIM.max_tokens, true),
+      max_nodes: v.getUint32(LIM.max_nodes, true),
+      max_parse_depth: v.getUint32(LIM.max_parse_depth, true),
+      state_bytes: getUsize(v, LIM.state_bytes)
     };
   }
   let enginePtr = 0;
   function create(limitsOverride) {
     if (limitsOverride) {
-      const f = [4, 8, 12, 16, 20];
       const v = new DataView(memory.buffer, limitsPtr, LIMITS_SIZE);
       const src = { ...limits(), ...limitsOverride };
-      const vals = [src.max_expression_bytes, src.max_tokens, src.max_nodes, src.max_parse_depth, src.state_bytes];
-      vals.forEach((n, i) => v.setUint32(f[i], n >>> 0, true));
+      setUsize(v, LIM.max_expression_bytes, src.max_expression_bytes);
+      v.setUint32(LIM.max_tokens, src.max_tokens >>> 0, true);
+      v.setUint32(LIM.max_nodes, src.max_nodes >>> 0, true);
+      v.setUint32(LIM.max_parse_depth, src.max_parse_depth >>> 0, true);
+      setUsize(v, LIM.state_bytes, src.state_bytes);
     }
-    check(x.omz_engine_layout_for_limits(limitsPtr, layoutPtr), "layout_for_limits");
+    check(x.omz_engine_layout_for_limits(asPtr(limitsPtr), asPtr(layoutPtr)), "layout_for_limits");
     const lv = new DataView(memory.buffer, layoutPtr, LAYOUT_SIZE);
-    const totalBytes = lv.getUint32(4, true), align = lv.getUint32(20, true);
+    const totalBytes = getUsize(lv, LAY.total_bytes), align = getUsize(lv, LAY.alignment);
     const raw = alloc(totalBytes + align);
     const buf = alignUp(raw, align);
     const out = alloc(4);
-    check(x.omz_engine_create(buf, totalBytes, limitsPtr, out), "engine_create");
+    check(x.omz_engine_create(asPtr(buf), asUsize(totalBytes), asPtr(limitsPtr), asPtr(out)), "engine_create");
     enginePtr = u32(out);
-    x.omz_wasm_free(out, 4);
+    free(out, 4);
     return enginePtr;
   }
   function check(status, what) {
@@ -104,30 +133,30 @@ async function createOmEngine(wasmBytes, logSink) {
     const { p, len } = allocStr(expr);
     const out = alloc(64);
     const outLen = alloc(4);
-    const st = x.omz_engine_evaluate(enginePtr, p, len, out, 64, outLen);
+    const st = x.omz_engine_evaluate(asPtr(enginePtr), asPtr(p), asUsize(len), asPtr(out), asUsize(64), asPtr(outLen));
     const n = u32(outLen);
     const res = st === 0 ? dec.decode(new Uint8Array(memory.buffer, out, n)) : `status ${st}`;
-    x.omz_wasm_free(p, len);
-    x.omz_wasm_free(out, 64);
-    x.omz_wasm_free(outLen, 4);
+    free(p, len);
+    free(out, 64);
+    free(outLen, 4);
     return res;
   }
   function loadWorkspace(bytes) {
     const p = alloc(bytes.length || 1);
     new Uint8Array(memory.buffer, p, bytes.length).set(bytes);
     try {
-      check(x.omz_engine_load_workspace(enginePtr, p, bytes.length), "load_workspace");
+      check(x.omz_engine_load_workspace(asPtr(enginePtr), asPtr(p), asUsize(bytes.length)), "load_workspace");
     } finally {
-      x.omz_wasm_free(p, bytes.length || 1);
+      free(p, bytes.length || 1);
     }
   }
   function destroy() {
-    if (enginePtr) check(x.omz_engine_destroy(enginePtr), "engine_destroy");
+    if (enginePtr) check(x.omz_engine_destroy(asPtr(enginePtr)), "engine_destroy");
     enginePtr = 0;
   }
   let serverPtr = 0;
   function serverCreate(stateBytes2 = 8 << 20, scratchBytes2 = 2 << 20) {
-    serverPtr = x.omz_server_create(stateBytes2, scratchBytes2);
+    serverPtr = asNum(x.omz_server_create(asUsize(stateBytes2), asUsize(scratchBytes2)));
     if (!serverPtr) throw new Error("omz_server_create failed");
     return serverPtr;
   }
@@ -142,7 +171,7 @@ async function createOmEngine(wasmBytes, logSink) {
         const outPtr = alloc(cap);
         const lenPtr = alloc(4);
         try {
-          const st = x.omz_rpc(serverPtr, reqPtr, reqBytes.length, outPtr, cap, lenPtr);
+          const st = x.omz_rpc(asPtr(serverPtr), asPtr(reqPtr), asUsize(reqBytes.length), asPtr(outPtr), asUsize(cap), asPtr(lenPtr));
           const n = u32(lenPtr);
           if (st === -13) {
             const need = n || cap * 2;
@@ -153,16 +182,16 @@ async function createOmEngine(wasmBytes, logSink) {
           if (st !== 0) throw new Error(`omz_rpc failed: status ${st}`);
           return new Uint8Array(memory.buffer, outPtr, n).slice();
         } finally {
-          x.omz_wasm_free(outPtr, cap);
-          x.omz_wasm_free(lenPtr, 4);
+          free(outPtr, cap);
+          free(lenPtr, 4);
         }
       }
     } finally {
-      x.omz_wasm_free(reqPtr, reqBytes.length || 1);
+      free(reqPtr, reqBytes.length || 1);
     }
   }
   function serverDestroy() {
-    if (serverPtr) check(x.omz_server_destroy(serverPtr), "server_destroy");
+    if (serverPtr) check(x.omz_server_destroy(asPtr(serverPtr)), "server_destroy");
     serverPtr = 0;
   }
   return { memory, exports: x, limits, setStateBytes, create, evaluate, loadWorkspace, destroy, serverCreate, rpc, serverDestroy };

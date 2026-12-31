@@ -747,6 +747,7 @@ async function handleRequest(req: HostRequest): Promise<HostToWebview> {
         // inside the file — engines ignore it the way a link would be. A non-zip file
         // merely named .omz falls through to the plain path (same tolerance as web).
         let omzTombstonesText: string | null = null;
+        let omzDerivedChunks: Record<string, string> | null = null;
         if (req.params!.command_id === "load_workspace" && typeof params.path === "string" && /\.omz$/i.test(params.path)) {
           try {
             const raw = await fs.promises.readFile(params.path);
@@ -754,6 +755,13 @@ async function handleRequest(req: HostRequest): Promise<HostToWebview> {
               const b = await readBundle(raw);
               if (!b.modelBytes) throw new Error("bundle has no model member");
               omzTombstonesText = b.tombstonesText;
+              if (Object.keys(b.derivedChunks).length) {
+                // plan-20: warm-load payload — {cube: base64} for the JSON
+                // envelope; engines that can't hydrate ignore the param.
+                omzDerivedChunks = {};
+                for (const [cube, bytes] of Object.entries(b.derivedChunks))
+                  omzDerivedChunks[cube] = Buffer.from(bytes).toString("base64");
+              }
               const tmp = path.join(os.tmpdir(), `omz-${crypto.createHash("sha1").update(params.path).digest("hex").slice(0, 12)}.json`);
               await fs.promises.writeFile(tmp, b.modelBytes);
               params = { ...params, path: tmp };
@@ -762,7 +770,41 @@ async function handleRequest(req: HostRequest): Promise<HostToWebview> {
             return { type: "response", id: req.id, ok: false, error: `load_workspace: ${e?.message || e}` };
           }
         }
-        const r = await conn!.send(req.params!.command_id, params);
+        // derived_chunks rides only with engines that consume it — the
+        // embedded wasm engine (msgpack bin) and a zig tsEngineServer socket.
+        // The python runtime's command spine rejects unknown kwargs.
+        if (omzDerivedChunks && conn instanceof EmbeddedBackend)
+          params = { ...params, derived_chunks: omzDerivedChunks };
+        // plan-20 P3: engine progress pushes → the native progress surface.
+        // "stages"-unit pushes mark pipeline boundaries; natural-unit pushes
+        // (cells/…) fill the current stage's slice. Engines without pushes
+        // just get the indeterminate spinner.
+        const cid = req.params!.command_id;
+        const PROGRESSABLE = new Set(["load_workspace", "save_workspace"]);
+        let r: { ok: boolean; data?: any; error?: string };
+        if (PROGRESSABLE.has(cid)) {
+          r = await vscode.window.withProgress(
+            { location: vscode.ProgressLocation.Notification, title: cid === "load_workspace" ? "Loading workspace" : "Saving workspace", cancellable: false },
+            async (progress) => {
+              let stageIdx = 0, stageTotal = 0, localFrac = 0, lastReported = 0;
+              const onProgress = (env: any) => {
+                const p = env?.data;
+                const done = Number(p?.units_done), total = Number(p?.units_total);
+                if (!(total > 0)) return;
+                if (p.unit === "stages") { stageIdx = done; stageTotal = total; localFrac = 0; }
+                else localFrac = Math.min(1, done / total);
+                const frac = stageTotal > 0 ? Math.min(1, (stageIdx - 1 + localFrac) / stageTotal) : 0;
+                const increment = Math.max(0, (frac - lastReported) * 100);
+                lastReported = Math.max(lastReported, frac);
+                progress.report({ increment, message: `${p.stage ?? ""} ${done}/${total} ${p.unit ?? ""}`.trim() });
+              };
+              conn!.subscribe("event.engine.progress", onProgress);
+              try { return await conn!.send(cid, params); }
+              finally { conn!.unsubscribe("event.engine.progress", onProgress); }
+            });
+        } else {
+          r = await conn!.send(cid, params);
+        }
         if (!r.ok) hostRing.push(`command ${req.params!.command_id} failed: ${r.error}`);
         // Deleted-identity ledger riding the .omz — best-effort install after
         // the model lands (old engines lack the RPC; tombstone loss degrades

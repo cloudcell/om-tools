@@ -8,6 +8,9 @@ import { DEFAULT_DOCK, DEFAULT_OPTIONS, unitGid, unitOfPanel, unitOfViews, unitP
 import { SESSION_SCHEMA, sessionModelKind, type SessionAreaNode, type SessionDescriptor, type SessionViewState } from "../shared/session";
 import { VIEWPREFS_SCHEMA, viewPrefsFromObject, type ViewPrefsDescriptor, type ViewPrefsView, type ViewPresentation } from "../shared/viewprefs";
 
+const GRID_FORMAT_CHANNELS = ["format_number", "format_text", "format_null", "format_error"];
+const GRID_PAINT_CHANNELS = ["fill", "font_color", ...GRID_FORMAT_CHANNELS];
+
 /** Default panel sizes, px (T-045); same as the CSS variables in styles.css. */
 export const DEFAULT_LAYOUT: Required<UiLayout> = {
   leftDockWidth: 250, leftCollapsed: false, rightDockWidth: 280, rightCollapsed: false,
@@ -54,6 +57,9 @@ export interface ViewState {
   /** Set by jumpToErrorCell — the grid scrolls the new selection into view
    *  on the next selection paint. Transient. */
   revealCell?: boolean;
+  /** A band fill exhausted its retries — the grid shows a subtle
+   *  retry affordance instead of permanent sparse holes (plan-21 P1). */
+  fillError?: boolean;
   loading: boolean;
 }
 
@@ -675,19 +681,30 @@ export class Store {
       }));
       const rk = (await this.api.viewRowKeys(viewId)).keys;
       const ck = (await this.api.viewColKeys(viewId)).keys;
-      const rowHeaders = await Promise.all(rk.map((_, i) => this.api.viewRowHeader(viewId, i).then((r) => r.header).catch(() => "")));
-      const colHeaders = await Promise.all(ck.map((_, i) => this.api.viewColHeader(viewId, i).then((r) => r.header).catch(() => "")));
-      const cells = rk.length && ck.length ? await this.api.cellRange(viewId, rk, ck) : null;
-      if (cells) await this.mergeChannelPaints(cells, viewId, rk, ck, pageSel);
-      // Diagnostic: a full grid of empty display_values fires no renderDataCells
-      // warn — catch it here, once per blank episode (post-fmt state).
-      if (cells?.cells.length) {
-        if (cells.cells.every((c) => !c.display_value)) {
-          if (!this.blankWarned.has(viewId)) {
-            this.blankWarned.add(viewId);
-            console.warn("[loadView] all-blank cell_range", { viewId, rk: rk.length, ck: ck.length, pageSel });
-          }
-        } else this.blankWarned.delete(viewId);
+      // Batched whole-axis header queries — one RPC per axis. Old engines
+      // lack them → fall back to the per-section queries.
+      const rowHeaders = await this.api.viewRowHeaders(viewId).then((r) => r.headers).catch(() =>
+        Promise.all(rk.map((_, i) => this.api.viewRowHeader(viewId, i).then((r) => r.header).catch(() => ""))));
+      const colHeaders = await this.api.viewColHeaders(viewId).then((r) => r.headers).catch(() =>
+        Promise.all(ck.map((_, i) => this.api.viewColHeader(viewId, i).then((r) => r.header).catch(() => ""))));
+      // Three fetches, ordered: the engine is single-threaded FIFO, so the
+      // small visible-window cell_range returns first while the full range
+      // and channel snapshot still compute — values paint at window speed,
+      // the rest fills in when they land (holes render as empty cells).
+      const winRows = Math.min(rk.length, 32);
+      const winCols = Math.min(ck.length, 28);
+      const winP = rk.length && ck.length
+        ? this.api.cellRange(viewId, rk.slice(0, winRows), ck.slice(0, winCols))
+        : Promise.resolve(null);
+      const firstCells = await winP;
+      // Sparse full-size matrix — index r*colKeys+c over the whole key space.
+      let cells: CellRangeDTO | null = null;
+      if (firstCells) {
+        const arr = new Array(rk.length * ck.length);
+        for (let i = 0; i < winRows; i++)
+          for (let j = 0; j < winCols; j++)
+            arr[i * ck.length + j] = firstCells.cells[i * winCols + j];
+        cells = { ...firstCells, cells: arr };
       }
       const prev = this.state.viewStates[viewId];
       // Visual->data maps survive a reload only while the key space is identical;
@@ -718,11 +735,110 @@ export class Store {
         levelIndent: prev?.levelIndent,
         loading: false,
       };
+      // A session-restored tab loading late (inactive at apply) picks up
+      // its saved selection/scroll here, once cells exist to clamp them.
+      if (this.pendingSessionViews?.[viewId])
+        this.applySessionViewState([{ viewId }], this.pendingSessionViews);
       // The rule bar / window title describe the focused pane — a background pane
       // reloading its view must not retitle the app.
       if (this.viewOf(this.state.focusedGroup)?.viewId === viewId) this.state.focusPath = `OM Core View: ${detail.name}`;
       this.syncViewMirror();
       this.notify();
+      // Row-band fills: one monolithic range over a cold aggregate cube
+      // blocked the single-threaded FIFO engine for 20s+ (OM diagnostics
+      // 20261231 get_range=22.7s). Bands keep each RPC ~seconds, so user
+      // work interleaves between them; cells stream in anchored to the
+      // live viewport, and a windowed channel snapshot lands early so the
+      // visible pane is formatted before the (slow) full snapshot runs.
+      // Guarded against a newer loadView having replaced cells meanwhile.
+      // __omBandedFill pauses backend prewarm slices so they never steal
+      // engine time between user-facing bands (plan-21 P1).
+      if (cells) (async () => {
+        const w = window as any;
+        w.__omBandedFill = (w.__omBandedFill ?? 0) + 1;
+        try {
+          const arr = cells.cells as any[];
+          const bandRows = Math.max(1, Math.floor(2000 / ck.length));
+          const rowH = 22; // mirrors multilevelGrid METRICS.rowH
+          // Viewport anchor in DATA rows: live scroll on a mounted grid,
+          // else the session scroll pending restore — translated through
+          // the maps the grid publishes (identity on flat grids).
+          const anchorRow = () => {
+            const st = this.scrollProbe?.(viewId) ?? this.pendingScrollByView.get(viewId) ?? null;
+            const vis = Math.max(0, Math.floor((st?.top ?? 0) / rowH));
+            const vs = this.state.viewStates[viewId];
+            const d = vs ? this.dataRowIndex(vs, vis) : vis;
+            return Math.max(0, Math.min(rk.length - 1, d >= 0 ? d : vis));
+          };
+          const firstAnchor = anchorRow();
+
+          // Windowed channel snapshot first — the visible window renders
+          // formats/fills/font colors before the slow full snapshot.
+          const winLo = Math.max(0, Math.floor(firstAnchor / bandRows) * bandRows - bandRows);
+          const winHi = Math.min(rk.length, winLo + 4 * bandRows);
+          const snapWin = await this.api
+            .gridViewportSnapshot(viewId, rk.slice(winLo, winHi), ck, pageSel, GRID_PAINT_CHANNELS)
+            .catch(() => null);
+          if (this.state.viewStates[viewId]?.cells !== cells) return;
+          this.mergeChannelPaints(cells, rk, ck, snapWin);
+          this.notify();
+
+          // Band order: the band holding the anchor first, downward to
+          // the end, then wrap to the top — the visible pane lands first.
+          const bandOrder: number[] = [];
+          const fillStart = Math.floor(firstAnchor / bandRows) * bandRows;
+          for (let r0 = fillStart; r0 < rk.length; r0 += bandRows) bandOrder.push(r0);
+          for (let r0 = 0; r0 < fillStart; r0 += bandRows) bandOrder.push(r0);
+
+          let lastNotify = 0;
+          const failed: [number, number][] = [];
+          for (const r0 of bandOrder) {
+            const n = Math.min(bandRows, rk.length - r0);
+            const req = () => this.api.cellRange(viewId, rk.slice(r0, r0 + n), ck).catch(() => null);
+            const band = (await req()) ?? (await req()); // one retry before surrender
+            if (band == null) { failed.push([r0, n]); continue; }
+            if (this.state.viewStates[viewId]?.cells !== cells) return;
+            for (let i = 0; i < n; i++)
+              for (let j = 0; j < ck.length; j++)
+                arr[(r0 + i) * ck.length + j] = band.cells[i * ck.length + j];
+            // Repaint discipline: a landed band repaints only when it
+            // covers the live viewport or ~250ms elapsed — per-band full
+            // notifies restart the rAF backfill and thrash under scroll.
+            const anchor = anchorRow();
+            const now = performance.now();
+            if ((r0 < anchor + 40 && r0 + n > anchor - 8) || now - lastNotify >= 250) {
+              this.notify();
+              lastNotify = now;
+            }
+          }
+
+          const snap = await this.api.gridViewportSnapshot(viewId, rk, ck, pageSel, GRID_PAINT_CHANNELS).catch(() => null);
+          if (this.state.viewStates[viewId]?.cells !== cells) return;
+          this.mergeChannelPaints(cells, rk, ck, snap);
+          const vs = this.state.viewStates[viewId];
+          if (vs) vs.fillError = failed.length > 0;
+          if (this.state.viewStates[viewId]?.cells !== cells) return;
+          // Diagnostic: a full grid of empty display_values fires no
+          // renderDataCells warn — catch it once per blank episode (post-fmt).
+          if (arr.length) {
+            if (arr.every((c) => !c || !c.display_value)) {
+              if (!this.blankWarned.has(viewId)) {
+                this.blankWarned.add(viewId);
+                console.warn("[loadView] all-blank cell_range", { viewId, rk: rk.length, ck: ck.length, pageSel });
+              }
+            } else this.blankWarned.delete(viewId);
+          }
+          this.notify();
+        } finally {
+          w.__omBandedFill = Math.max(0, (w.__omBandedFill ?? 1) - 1);
+        }
+      })().catch((e) => {
+        // Band fill failed after the windowed render succeeded — the view
+        // keeps its sparse cells and offers a retry affordance.
+        const vs = this.state.viewStates[viewId];
+        if (vs?.cells === cells) { vs.fillError = true; this.notify(); }
+        console.error("loadView banded cell_range failed", e);
+      });
       await this.refreshRules();
       this.updateSelectionStats();
       await this.refreshUndoState();
@@ -1067,13 +1183,13 @@ export class Store {
 
   /** `@`-channel paints (fill/font_color rules) for the loaded tile — engine-side
    *  styling, merged onto the CellDTOs. Cosmetic: failures leave cells unpainted. */
-  private async mergeChannelPaints(cells: CellRangeDTO, viewId: string, rk: string[][], ck: string[][], pageSel: Record<string, string>) {
+  private mergeChannelPaints(cells: CellRangeDTO, rk: string[][], ck: string[][], snap: any) {
     try {
-      const fmtChannels = ["format_number", "format_text", "format_null", "format_error"];
-      const snap = await this.api.gridViewportSnapshot(viewId, rk, ck, pageSel, ["fill", "font_color", ...fmtChannels]);
+      const fmtChannels = GRID_FORMAT_CHANNELS;
       const chans = snap?.channels ?? {};
       const fills = chans.fill ?? {}, fonts = chans.font_color ?? {};
       cells.cells.forEach((cell, i) => {
+        if (!cell) return;
         const key = makeViewportCellKey(rk[Math.floor(i / ck.length)] ?? [], ck[i % ck.length] ?? []);
         if (fills[key] != null) cell.fill = String(fills[key]);
         if (fonts[key] != null) cell.font_color = String(fonts[key]);
@@ -1824,12 +1940,17 @@ export class Store {
 
   /** Commands that change rule coverage or values where a dirty-scope recalc may
    *  not reach every stale cell on older runtimes (T-047) — external events get
-   *  a full recalc, matching `afterRuleChange("all")`. */
+   *  a full recalc, matching `afterRuleChange("all")`.
+   *  load_workspace / create_new_workspace / restore_checkpoint are NOT here:
+   *  they replace the entire workspace state — a freshly loaded state is
+   *  authoritative and cannot leave stale dependents the way rule edits can.
+   *  A full recalc on load was a silent ~minutes-long stall on large models
+   *  (4M covered cells → recalculate_all ~217s); their echoes get "dirty"
+   *  scope, which is a no-op on a clean load. */
   private static readonly FULL_RECALC_COMMANDS = new Set([
     "set_rule", "update_rule", "update_rule_full", "delete_rule",
     "set_rule_order", "apply_rule_batch", "set_rule_anchored",
     "delete_rule_anchored", "undo", "redo",
-    "load_workspace", "create_new_workspace", "restore_checkpoint",
   ]);
 
   /** Commands that only mutate UI/session state — selection, active view,
@@ -1925,6 +2046,7 @@ export class Store {
     this.dimCache.clear();
     this.cubeCache.clear();
     this.viewPrefsByView = {};
+    this.pendingSessionViews = null;
     this.problemCubes.clear();
     this.degradedProblemViews.clear();
     Object.assign(this.state, {
@@ -1971,6 +2093,11 @@ export class Store {
   /** Scroll offsets waiting for a session-restored view's first grid render — viewId → px.
    *  Consumed by MultilevelGrid at its scroll-restore points. */
   pendingScrollByView = new Map<string, { left: number; top: number }>();
+  /** Session `views` entries for tabs whose first loadView hasn't run yet
+   *  (session apply renders only active tabs eagerly — the rest lazy-load
+   *  on activation). Consumed by applySessionViewState at that view's
+   *  first successful load. Cleared in resetWorkspaceUi. */
+  private pendingSessionViews: Record<string, SessionViewState> | null = null;
   /** Session-seeded per-view presentation prefs (viewprefs.json member /
    *  session `viewprefs` key), consulted at viewStates[viewId] skeleton init.
    *  Persists for the session's lifetime — viewStates GC'd on tab-close must
@@ -2177,28 +2304,20 @@ export class Store {
         catch (e) { skips.push(`chip not applied on ${t.viewId}: ${dimId} → ${itemId} — ${(e as Error)?.message || e}`); }
       }
     }
+    // Only each pane's ACTIVE tab renders eagerly — serially loadView'ing
+    // every restored tab blocked apply behind ~N cold first-opens on large
+    // models (each pays the lazy-eval cascade). Inactive tabs render on
+    // activation (tab click → loadView); the backend's idle prewarm warms
+    // their cells meanwhile. Their selection/scroll state stashes in
+    // pendingSessionViews and applies at first load.
+    this.pendingSessionViews = pendingViews;
+    const eagerTabs = new Set(kept.map((g) => g.activeTab).filter((v): v is string => !!v));
     for (const t of uniqueTabs) {
+      if (!eagerTabs.has(t.viewId)) continue;
       try { await this.loadView(t.viewId); }
       catch { skips.push(`view failed to load: ${t.viewId}`); }
     }
-    const clamp = (x: unknown, hi: number) => typeof x === "number" && Number.isFinite(x) && x >= 0 ? Math.min(Math.floor(x), hi - 1) : 0;
-    for (const t of uniqueTabs) {
-      const sv: SessionViewState | undefined = pendingViews[t.viewId];
-      const v = this.state.viewStates[t.viewId];
-      if (!sv || !v || !v.cells) continue;
-      const sel = sv.selection;
-      if (sel && v.rowKeys.length && v.colKeys.length) {
-        if (sel.mode === "cell" || sel.mode === "row" || sel.mode === "col" || sel.mode === "all") v.selMode = sel.mode;
-        if (sel.row !== undefined) v.selectedRow = clamp(sel.row, v.rowKeys.length);
-        if (sel.col !== undefined) v.selectedCol = clamp(sel.col, v.colKeys.length);
-        if (sel.anchorRow !== undefined) v.anchorRow = clamp(sel.anchorRow, v.rowKeys.length);
-        if (sel.anchorCol !== undefined) v.anchorCol = clamp(sel.anchorCol, v.colKeys.length);
-        if (Array.isArray(sel.indices)) v.selIndices = new Set(sel.indices.filter((i): i is number => typeof i === "number"));
-      }
-      const sc = sv.scroll;
-      if (sc && (typeof sc.left === "number" || typeof sc.top === "number"))
-        this.pendingScrollByView.set(t.viewId, { left: Math.max(0, sc.left ?? 0), top: Math.max(0, sc.top ?? 0) });
-    }
+    this.applySessionViewState(uniqueTabs, pendingViews);
 
     // Dock zones mirror DockLayout; dockVisible derives from pane placement.
     const dock = session.dock;
@@ -2243,6 +2362,31 @@ export class Store {
     this.syncViewMirror();
     this.notify();
     return skips;
+  }
+
+  /** Apply a session descriptor's saved selection/scroll to views that have
+   *  cells — the eager (active) tabs right after apply, deferred tabs at
+   *  first loadView. Entries consumed get dropped from `views`. */
+  private applySessionViewState(tabs: { viewId: string }[], views: Record<string, SessionViewState>) {
+    const clamp = (x: unknown, hi: number) => typeof x === "number" && Number.isFinite(x) && x >= 0 ? Math.min(Math.floor(x), hi - 1) : 0;
+    for (const t of tabs) {
+      const sv = views[t.viewId];
+      const v = this.state.viewStates[t.viewId];
+      if (!sv || !v || !v.cells) continue;
+      const sel = sv.selection;
+      if (sel && v.rowKeys.length && v.colKeys.length) {
+        if (sel.mode === "cell" || sel.mode === "row" || sel.mode === "col" || sel.mode === "all") v.selMode = sel.mode;
+        if (sel.row !== undefined) v.selectedRow = clamp(sel.row, v.rowKeys.length);
+        if (sel.col !== undefined) v.selectedCol = clamp(sel.col, v.colKeys.length);
+        if (sel.anchorRow !== undefined) v.anchorRow = clamp(sel.anchorRow, v.rowKeys.length);
+        if (sel.anchorCol !== undefined) v.anchorCol = clamp(sel.anchorCol, v.colKeys.length);
+        if (Array.isArray(sel.indices)) v.selIndices = new Set(sel.indices.filter((i): i is number => typeof i === "number"));
+      }
+      const sc = sv.scroll;
+      if (sc && (typeof sc.left === "number" || typeof sc.top === "number"))
+        this.pendingScrollByView.set(t.viewId, { left: Math.max(0, sc.left ?? 0), top: Math.max(0, sc.top ?? 0) });
+      delete views[t.viewId];
+    }
   }
 
   /** Live UI state → descriptor JSON. `model` points at the current file (`om-example:`

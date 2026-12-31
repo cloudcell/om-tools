@@ -17,7 +17,7 @@ const MAX_PX = 20000;
 const THEMES: readonly UiTheme[] = ["light", "dark"];
 const NUMBER_FIELDS: (keyof UiLayout)[] = ["leftDockWidth", "rightDockWidth", "rulePanelHeight"];
 const BOOL_FIELDS: (keyof UiLayout)[] = ["leftCollapsed", "rightCollapsed", "rulePanelCollapsed"];
-const OPTION_BOOL_FIELDS: (keyof UiOptions)[] = ["markHardvalues", "assistant", "docking", "advancedPanels", "showTips"];
+const OPTION_BOOL_FIELDS: (keyof UiOptions)[] = ["markHardvalues", "assistant", "docking", "advancedPanels", "showTips", "omzIncludeDerivedValues"];
 
 /** A clean copy with only the known, valid fields, or null when nothing usable is left or the input is not an object. */
 export function sanitizeUiState(input: unknown): UiState | null {

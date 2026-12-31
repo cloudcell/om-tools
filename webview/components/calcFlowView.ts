@@ -100,10 +100,27 @@ export class CalcFlowView {
     const entry: CalcFlowCache = { key, rules, cells: v.cells };
     this.calcFlowCache = entry;
     body.appendChild(el("div", { class: "grid-loading" }, ["Loading…"]));
-    this.store.api.diagnosticsCalculationFlow(v.cubeId, cell.addr, this.calcFlowDepth, traceLimit)
+    this.requestTrace(entry, v.cubeId, cell.addr, this.calcFlowDepth, traceLimit);
+  }
+
+  // Traces run on the single engine thread (~1s each on real models) — a view
+  // switch fires several renders for the same selection, so coalesce: one
+  // in-flight, and while busy only the newest request is kept.
+  private flowInFlight = false;
+  private flowQueued: { entry: CalcFlowCache; cubeId: string; addr: string[]; depth: number; limit: number } | null = null;
+
+  private requestTrace(entry: CalcFlowCache, cubeId: string, addr: string[], depth: number, limit: number) {
+    if (this.flowInFlight) { this.flowQueued = { entry, cubeId, addr, depth, limit }; return; }
+    this.flowInFlight = true;
+    this.store.api.diagnosticsCalculationFlow(cubeId, addr, depth, limit)
       .then((flow) => { entry.flow = Array.isArray(flow) ? flow : []; })
       .catch((e) => { entry.error = String(e?.message || e); })
-      .then(() => { if (this.calcFlowCache === entry && this.ctx.isActive()) this.ctx.requestRender(); });
+      .then(() => {
+        this.flowInFlight = false;
+        if (this.calcFlowCache === entry && this.ctx.isActive()) this.ctx.requestRender();
+        const q = this.flowQueued; this.flowQueued = null;
+        if (q) this.requestTrace(q.entry, q.cubeId, q.addr, q.depth, q.limit);
+      });
   }
 
   private renderFlowList(list: HTMLElement, flow: FlowNode[]) {

@@ -17,6 +17,9 @@ export const BUNDLE_SESSION_MEMBER = "session.omsession.json";
 export const BUNDLE_MANIFEST_MEMBER = "manifest.json";
 export const BUNDLE_VIEWPREFS_MEMBER = "viewprefs.json";
 export const BUNDLE_TOMBSTONES_MEMBER = "tombstones.json";
+// plan-20: warm-load payload — one msgpack chunk per cube (om-engine
+// derived_chunk format). Old readers ignore unknown members.
+export const BUNDLE_DERIVED_PREFIX = "derived_values/";
 
 export function isZip(u8: Uint8Array): boolean {
   return u8.length > 4 && u8[0] === 0x50 && u8[1] === 0x4b && u8[2] === 0x03 && u8[3] === 0x04;
@@ -51,9 +54,11 @@ interface CentralEntry { name: string; method: number; csize: number; usize: num
 
 // Import-boundary caps (a-08-0d D.3.3): a hostile .omz must not be able to
 // declare or inflate beyond these. Bundles carry 3 members; 64 is generous.
+// Member/total sized ~8x above the measured 32 MB per-cube derived chunk at
+// 4M cells (plan-20 P0) — a zip-bomb guard, not a model-size limit.
 export const ZIP_MAX_ENTRIES = 64;
-export const ZIP_MAX_MEMBER_BYTES = 64 * 1024 * 1024;
-export const ZIP_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
+export const ZIP_MAX_MEMBER_BYTES = 256 * 1024 * 1024;
+export const ZIP_MAX_TOTAL_BYTES = 512 * 1024 * 1024;
 
 export async function unzip(u8: Uint8Array): Promise<Map<string, Uint8Array>> {
   if (!isZip(u8)) throw new Error("not a zip file");
@@ -106,6 +111,16 @@ export async function unzip(u8: Uint8Array): Promise<Map<string, Uint8Array>> {
 
 // ── write ──
 export async function makeZip(entries: [string, Uint8Array][]): Promise<Uint8Array> {
+  // Write-side enforcement mirrors unzip's parse bounds — a bundle that
+  // would fail its own reader must fail loudly here instead of
+  // persisting an unopenable file.
+  let totalRaw = 0;
+  for (const [name, raw] of entries) {
+    if (raw.length > ZIP_MAX_MEMBER_BYTES) throw new Error(`zip: member too large (${name}: ${raw.length} bytes)`);
+    totalRaw += raw.length;
+    if (totalRaw > ZIP_MAX_TOTAL_BYTES) throw new Error(`zip: archive too large (${totalRaw} bytes uncompressed)`);
+  }
+  if (entries.length > ZIP_MAX_ENTRIES) throw new Error(`zip: too many entries (${entries.length} > ${ZIP_MAX_ENTRIES})`);
   const te = new TextEncoder();
   const method = hasDeflate() ? 8 : 0;
   const parts: Uint8Array[] = [];
@@ -159,6 +174,8 @@ export interface BundleContents {
   sessionText: string | null;
   viewprefsText: string | null;
   tombstonesText: string | null;
+  /** Derived-value chunks, keyed by cube id (derived_values/<cube>.bin). */
+  derivedChunks: Record<string, Uint8Array>;
   members: string[];
 }
 
@@ -197,16 +214,42 @@ export async function readBundle(u8: Uint8Array): Promise<BundleContents> {
     const b = (name && files.get(name)) ?? files.get(BUNDLE_TOMBSTONES_MEMBER);
     return b && b.length <= MAX_SESSION_TEXT_BYTES ? td.decode(b) : null;
   };
-  return { manifest, modelBytes: pickModel(), sessionText: pickSession(), viewprefsText: pickViewPrefs(), tombstonesText: pickTombstones(), members: [...files.keys()] };
+  // plan-20: derived_values/<cube>.bin members — the warm-load payload.
+  const derivedChunks: Record<string, Uint8Array> = {};
+  for (const [n, b] of files)
+    if (n.startsWith(BUNDLE_DERIVED_PREFIX) && n.endsWith(".bin") && b.length)
+      derivedChunks[n.slice(BUNDLE_DERIVED_PREFIX.length, -4)] = b;
+  return { manifest, modelBytes: pickModel(), sessionText: pickSession(), viewprefsText: pickViewPrefs(), tombstonesText: pickTombstones(), derivedChunks, members: [...files.keys()] };
 }
 
 /** Wrap model bytes + a session descriptor into a single .omz. The session's
  *  `model` field should be `{bundle: "model.json"}` — the caller sets it. */
-export async function makeBundle(modelBytes: Uint8Array, sessionJson: string, viewprefsJson?: string | null, tombstonesJson?: string | null): Promise<Uint8Array> {
+export async function makeBundle(modelBytes: Uint8Array, sessionJson: string, viewprefsJson?: string | null, tombstonesJson?: string | null, derivedChunks?: Record<string, Uint8Array> | null): Promise<Uint8Array> {
   const te = new TextEncoder();
-  const manifestObj: Record<string, string> = { schema: BUNDLE_SCHEMA, model: BUNDLE_MODEL_MEMBER, session: BUNDLE_SESSION_MEMBER };
+  const manifestObj: Record<string, any> = { schema: BUNDLE_SCHEMA, model: BUNDLE_MODEL_MEMBER, session: BUNDLE_SESSION_MEMBER };
   if (viewprefsJson) manifestObj.viewprefs = BUNDLE_VIEWPREFS_MEMBER;
   if (tombstonesJson) manifestObj.tombstones = BUNDLE_TOMBSTONES_MEMBER;
+  // Derived chunks are a disposable cache: a member over the zip bound
+  // is dropped (the cube just cold-paths on next load) — never a save
+  // failure and never an unreadable bundle. Same for the archive-total
+  // bound: accept chunks until hard members + accepted chunks approach
+  // the cap.
+  const hardBytes = modelBytes.length + te.encode(sessionJson).length
+    + (viewprefsJson ? te.encode(viewprefsJson).length : 0)
+    + (tombstonesJson ? te.encode(tombstonesJson).length : 0)
+    + 256; // manifest headroom
+  let chunkBytes = 0;
+  const cubes = Object.keys(derivedChunks ?? {})
+    .filter((c) => {
+      const b = derivedChunks![c];
+      if (!b?.length) return false;
+      if (b.length > ZIP_MAX_MEMBER_BYTES) return false;
+      if (hardBytes + chunkBytes + b.length > ZIP_MAX_TOTAL_BYTES) return false;
+      chunkBytes += b.length;
+      return true;
+    })
+    .sort();
+  if (cubes.length) manifestObj.derived_values = cubes.map((c) => `${BUNDLE_DERIVED_PREFIX}${c}.bin`);
   const members: [string, Uint8Array][] = [
     [BUNDLE_MANIFEST_MEMBER, te.encode(JSON.stringify(manifestObj))],
     [BUNDLE_MODEL_MEMBER, modelBytes],
@@ -214,5 +257,6 @@ export async function makeBundle(modelBytes: Uint8Array, sessionJson: string, vi
   ];
   if (viewprefsJson) members.push([BUNDLE_VIEWPREFS_MEMBER, te.encode(viewprefsJson)]);
   if (tombstonesJson) members.push([BUNDLE_TOMBSTONES_MEMBER, te.encode(tombstonesJson)]);
+  for (const c of cubes) members.push([`${BUNDLE_DERIVED_PREFIX}${c}.bin`, derivedChunks![c]]);
   return makeZip(members);
 }

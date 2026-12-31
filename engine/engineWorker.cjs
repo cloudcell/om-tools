@@ -29,25 +29,46 @@ var fs = __toESM(require("fs"));
 // src/omEngine.ts
 var enc = new TextEncoder();
 var dec = new TextDecoder();
-async function createOmEngine(wasmBytes, logSink) {
+async function createOmEngine(wasmBytes, logSink, pushSink) {
   let memory;
   const env = {
     omz_host_now_ns: () => BigInt(Math.floor(performance.now() * 1e6)),
     omz_host_local_ms: () => Date.now() - (/* @__PURE__ */ new Date()).getTimezoneOffset() * 6e4,
     omz_host_log: (ptr, len) => {
-      const line = dec.decode(new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0));
+      const line = dec.decode(new Uint8Array(memory.buffer, Number(ptr), Number(len)));
       (logSink ?? ((l) => console.log("[om_engine]", l)))(line);
+    },
+    omz_host_push: (ptr, len) => {
+      try {
+        pushSink?.(new Uint8Array(memory.buffer, Number(ptr), Number(len)).slice());
+      } catch {
+      }
     }
   };
   const result = await WebAssembly.instantiate(wasmBytes, { env });
   const instance = result.instance;
   memory = instance.exports.memory;
   const x = instance.exports;
+  let probe, is64;
+  try {
+    probe = x.omz_wasm_alloc(4n);
+    is64 = true;
+  } catch {
+    probe = x.omz_wasm_alloc(4);
+    is64 = false;
+  }
+  const asPtr = is64 ? (p) => BigInt(p) : (p) => Number(p) >>> 0;
+  const asUsize = is64 ? (n) => BigInt(n) : (n) => Number(n) >>> 0;
+  const asNum = (p) => Number(p);
+  x.omz_wasm_free(probe, is64 ? 4n : 4);
   const u32 = (ptr) => new DataView(memory.buffer, ptr, 4).getUint32(0, true);
   function alloc(size) {
-    const p = x.omz_wasm_alloc(size) >>> 0;
+    const p = asNum(x.omz_wasm_alloc(asUsize(size)));
     if (!p) throw new Error("omz_wasm_alloc failed");
     return p;
+  }
+  function free(ptr, size) {
+    x.omz_wasm_free(asPtr(ptr), asUsize(size));
   }
   function allocStr(s) {
     const bytes = enc.encode(s);
@@ -56,43 +77,51 @@ async function createOmEngine(wasmBytes, logSink) {
     return { p, len: bytes.length };
   }
   function alignUp(ptr, align) {
-    return ptr + align - 1 & -align;
+    return Math.ceil(ptr / align) * align;
   }
-  const LIMITS_SIZE = 24, LAYOUT_SIZE = 24;
+  const LIMITS_SIZE = is64 ? 40 : 24, LAYOUT_SIZE = is64 ? 48 : 24;
+  const LIM = is64 ? { max_expression_bytes: 8, max_tokens: 16, max_nodes: 20, max_parse_depth: 24, state_bytes: 32 } : { max_expression_bytes: 4, max_tokens: 8, max_nodes: 12, max_parse_depth: 16, state_bytes: 20 };
+  const LAY = is64 ? { total_bytes: 8, alignment: 40 } : { total_bytes: 4, alignment: 20 };
+  const getUsize = (dv, off) => is64 ? Number(dv.getBigUint64(off, true)) : dv.getUint32(off, true);
+  const setUsize = (dv, off, n) => {
+    is64 ? dv.setBigUint64(off, BigInt(n), true) : dv.setUint32(off, n >>> 0, true);
+  };
   const limitsPtr = alloc(LIMITS_SIZE);
   const layoutPtr = alloc(LAYOUT_SIZE);
-  check(x.omz_engine_limits_default(limitsPtr), "limits_default");
+  check(x.omz_engine_limits_default(asPtr(limitsPtr)), "limits_default");
   function setStateBytes(n) {
-    new DataView(memory.buffer, limitsPtr + 20, 4).setUint32(0, n, true);
+    setUsize(new DataView(memory.buffer, limitsPtr, LIMITS_SIZE), LIM.state_bytes, n);
   }
   function limits() {
     const v = new DataView(memory.buffer, limitsPtr, LIMITS_SIZE);
     return {
-      max_expression_bytes: v.getUint32(4, true),
-      max_tokens: v.getUint32(8, true),
-      max_nodes: v.getUint32(12, true),
-      max_parse_depth: v.getUint32(16, true),
-      state_bytes: v.getUint32(20, true)
+      max_expression_bytes: getUsize(v, LIM.max_expression_bytes),
+      max_tokens: v.getUint32(LIM.max_tokens, true),
+      max_nodes: v.getUint32(LIM.max_nodes, true),
+      max_parse_depth: v.getUint32(LIM.max_parse_depth, true),
+      state_bytes: getUsize(v, LIM.state_bytes)
     };
   }
   let enginePtr = 0;
   function create(limitsOverride) {
     if (limitsOverride) {
-      const f = [4, 8, 12, 16, 20];
       const v = new DataView(memory.buffer, limitsPtr, LIMITS_SIZE);
       const src = { ...limits(), ...limitsOverride };
-      const vals = [src.max_expression_bytes, src.max_tokens, src.max_nodes, src.max_parse_depth, src.state_bytes];
-      vals.forEach((n, i) => v.setUint32(f[i], n >>> 0, true));
+      setUsize(v, LIM.max_expression_bytes, src.max_expression_bytes);
+      v.setUint32(LIM.max_tokens, src.max_tokens >>> 0, true);
+      v.setUint32(LIM.max_nodes, src.max_nodes >>> 0, true);
+      v.setUint32(LIM.max_parse_depth, src.max_parse_depth >>> 0, true);
+      setUsize(v, LIM.state_bytes, src.state_bytes);
     }
-    check(x.omz_engine_layout_for_limits(limitsPtr, layoutPtr), "layout_for_limits");
+    check(x.omz_engine_layout_for_limits(asPtr(limitsPtr), asPtr(layoutPtr)), "layout_for_limits");
     const lv = new DataView(memory.buffer, layoutPtr, LAYOUT_SIZE);
-    const totalBytes = lv.getUint32(4, true), align = lv.getUint32(20, true);
+    const totalBytes = getUsize(lv, LAY.total_bytes), align = getUsize(lv, LAY.alignment);
     const raw = alloc(totalBytes + align);
     const buf = alignUp(raw, align);
     const out = alloc(4);
-    check(x.omz_engine_create(buf, totalBytes, limitsPtr, out), "engine_create");
+    check(x.omz_engine_create(asPtr(buf), asUsize(totalBytes), asPtr(limitsPtr), asPtr(out)), "engine_create");
     enginePtr = u32(out);
-    x.omz_wasm_free(out, 4);
+    free(out, 4);
     return enginePtr;
   }
   function check(status, what) {
@@ -102,30 +131,30 @@ async function createOmEngine(wasmBytes, logSink) {
     const { p, len } = allocStr(expr);
     const out = alloc(64);
     const outLen = alloc(4);
-    const st = x.omz_engine_evaluate(enginePtr, p, len, out, 64, outLen);
+    const st = x.omz_engine_evaluate(asPtr(enginePtr), asPtr(p), asUsize(len), asPtr(out), asUsize(64), asPtr(outLen));
     const n = u32(outLen);
     const res = st === 0 ? dec.decode(new Uint8Array(memory.buffer, out, n)) : `status ${st}`;
-    x.omz_wasm_free(p, len);
-    x.omz_wasm_free(out, 64);
-    x.omz_wasm_free(outLen, 4);
+    free(p, len);
+    free(out, 64);
+    free(outLen, 4);
     return res;
   }
   function loadWorkspace(bytes) {
     const p = alloc(bytes.length || 1);
     new Uint8Array(memory.buffer, p, bytes.length).set(bytes);
     try {
-      check(x.omz_engine_load_workspace(enginePtr, p, bytes.length), "load_workspace");
+      check(x.omz_engine_load_workspace(asPtr(enginePtr), asPtr(p), asUsize(bytes.length)), "load_workspace");
     } finally {
-      x.omz_wasm_free(p, bytes.length || 1);
+      free(p, bytes.length || 1);
     }
   }
   function destroy() {
-    if (enginePtr) check(x.omz_engine_destroy(enginePtr), "engine_destroy");
+    if (enginePtr) check(x.omz_engine_destroy(asPtr(enginePtr)), "engine_destroy");
     enginePtr = 0;
   }
   let serverPtr = 0;
   function serverCreate(stateBytes = 8 << 20, scratchBytes = 2 << 20) {
-    serverPtr = x.omz_server_create(stateBytes, scratchBytes);
+    serverPtr = asNum(x.omz_server_create(asUsize(stateBytes), asUsize(scratchBytes)));
     if (!serverPtr) throw new Error("omz_server_create failed");
     return serverPtr;
   }
@@ -140,7 +169,7 @@ async function createOmEngine(wasmBytes, logSink) {
         const outPtr = alloc(cap);
         const lenPtr = alloc(4);
         try {
-          const st = x.omz_rpc(serverPtr, reqPtr, reqBytes.length, outPtr, cap, lenPtr);
+          const st = x.omz_rpc(asPtr(serverPtr), asPtr(reqPtr), asUsize(reqBytes.length), asPtr(outPtr), asUsize(cap), asPtr(lenPtr));
           const n = u32(lenPtr);
           if (st === -13) {
             const need = n || cap * 2;
@@ -151,16 +180,16 @@ async function createOmEngine(wasmBytes, logSink) {
           if (st !== 0) throw new Error(`omz_rpc failed: status ${st}`);
           return new Uint8Array(memory.buffer, outPtr, n).slice();
         } finally {
-          x.omz_wasm_free(outPtr, cap);
-          x.omz_wasm_free(lenPtr, 4);
+          free(outPtr, cap);
+          free(lenPtr, 4);
         }
       }
     } finally {
-      x.omz_wasm_free(reqPtr, reqBytes.length || 1);
+      free(reqPtr, reqBytes.length || 1);
     }
   }
   function serverDestroy() {
-    if (serverPtr) check(x.omz_server_destroy(serverPtr), "server_destroy");
+    if (serverPtr) check(x.omz_server_destroy(asPtr(serverPtr)), "server_destroy");
     serverPtr = 0;
   }
   return { memory, exports: x, limits, setStateBytes, create, evaluate, loadWorkspace, destroy, serverCreate, rpc, serverDestroy };
@@ -437,13 +466,28 @@ function createEngineSession(om, hooks) {
   async function zrpc(method, kwargs = {}, args = null, quiet = false) {
     const req = { id: `w${reqSeq++}`, method, kwargs };
     if (args) req.args = args;
-    const frames = decodeFrames(om.rpc(encodeBytes(req)));
+    if (quiet) globalThis.__omQuietRpc = (globalThis.__omQuietRpc ?? 0) + 1;
+    const trackEval = method === "evaluate_cells" && !quiet;
+    if (trackEval) firstRender.inflight++;
+    let frames;
+    try {
+      frames = decodeFrames(om.rpc(encodeBytes(req)));
+    } finally {
+      if (quiet) globalThis.__omQuietRpc--;
+      if (trackEval) {
+        firstRender.inflight = Math.max(0, firstRender.inflight - 1);
+        firstRender.lastAt = Date.now();
+      }
+    }
+    if (hooks.onProgress && !quiet) {
+      for (const f of frames) if (f?.progress) hooks.onProgress(f.progress);
+    }
     const r = frames.find((f) => f && f.id === req.id) ?? frames[frames.length - 1] ?? {};
     if (r.error && !quiet) log2(`${method} error: ${JSON.stringify(r.error)}`);
     return r;
   }
-  async function rpcResult(method, kwargs = {}, args = null) {
-    const r = await zrpc(method, kwargs, args);
+  async function rpcResult(method, kwargs = {}, args = null, quiet = false) {
+    const r = await zrpc(method, kwargs, args, quiet);
     if (r.error) throw new Error(typeof r.error === "string" ? r.error : JSON.stringify(r.error));
     return r.result;
   }
@@ -460,6 +504,149 @@ function createEngineSession(om, hooks) {
       });
     }
   };
+  let prewarmGen = 0;
+  let inflightUserRpc = 0;
+  const firstRender = { inflight: 0, lastAt: 0 };
+  const PREWARM = {
+    perViewCells: 3e4,
+    // budget per view per page-combo
+    totalCells: 25e4,
+    // global budget across all views
+    targetMs: 25,
+    // engine-time target per evaluate_cells slice
+    yieldMs: 6,
+    // event-loop gap between slices
+    rowH: 26,
+    // px→row hint for saved scroll offsets
+    maxPageCombos: 8,
+    // page-dim combinations warmed per view (P4)
+    renderIdleMs: 400,
+    // idle gap after the last render-path evaluate_cells
+    renderWaitMaxMs: 6e4
+    // gate cap — a view-less model must still warm
+  };
+  function schedulePrewarm() {
+    const gen = ++prewarmGen;
+    firstRender.lastAt = 0;
+    firstRender.inflight = 0;
+    setTimeout(() => {
+      void prewarmViews(gen).catch(() => {
+      });
+    }, 0);
+  }
+  async function waitForFirstRender(gen) {
+    const t0 = Date.now();
+    while (gen === prewarmGen) {
+      const busy = firstRender.inflight > 0 || inflightUserRpc > 0;
+      const idle = Date.now() - firstRender.lastAt >= PREWARM.renderIdleMs;
+      if (firstRender.lastAt > 0 && !busy && idle) return true;
+      if (Date.now() - t0 >= PREWARM.renderWaitMaxMs) return true;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return false;
+  }
+  async function prewarmViews(gen) {
+    if (globalThis.__omPrewarmDisabled) return;
+    if (!await waitForFirstRender(gen)) return;
+    const sess = hooks.sessionViewOrder?.() ?? null;
+    const grp = sess?.groups?.[sess?.focusedGroup] ?? Object.values(sess?.groups ?? {})[0];
+    const ordered = [];
+    if (grp?.activeTab) ordered.push(grp.activeTab);
+    for (const t of grp?.tabs ?? []) if (!ordered.includes(t)) ordered.push(t);
+    const listed = (await QUERIES.view_list({}).catch(() => null))?.views ?? [];
+    for (const v of listed) if (!ordered.includes(v.id)) ordered.push(v.id);
+    const ws = await getWs();
+    let warmed = 0;
+    globalThis.__omPrewarm = { warmed, done: false };
+    const activeTabOf = () => {
+      const s2 = hooks.sessionViewOrder?.() ?? null;
+      const g2 = s2?.groups?.[s2?.focusedGroup] ?? Object.values(s2?.groups ?? {})[0];
+      return g2?.activeTab ?? null;
+    };
+    outer:
+      for (let oi = 0; oi < ordered.length; oi++) {
+        const vid = ordered[oi];
+        if (gen !== prewarmGen || warmed >= PREWARM.totalCells) break;
+        const vd = await QUERIES.view_detail({ view_id: vid }).catch(() => null);
+        if (!vd?.cube_id) continue;
+        const [rk, ck] = await Promise.all([
+          rpcResult("view_row_keys", { view_id: vid }, null, true).catch(() => null),
+          rpcResult("view_col_keys", { view_id: vid }, null, true).catch(() => null)
+        ]);
+        const rows = Array.isArray(rk) ? rk : rk?.keys ?? [];
+        const cols = Array.isArray(ck) ? ck : ck?.keys ?? [];
+        if (!rows.length || !cols.length) continue;
+        const chips = sess?.views?.[vid]?.chips ?? {};
+        const baseSel = { ...await pageSelMap(vid, vd.page_dim_ids ?? []).catch(() => ({})), ...chips };
+        const sv = sess?.views?.[vid];
+        const r0 = Math.max(0, Math.min(
+          rows.length - 1,
+          sv?.selection?.row ?? Math.floor((sv?.scroll?.top ?? 0) / PREWARM.rowH)
+        ));
+        const rowBudget = Math.max(8, Math.ceil(PREWARM.perViewCells / cols.length));
+        const pageDims = vd.page_dim_ids ?? [];
+        const take = Math.max(1, Math.ceil(Math.pow(PREWARM.maxPageCombos, 1 / Math.max(1, pageDims.length))));
+        const perDim = pageDims.map((d) => {
+          const ids = itemsOf((ws.dimensions ?? {})[d] ?? {}).map((it) => it.id);
+          return (ids.length ? ids : [baseSel[d] ?? ""]).slice(0, take);
+        });
+        let combos = [[]];
+        for (const ids of perDim) {
+          const next = [];
+          for (const c of combos)
+            for (const id of ids)
+              next.push([...c, id]);
+          combos = next;
+        }
+        const cur = pageDims.map((d) => baseSel[d] ?? "");
+        const curIdx = combos.findIndex((c) => c.every((v, i2) => v === cur[i2]));
+        if (curIdx > 0) combos.unshift(combos.splice(curIdx, 1)[0]);
+        for (const combo of combos) {
+          const sel = { ...baseSel };
+          pageDims.forEach((d, i2) => {
+            sel[d] = combo[i2];
+          });
+          const addrKeys = [];
+          for (let r = r0; r < Math.min(rows.length, r0 + rowBudget); r++)
+            for (const c of cols)
+              addrKeys.push(viewAddrKey(ws, vd, rows[r], c, null, sel));
+          if (!addrKeys.length) continue;
+          let batch = 16, i = 0;
+          while (i < addrKeys.length) {
+            if (gen !== prewarmGen || warmed >= PREWARM.totalCells) break outer;
+            if (inflightUserRpc > 0) {
+              await new Promise((r) => setTimeout(r, 60));
+              continue;
+            }
+            const n = Math.min(batch, addrKeys.length - i);
+            const t0 = performance.now();
+            await zrpc("evaluate_cells", {}, [vd.cube_id, addrKeys.slice(i, i + n)], true).catch(() => null);
+            const dt = performance.now() - t0;
+            i += n;
+            warmed += n;
+            globalThis.__omPrewarm.warmed = warmed;
+            batch = Math.max(1, Math.min(512, Math.round(n * (PREWARM.targetMs / Math.max(dt, 1)))));
+            await new Promise((r) => setTimeout(r, PREWARM.yieldMs));
+          }
+        }
+        const at = activeTabOf();
+        if (at) {
+          const k = ordered.indexOf(at, oi + 1);
+          if (k > 0) {
+            ordered.splice(k, 1);
+            ordered.splice(oi + 1, 0, at);
+          }
+        }
+      }
+    globalThis.__omPrewarm = { warmed, done: true };
+  }
+  async function itemNameResolver() {
+    const ws = await getWs();
+    const names = /* @__PURE__ */ new Map();
+    for (const d of Object.values(ws.dimensions ?? {}))
+      for (const it of itemsOf(d)) names.set(it.id, it.name);
+    return (kid) => names.get(kid) ?? kid;
+  }
   function itemsOf(dim) {
     const arr = dim?.items ?? [];
     return arr.map((i) => typeof i === "string" ? { id: i, name: i } : { id: i.id ?? i.name, name: i.name ?? i.id });
@@ -514,8 +701,13 @@ function createEngineSession(om, hooks) {
   }
   const QUERIES = {
     // Live workspace bytes for .omz bundle capture — same payload save_workspace writes.
-    async serialize_workspace() {
-      return { json: await workspaceSnapshotJson() };
+    async serialize_workspace(p) {
+      return { json: await workspaceSnapshotJson(p?.include_derived !== false) };
+    },
+    // plan-20 P3: derived_values/ chunk capture for the .omz bundle —
+    // {cube_id: base64} or absent on old engines / chunkless workspaces.
+    async serialize_derived_chunks() {
+      return { derived_chunks: await serializeDerivedChunks().catch(() => void 0) };
     },
     // Deleted-identity ledger ferry (error-source MVP): the client packs
     // these bytes as the tombstones.json .omz member. Engines without
@@ -608,17 +800,25 @@ function createEngineSession(om, hooks) {
       const h = await rpcResult("view_col_header", { view_id: p.view_id, col_index: p.section });
       return { header: typeof h === "string" ? h : h?.header ?? "" };
     },
+    // Batched variants — one keys RPC + client-side name resolution for
+    // the whole axis. The per-section forms cost an RPC each and the
+    // engine rebuilds the key list per call (O(n²) on wide views).
+    async view_row_headers(p) {
+      if (typeof p?.view_id !== "string") return { headers: [] };
+      const keys = await rpcResult("view_row_keys", { view_id: p.view_id }) ?? [];
+      const nameOf = await itemNameResolver();
+      return { headers: keys.map((k) => (Array.isArray(k) ? k : []).map(nameOf).join(" / ")) };
+    },
+    async view_col_headers(p) {
+      if (typeof p?.view_id !== "string") return { headers: [] };
+      const keys = await rpcResult("view_col_keys", { view_id: p.view_id }) ?? [];
+      const nameOf = await itemNameResolver();
+      return { headers: keys.map((k) => (Array.isArray(k) ? k : []).map(nameOf).join(" | ")) };
+    },
     async cell_range(p) {
       const rows = p.row_keys ?? [], cols = p.col_keys ?? [];
       const vd = await QUERIES.view_detail(p).catch(() => ({}));
       const ws = await getWs();
-      const matrix = await rpcResult("get_range", {
-        view_id: p.view_id,
-        top: 0,
-        left: 0,
-        bottom: Math.max(0, rows.length - 1),
-        right: Math.max(0, cols.length - 1)
-      }) ?? [];
       const pageSel = await pageSelMap(p.view_id, vd.page_dim_ids ?? []);
       const addrFor = (rowKey, colKey) => viewAddrKey(ws, vd, rowKey, colKey, null, pageSel);
       const addrKeys = [];
@@ -628,11 +828,7 @@ function createEngineSession(om, hooks) {
       const ev = await zrpc("evaluate_cells", {}, [vd.cube_id, addrKeys]);
       const results = ev?.result ?? [];
       const cubeData = (ws.cubes ?? {})[vd.cube_id]?.data ?? {};
-      const storedFlags = addrKeys.map((ak, i) => {
-        const raw = matrix?.[Math.floor(i / cols.length)]?.[i % cols.length];
-        if (raw === null || raw === void 0) return null;
-        return cubeData[ak]?.hardcoded === true;
-      });
+      const storedFlags = addrKeys.map((ak) => cubeData[ak] == null ? null : cubeData[ak]?.hardcoded === true);
       const cells = [];
       for (let r = 0; r < rows.length; r++) {
         for (let c = 0; c < cols.length; c++) {
@@ -938,8 +1134,8 @@ function createEngineSession(om, hooks) {
     "rename_checkpoint",
     "delete_checkpoint"
   ]);
-  async function workspaceSnapshotJson() {
-    const snap = await rpcResult("get_workspace_snapshot");
+  async function workspaceSnapshotJson(includeDerived = true) {
+    const snap = await rpcResult("get_workspace_snapshot", includeDerived ? void 0 : { include_derived: false });
     const ws = { ...snap.workspace ?? snap };
     delete ws.graph;
     const ORDER = [
@@ -959,6 +1155,33 @@ function createEngineSession(om, hooks) {
     for (const k of Object.keys(ws)) if (!(k in ordered)) ordered[k] = ws[k];
     return JSON.stringify({ schema_version: 17, workspace: ordered }, null, 2);
   }
+  function chunksToB64(chunks) {
+    const out = {};
+    for (const [cube, v] of Object.entries(chunks ?? {})) {
+      const u8 = v instanceof Uint8Array ? v : null;
+      if (u8 && u8.length) out[cube] = Buffer.from(u8).toString("base64");
+    }
+    return out;
+  }
+  async function serializeDerivedChunks() {
+    const snap = await rpcResult("get_workspace_snapshot");
+    if (snap?.derived_chunks) return chunksToB64(snap.derived_chunks);
+    const refs = snap?.chunk_refs;
+    if (!refs) return void 0;
+    const out = {};
+    for (const cube of Object.keys(refs)) {
+      const r = await rpcResult("get_workspace_snapshot", { chunks_filter: [cube] }).catch(() => null);
+      const c = r?.derived_chunks?.[cube];
+      if (c instanceof Uint8Array && c.length) out[cube] = Buffer.from(c).toString("base64");
+    }
+    return Object.keys(out).length ? out : void 0;
+  }
+  function b64ToChunks(b64map) {
+    const out = {};
+    for (const [cube, v] of Object.entries(b64map ?? {}))
+      if (typeof v === "string" && v) out[cube] = new Uint8Array(Buffer.from(v, "base64"));
+    return out;
+  }
   async function handleCommand(command_id, params) {
     if (STUB_OK.has(command_id)) return { ok: true };
     if (command_id === "save_workspace") {
@@ -967,6 +1190,7 @@ function createEngineSession(om, hooks) {
       return { ok: true };
     }
     if (command_id === "load_workspace") {
+      prewarmGen++;
       const buf = await hooks.loadWorkspaceBytes(params?.path ?? "");
       let bytes = buf;
       try {
@@ -974,10 +1198,27 @@ function createEngineSession(om, hooks) {
         bytes = encodeBytes(obj);
       } catch {
       }
+      const chunks = b64ToChunks(params?.derived_chunks);
+      if (Object.keys(chunks).length) {
+        try {
+          let obj = null;
+          try {
+            obj = JSON.parse(new TextDecoder().decode(buf));
+          } catch {
+            obj = decode(buf);
+          }
+          if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+            obj.derived_chunks = chunks;
+            bytes = encodeBytes(obj);
+          }
+        } catch {
+        }
+      }
       const r2 = await zrpc("load_workspace_msgpack", {}, [bytes]);
       if (r2.error) throw new Error(`load_workspace: ${r2.error}`);
       wsCache = null;
       await afterMutation();
+      schedulePrewarm();
       return { ok: true };
     }
     if (command_id === "load_tombstones") {
@@ -995,9 +1236,15 @@ function createEngineSession(om, hooks) {
       await afterMutation();
       return { data: { affected: 1, property: "dimension_outline", dim_id: params?.dim_id }, _events: r2.result?.events };
     }
-    let method = RENAME[command_id] ?? (PASSTHRU.has(command_id) ? command_id : null);
+    if (command_id === "create_new_workspace") prewarmGen++;
+    let method = command_id === "run_recalculation" ? params?.scope === "all" ? "recalculate_all" : "recompute_dirty" : RENAME[command_id] ?? (PASSTHRU.has(command_id) ? command_id : null);
     if (!method) throw new Error(`unsupported command: ${command_id}`);
     const kw = { ...params ?? {} };
+    if (method === "recompute_dirty") {
+      delete kw.scope;
+      kw.trigger = kw.trigger ?? "user";
+      kw.return_values = false;
+    }
     if (kw.row_dims && !kw.row_dim_ids) {
       kw.row_dim_ids = kw.row_dims;
       delete kw.row_dims;
@@ -1149,18 +1396,28 @@ function createEngineSession(om, hooks) {
     zrpc,
     rpcResult,
     async query(queryId, params) {
-      const q = QUERIES[queryId];
-      if (!q) throw new Error(`unsupported query: ${queryId}`);
-      return q(params || {});
+      inflightUserRpc++;
+      try {
+        const q = QUERIES[queryId];
+        if (!q) throw new Error(`unsupported query: ${queryId}`);
+        return await q(params || {});
+      } finally {
+        inflightUserRpc--;
+      }
     },
     async command(commandId, params) {
-      const r = await handleCommand(commandId, params || {});
-      hooks.onEvent(`command.${commandId}.succeeded`, { command_id: commandId });
-      for (const t of eventTopicsFor(commandId)) hooks.onEvent(t, { command_id: commandId });
-      const engineEvents = r?._events;
-      if (Array.isArray(engineEvents) && engineEvents.length)
-        log2(`engine events[${engineEvents.length}]: ${engineEvents.map((e) => e?.event_id).join(",")}`);
-      return "data" in r ? r.data : r;
+      inflightUserRpc++;
+      try {
+        const r = await handleCommand(commandId, params || {});
+        hooks.onEvent(`command.${commandId}.succeeded`, { command_id: commandId });
+        for (const t of eventTopicsFor(commandId)) hooks.onEvent(t, { command_id: commandId });
+        const engineEvents = r?._events;
+        if (Array.isArray(engineEvents) && engineEvents.length)
+          log2(`engine events[${engineEvents.length}]: ${engineEvents.map((e) => e?.event_id).join(",")}`);
+        return "data" in r ? r.data : r;
+      } finally {
+        inflightUserRpc--;
+      }
     }
   };
 }
@@ -1182,7 +1439,18 @@ async function main() {
   const { wasmPath, stateBytes, scratchBytes } = import_worker_threads.workerData;
   const om = await createOmEngine(
     new Uint8Array(fs.readFileSync(wasmPath)),
-    (line) => console.error(`[om_engine] ${line}`)
+    (line) => console.error(`[om_engine] ${line}`),
+    // plan-20 P3: live progress pushes — omz_host_push hands the raw
+    // msgpack push payload mid-RPC; decode → event push to the host.
+    (payload) => {
+      if (globalThis.__omQuietRpc) return;
+      try {
+        const v = decode(payload);
+        if (v && typeof v === "object" && v.progress)
+          import_worker_threads.parentPort.postMessage({ event: { topic: "event.engine.progress", data: v.progress } });
+      } catch {
+      }
+    }
   );
   om.serverCreate(stateBytes ?? 8 << 20, scratchBytes ?? 2 << 20);
   const session = createEngineSession(om, {
@@ -1191,7 +1459,12 @@ async function main() {
     },
     loadWorkspaceBytes: async (p) => new Uint8Array(fs.readFileSync(p)),
     onEvent: (topic, data) => import_worker_threads.parentPort.postMessage({ event: { topic, data } }),
+    // Reply-buffer push frames (native path + wasm end-of-call copy) —
+    // same event; consumers render the latest value so dups are fine.
+    onProgress: (p) => import_worker_threads.parentPort.postMessage({ event: { topic: "event.engine.progress", data: p } }),
     log
+  });
+  await session.zrpc("set_recalc_mechanism", { mechanism: "auto" }).catch(() => {
   });
   const serialize = createSerializer();
   const sessionId = `embedded-${Date.now().toString(36)}`;

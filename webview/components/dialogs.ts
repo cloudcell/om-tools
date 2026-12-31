@@ -218,22 +218,36 @@ export function alertDialog(title: string, message: string, image?: string, link
   });
 }
 
+/** The diagnostics-report floating panel (textExportDialog's host). One at a
+ *  time — a new report replaces the open one. */
+let exportPanel: HTMLElement | null = null;
+
 /** Last-resort text export: the full text in a readonly textarea plus
  *  Download and Copy buttons — for environments where no save path worked
  *  (embedded browsers that block file writes, transports without saveTextFile).
  *  `note` overrides the explanatory line (e.g. when a download already fired
- *  but may have been swallowed by the embedder). */
+ *  but may have been swallowed by the embedder).
+ *
+ *  Non-modal on purpose: a diagnostics report is read alongside the app, so the
+ *  panel floats above everything (z above the modal overlay) and only an
+ *  explicit Close/Escape dismisses it — clicks elsewhere keep working and must
+ *  never hide it. The title bar drags it out of the way. */
 export function textExportDialog(title: string, text: string, fileName: string, note?: string): Promise<void> {
   return new Promise((resolve) => {
-    const ov = ensureOverlay();
-    clear(ov);
+    exportPanel?.remove();
 
     const dlg = el("div", { class: "dlg", style: {
+      position: "fixed", top: "12vh", left: "50%", transform: "translateX(-50%)",
+      zIndex: "100001",
       background: "var(--popup-bg)", borderRadius: "10px", padding: "20px",
       minWidth: "480px", maxWidth: "720px", maxHeight: "80vh", display: "flex", flexDirection: "column",
       boxShadow: "var(--dlg-shadow)", fontFamily: "-apple-system, system-ui, sans-serif",
     } }) as HTMLElement;
-    dlg.appendChild(el("div", { style: { fontSize: "13px", fontWeight: "600", marginBottom: "6px", color: "var(--dlg-title)" } }, [title]));
+    const titleBar = el("div", { style: {
+      fontSize: "13px", fontWeight: "600", marginBottom: "6px", color: "var(--dlg-title)",
+      cursor: "move", userSelect: "none",
+    } }, [title]);
+    dlg.appendChild(titleBar);
     dlg.appendChild(el("div", { class: "muted", style: { fontSize: "12px", marginBottom: "10px", lineHeight: "1.45" } },
       [note ?? `No save location is available here — copy the text below, or try Download to save it as ${fileName}.`]));
 
@@ -263,7 +277,31 @@ export function textExportDialog(title: string, text: string, fileName: string, 
     btnRow.appendChild(copyBtn);
     btnRow.appendChild(closeBtn);
     dlg.appendChild(btnRow);
-    ov.appendChild(dlg);
+    exportPanel = dlg;
+    document.body.appendChild(dlg);
+
+    // Title-bar drag — a floating window the user can park anywhere.
+    titleBar.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const rect = dlg.getBoundingClientRect();
+      const dx = e.clientX - rect.left, dy = e.clientY - rect.top;
+      dlg.style.left = `${rect.left}px`;
+      dlg.style.top = `${rect.top}px`;
+      dlg.style.transform = "none";
+      titleBar.setPointerCapture(e.pointerId);
+      const move = (ev: PointerEvent) => {
+        dlg.style.left = `${Math.max(0, Math.min(window.innerWidth - 80, ev.clientX - dx))}px`;
+        dlg.style.top = `${Math.max(0, Math.min(window.innerHeight - 40, ev.clientY - dy))}px`;
+      };
+      const up = () => {
+        titleBar.removeEventListener("pointermove", move);
+        titleBar.removeEventListener("pointerup", up);
+        titleBar.removeEventListener("pointercancel", up);
+      };
+      titleBar.addEventListener("pointermove", move);
+      titleBar.addEventListener("pointerup", up);
+      titleBar.addEventListener("pointercancel", up);
+    });
 
     dlBtn.addEventListener("click", () => {
       const url = URL.createObjectURL(new Blob([text], { type: "application/octet-stream" }));
@@ -278,12 +316,11 @@ export function textExportDialog(title: string, text: string, fileName: string, 
       if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(text).then(didCopy, () => { ta.select(); document.execCommand("copy"); didCopy(); });
       else { ta.select(); document.execCommand("copy"); didCopy(); }
     });
-    const done = () => { closeOverlay(); resolve(); };
+    const done = () => { if (exportPanel === dlg) exportPanel = null; dlg.remove(); resolve(); };
     closeBtn.addEventListener("click", done);
     dlg.addEventListener("keydown", (e) => {
       if (e.key === "Escape") { e.preventDefault(); done(); }
     });
-    ov.addEventListener("click", (e) => { if (e.target === ov) done(); });
     closeBtn.focus();
   });
 }
@@ -780,6 +817,19 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
     dlg.appendChild(el("div", { style: { fontSize: "11px", color: "var(--text-label)", marginBottom: "16px" } },
       ["how many items the FLOW panel lists in each direction per cell before flagging the trace truncated"]));
 
+    // — Saving —
+    dlg.appendChild(el("div", { style: { fontSize: "11px", fontWeight: "600", color: "var(--text-label)", textTransform: "uppercase", letterSpacing: "0.4px", marginBottom: "8px" } }, ["Saving"]));
+    const omzCb = document.createElement("input");
+    omzCb.type = "checkbox"; omzCb.checked = current.omzIncludeDerivedValues;
+    const omzDefault = el("span", { style: { fontSize: "11px", color: "var(--text-label)", marginLeft: "auto" } },
+      [`default: ${DEFAULT_OPTIONS.omzIncludeDerivedValues ? "on" : "off"}`]);
+    dlg.appendChild(el("label", { style: { display: "flex", gap: "6px", alignItems: "center", fontSize: "13px", marginBottom: "16px", cursor: "pointer" } }, [
+      omzCb,
+      document.createTextNode("Store computed values in .omz bundles"),
+      el("span", { style: { fontSize: "11px", color: "var(--text-label)" } }, ["faster reopen, larger file"]),
+      omzDefault,
+    ]));
+
     // — Buttons —
     const btnRow = el("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px" } }) as HTMLElement;
     const resetBtn = el("button", { style: {
@@ -810,6 +860,7 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
       tipsCb.checked = DEFAULT_OPTIONS.showTips;
       nameSelect.value = DEFAULT_OPTIONS.newItemNaming;
       traceIn.value = String(DEFAULT_OPTIONS.flowTraceLimit);
+      omzCb.checked = DEFAULT_OPTIONS.omzIncludeDerivedValues;
       for (const k of Object.keys(markPicked) as MarkColorKey[]) delete markPicked[k];
       for (const { btns, customIn } of markRows) {
         for (const b of btns) b.dataset.sel = btns.indexOf(b) === 0 ? "1" : "0";
@@ -829,7 +880,7 @@ export function optionsDialog(current: Required<UiOptions>, onResetTips?: () => 
     const done = (v: { options: UiOptions; calculationMode: "automatic" | "manual" } | null) => { closeOverlay(); resolve(v); };
     cancelBtn.addEventListener("click", () => done(null));
     okBtn.addEventListener("click", () => done({
-      options: { markHardvalues: hvCb.checked, shadeSelectedRule: srCb.checked, aggregateSign: signSelect.value, assistant: aiCb.checked, docking: dockCb.checked, advancedPanels: advCb.checked, showTips: tipsCb.checked, newItemNaming: nameSelect.value, markColors: { ...markPicked }, flowTraceLimit: Math.min(500, Math.max(1, Math.floor(Number(traceIn.value)) || DEFAULT_OPTIONS.flowTraceLimit)) },
+      options: { markHardvalues: hvCb.checked, shadeSelectedRule: srCb.checked, aggregateSign: signSelect.value, assistant: aiCb.checked, docking: dockCb.checked, advancedPanels: advCb.checked, showTips: tipsCb.checked, newItemNaming: nameSelect.value, markColors: { ...markPicked }, flowTraceLimit: Math.min(500, Math.max(1, Math.floor(Number(traceIn.value)) || DEFAULT_OPTIONS.flowTraceLimit)), omzIncludeDerivedValues: omzCb.checked },
       calculationMode: manualRb.checked ? "manual" : "automatic",
     }));
     dlg.addEventListener("keydown", (e) => {
