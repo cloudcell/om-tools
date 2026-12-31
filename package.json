@@ -424,6 +424,7 @@
     "test:analytics": "esbuild ./tools/analytics-check.ts --bundle --platform=node --format=cjs --alias:posthog-js=./tools/posthog-stub.ts --outfile=dist/analytics-check.js && node dist/analytics-check.js && esbuild ./tools/analytics-check-vscode.ts --bundle --platform=node --format=cjs --alias:posthog-js=./tools/posthog-stub.ts --outfile=dist/analytics-check-vscode.js && node dist/analytics-check-vscode.js",
     "test:formatpipeline": "esbuild ./tools/formatpipeline-check.ts --bundle --platform=node --format=cjs --alias:@om/channel-rle=${OM_TS_RUNTIME_DIR:-../om-runtime-ts}/src/channelRle.ts --outfile=dist/formatpipeline-check.js && node dist/formatpipeline-check.js",
     "test:rescache": "esbuild ./tools/rescache-check.ts --bundle --platform=node --format=cjs --outfile=dist/rescache-check.js && node dist/rescache-check.js",
+    "test:pagesel": "esbuild ./tools/pagesel-check.ts --bundle --platform=node --format=cjs --alias:@om/engine-session=${OM_TS_RUNTIME_DIR:-../om-runtime-ts}/src/engineSession.ts --alias:@om/msgpack=${OM_TS_RUNTIME_DIR:-../om-runtime-ts}/src/msgpack.ts --outfile=dist/pagesel-check.js && node dist/pagesel-check.js",
     "bench:format": "esbuild ./webview/formatting.bench.ts --bundle --platform=node --format=cjs --outfile=dist/formatting.bench.js && node --expose-gc dist/formatting.bench.js"
   },
   "devDependencies": {
