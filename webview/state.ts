@@ -323,7 +323,7 @@ export class Store {
     // A throwing subscriber must not starve the rest — or unwind into a caller
     // mid-gesture (a drag's update→set→apply→notify chain dies with it).
     for (const l of [...this.listeners]) {
-      try { l(); } catch (e) { console.error("notify subscriber failed", e); }
+      try { l(); } catch (e) { console.error("[state] notify subscriber failed", e); }
     }
     this.notifyReason = null;
   }
@@ -402,7 +402,7 @@ export class Store {
   }
   emitUiEvent(name: string) {
     for (const l of [...this.uiEventListeners]) {
-      try { l(name); } catch (e) { console.error("uiEvent subscriber failed", e); }
+      try { l(name); } catch (e) { console.error("[state] uiEvent subscriber failed", e); }
     }
   }
 
@@ -703,7 +703,7 @@ export class Store {
           if (ps?.item_id) pageSel[dimId] = ps.item_id;
         } catch (e) {
           // Non-fatal: grid data still uses the view's server-side selection; only the page chip label may be stale.
-          console.error(`page_selection failed for dim ${dimId}`, e);
+          console.error(`[state] page_selection failed for dim ${dimId}`, e);
         }
       }));
       const rk = (await this.api.viewRowKeys(viewId)).keys;
@@ -903,7 +903,7 @@ export class Store {
         // keeps its sparse cells and offers a retry affordance.
         const vs = this.state.viewStates[viewId];
         if (vs?.cells === cells) { vs.fillError = true; this.notify(); }
-        console.error("loadView banded cell_range failed", e);
+        console.error("[state] loadView banded cell_range failed", e);
       });
       await this.refreshRules();
       this.updateSelectionStats();
@@ -912,7 +912,7 @@ export class Store {
       this.state.viewStates[viewId] = { ...this.state.viewStates[viewId]!, loading: false };
       this.syncViewMirror();
       this.notify();
-      console.error("loadView failed", e);
+      console.error("[state] loadView failed", e);
     }
   }
 
@@ -1277,7 +1277,7 @@ export class Store {
         await this.api.moveViewDimension(v.viewId, dimId, dest, index);
         this.markDirty();
         await this.loadView(v.viewId);
-      } catch (e: any) { console.error("moveDimension failed", e); await alertDialog("Move dimension failed", e?.message || String(e)); }
+      } catch (e: any) { console.error("[state] moveDimension failed", e); await alertDialog("Move dimension failed", e?.message || String(e)); }
     });
   }
 
@@ -1291,7 +1291,7 @@ export class Store {
         // No notify() here: it would repaint the grid with the OLD slice's
         // cells first. loadView notifies once, with the new values.
         await this.loadView(v.viewId);
-      } catch (e: any) { console.error("setPageItem failed", e); }
+      } catch (e: any) { console.error("[state] setPageItem failed", e); }
     });
   }
 

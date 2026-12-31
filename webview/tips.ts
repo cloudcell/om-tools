@@ -147,7 +147,7 @@ export class TipManager {
     const rb = this.store.api.loadUiState()?.tips?.seen;
     if (!this.warned && (!Array.isArray(rb) || rb.length !== seen.length)) {
       this.warned = true;
-      console.warn("tips: seen-state could not be persisted — tips reset when this session ends");
+      console.warn("[tips] seen-state could not be persisted — tips reset when this session ends");
     }
   }
 

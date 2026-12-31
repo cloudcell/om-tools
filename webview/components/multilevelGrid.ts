@@ -1230,13 +1230,13 @@ export class MultilevelGrid {
         const w = this.colWidths[i];
         if (w == null) continue;
         v.colWidths[i] = w;
-        this.store.api.setViewColWidth(v.viewId, i, w).catch((e) => console.error("set_view_col_width failed", e));
+        this.store.api.setViewColWidth(v.viewId, i, w).catch((e) => console.error("[renderDataCells] set_view_col_width failed", e));
       }
     } else {
       const w = this.rowLevelWidths[st.index];
       if (w == null) return;
       v.rowHeaderWidths[st.index] = w;
-      this.store.api.setViewRowHeaderWidth(v.viewId, st.index, w).catch((e) => console.error("set_view_row_header_width failed", e));
+      this.store.api.setViewRowHeaderWidth(v.viewId, st.index, w).catch((e) => console.error("[renderDataCells] set_view_row_header_width failed", e));
     }
     this.store.markDirty();
   }
@@ -1814,7 +1814,7 @@ export class MultilevelGrid {
     const v = this.store.viewOf(this.gid)!;
     this.selDataLayer = layer;
     if (!this.cells || !this.cells.length) {
-      console.warn("[renderDataCells] no cells data", { cells: this.cells, cellRowMap: this.cellRowMap, cellColMap: this.cellColMap });
+      console.debug("[renderDataCells] no cells data", { cells: this.cells, cellRowMap: this.cellRowMap, cellColMap: this.cellColMap });
     }
     const gen = ++this.dataLayerGen;
     this.missCellWarned = false;
@@ -1896,7 +1896,7 @@ export class MultilevelGrid {
           // continuous) and fill on the repaint.
           if (!this.missCellWarned) {
             this.missCellWarned = true;
-            console.warn("[renderDataCells] no cell at", r, c, "cellR:", cellR, "cellC:", cellC, "total cells:", this.cells?.length);
+            console.debug("[renderDataCells] no cell at", r, c, "cellR:", cellR, "cellC:", cellC, "total cells:", this.cells?.length);
           }
           const cellEl = el("div", { class: "ml-cell empty", style: {
             position: "absolute", left: x + "px", top: y + "px",
