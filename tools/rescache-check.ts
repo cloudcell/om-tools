@@ -138,6 +138,9 @@ async function main() {
   ok(entry1?.revision === 5, "fill 1: cache entry tagged at revision 5");
 
   // ── fill 2: re-activation at the same revision — values-only + replay ──
+  // plan-27: defeat the matrix cache so this fill exercises the
+  // fmtResCache-only path (a bandCache hit now skips the fill entirely).
+  (store as any).bandCache.clear();
   rangeCalls.length = 0;
   const preSummary = summaryCalls;
   await store.loadView("v1");

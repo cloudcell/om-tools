@@ -1,8 +1,8 @@
 import { OmApi, DimSummary, DimDetail, CubeSummary, ViewSummary, ViewDetail, CellRangeDTO, RuleDTO, WorkspaceSummary, CellDTO } from "./api";
 import { mark as rpcMark, measure as rpcMeasure } from "./rpcStats";
 import { formatCellValue } from "./formatting";
-import { FMT_PIPELINE, FormatTable, GRID_FORMAT_CHANNELS, GRID_PAINT_CHANNELS, mergeChannels, mergeChannelsRuns, ResolutionCache, FMT_NO_XF } from "./formatPipeline";
-import type { ResolutionEntry } from "./formatPipeline";
+import { FMT_PIPELINE, FormatTable, GRID_FORMAT_CHANNELS, GRID_PAINT_CHANNELS, mergeChannels, mergeChannelsRuns, ResolutionCache, BandCache, FMT_NO_XF } from "./formatPipeline";
+import type { ResolutionEntry, BandEntry } from "./formatPipeline";
 import { alertDialog, confirmDialog } from "./components/dialogs";
 import { newItemName } from "./itemNames";
 import { applyMarkColors } from "./markColors";
@@ -422,6 +422,11 @@ export class Store {
    *  table — both are cleared together on workspace load / runtime swap
    *  (the engine's revision counter resets there too). */
   private fmtResCache = new ResolutionCache();
+  /** plan-27 S1: per-view completed-matrix cache — the value-level twin of
+   *  fmtResCache; a warm tab switch installs cells outright (zero
+   *  evaluate_cells). Global cell budget + revision/epoch gating live in
+   *  BandCache; cleared on load/runtime-replace and on undo/redo. */
+  private bandCache = new BandCache();
   /** plan-22 F1-fallback: while true, band fills request channel-packed
    *  cell_range. A successful packed reply lacking the `channels` key means
    *  the backend ignored the params (stock python runtime) — pin false for
@@ -644,7 +649,7 @@ export class Store {
       }
     }
     for (const id of Object.keys(this.state.viewStates)) {
-      if (!this.groupForView(id)) { delete this.state.viewStates[id]; changed = true; }
+      if (!this.groupForView(id)) { delete this.state.viewStates[id]; this.bandCache.evictView(id); changed = true; }
     }
     if (!changed) return;
     this.syncViewMirror();
@@ -719,6 +724,11 @@ export class Store {
       }));
       const rk = (await this.api.viewRowKeys(viewId)).keys;
       const ck = (await this.api.viewColKeys(viewId)).keys;
+      // Visual->data key equality — also the bandCache hit guard (r2-M1:
+      // same shape/different membership under an unchanged revision would
+      // silently serve wrong values).
+      const sameKeys = (a: string[][] | undefined, b: string[][] | undefined) =>
+        !!a && !!b && a.length === b.length && a.every((k, i) => k.length === b[i].length && k.every((p, j) => p === b[i][j]));
       // plan-25 D4 piece 3: a cached resolution map for this (viewId, page
       // selection) lets the whole fill run values-only when the workspace
       // revision still matches. The cache peek decides whether the extra
@@ -727,7 +737,14 @@ export class Store {
       const pageSelKey = JSON.stringify(detail.page_dim_ids.map((d) => [d, pageSel[d] ?? null]));
       const fmtCand = FMT_PIPELINE.enabled && !this.formatTable.saturated
         ? this.fmtResCache.peek(viewId, pageSelKey) : null;
-      const revP = fmtCand
+      // plan-27 S1: the value-level cache — a hit installs the completed
+      // matrix (values + merged channel paints) and skips winP + the
+      // banded fill. The completeness gate keeps a pageSelection-query
+      // failure from persisting a mislabeled entry (zf-0057: a missing
+      // page dim resolves differently per backend handler).
+      const pageSelComplete = detail.page_dim_ids.every((d) => pageSel[d] != null);
+      const bandCand = pageSelComplete ? this.bandCache.peek(viewId, pageSelKey) : null;
+      const revP = fmtCand || bandCand
         ? this.api.workspaceSummary().then((s) => s).catch(() => null)
         : null;
       // Batched whole-axis header queries — one RPC per axis. Old engines
@@ -747,14 +764,21 @@ export class Store {
       // cached xfId map. The entry's xf length double-guards the key-space
       // shape (revision covers semantic changes; shape equality is cheap).
       let fmtEntry: ResolutionEntry | null = null;
+      let bandEntry: BandEntry | null = null;
       let liveRev: number | null = null;
-      if (fmtCand && revP) {
+      if ((fmtCand || bandCand) && revP) {
         const ws = await revP;
         liveRev = typeof ws?.eval_workspace_revision === "number" ? ws.eval_workspace_revision : null;
         fmtEntry = liveRev != null ? this.fmtResCache.get(viewId, pageSelKey, liveRev) : null;
         if (fmtEntry && fmtEntry.xf.length !== rk.length * ck.length) fmtEntry = null;
+        // r3-M1: a failed/absent probe fails SOFT (entry survives) — never
+        // feed null into get's eager-drop.
+        bandEntry = liveRev != null ? this.bandCache.get(viewId, pageSelKey, liveRev) : null;
+        if (bandEntry && !(sameKeys(bandEntry.rk, rk) && sameKeys(bandEntry.ck, ck)
+          && bandEntry.cells.length === rk.length * ck.length)) bandEntry = null;
       }
       let fmtHit = fmtEntry != null;
+      const bandHit = bandEntry != null;
       // firstCells packs GRID_PAINT_CHANNELS too (the plan-22 preserved
       // option — ~+100ms first-touch for a formatted first paint). Without
       // it the window painted raw, then the anchor band's channels
@@ -764,7 +788,9 @@ export class Store {
       // hit channels are skipped entirely (values-only) — the cached xfId
       // map replays instead.
       const wantChannels = this.packing && !fmtHit ? GRID_PAINT_CHANNELS : null;
-      const winP = rk.length && ck.length
+      // plan-27 S1: on a bandCache hit winP itself is a ~200ms
+      // evaluate_cells — the hit decision lands BEFORE it issues.
+      const winP = !bandHit && rk.length && ck.length
         ? this.api.cellRange(viewId, rk.slice(0, winRows), ck.slice(0, winCols), {
             channels: wantChannels,
             channels_rle: wantChannels != null && FMT_PIPELINE.enabled,
@@ -786,6 +812,11 @@ export class Store {
       // mutations can only make the entry miss, never hit stale).
       let fmtRec: { xf: Uint32Array; stride: number } | null = null;
       let fmtRev = -1;
+      // plan-27: the matrix's revision tag — minimum contributor across
+      // firstCells and each band (FMT_PIPELINE-independent; a lower tag can
+      // only make a future get miss, never hit stale).
+      let fillRev = typeof firstCells?.eval_workspace_revision === "number"
+        ? firstCells.eval_workspace_revision : -1;
       if (!fmtHit && FMT_PIPELINE.enabled && !this.formatTable.saturated
         && typeof firstCells?.eval_workspace_revision === "number") {
         fmtRev = firstCells.eval_workspace_revision;
@@ -804,11 +835,16 @@ export class Store {
             arr[i * ck.length + j] = firstCells.cells[i * winCols + j];
         cells = { ...firstCells, cells: arr };
       }
+      // plan-27 S1 hit: install the cached matrix as the viewState's cells.
+      // The .slice() detaches the cache from live edits — post-install
+      // writes into viewStates[].cells must never reach the entry (r1-M1).
+      if (bandEntry)
+        cells = { view_id: viewId, cube_id: detail.cube_id, row_start: 0, col_start: 0,
+          row_end: rk.length, col_end: ck.length, cells: bandEntry.cells.slice() as CellDTO[],
+          row_keys: rk, col_keys: ck };
       const prev = this.state.viewStates[viewId];
       // Visual->data maps survive a reload only while the key space is identical;
       // a regrouped/reordered axis rebuilds them on the grid's next render.
-      const sameKeys = (a: string[][] | undefined, b: string[][] | undefined) =>
-        !!a && !!b && a.length === b.length && a.every((k, i) => k.length === b[i].length && k.every((p, j) => p === b[i][j]));
       const keepMaps = !!(prev && prev.viewId === viewId && sameKeys(rk, prev.rowKeys) && sameKeys(ck, prev.colKeys));
       const visRows = keepMaps ? (prev!.cellRowMap?.length ?? rk.length) : rk.length;
       const visCols = keepMaps ? (prev!.cellColMap?.length ?? ck.length) : ck.length;
@@ -853,7 +889,9 @@ export class Store {
       // Guarded against a newer loadView having replaced cells meanwhile.
       // __omBandedFill pauses backend prewarm slices so they never steal
       // engine time between user-facing bands (plan-21 P1).
-      if (cells) (async () => {
+      // plan-27: a bandCache hit installs the completed matrix outright —
+      // no fill runs (fmtRev/fmtFlipped moot on this path).
+      if (cells && !bandEntry) (async () => {
         const w = window as any;
         w.__omBandedFill = (w.__omBandedFill ?? 0) + 1;
         try {
@@ -914,6 +952,10 @@ export class Store {
             const band = (await req()) ?? (await req()); // one retry before surrender
             if (band == null) { failed.push([r0, n]); continue; }
             if (this.state.viewStates[viewId]?.cells !== cells) return;
+            // plan-27: minimum-contributor tag for the matrix cache.
+            if (typeof band.eval_workspace_revision === "number"
+              && (fillRev < 0 || band.eval_workspace_revision < fillRev))
+              fillRev = band.eval_workspace_revision;
             // piece 3 flip-check: the workspace revision moved mid-fill —
             // the cached map replayed so far is stale. Drop the entry,
             // re-request this band with channels, and let the tail's
@@ -984,6 +1026,17 @@ export class Store {
             if (complete)
               this.fmtResCache.put(viewId, pageSelKey, { revision: fmtRev, xf: fmtRec.xf });
           }
+          // plan-27 S1 store: the completed matrix — values + merged
+          // paints — under the fill's minimum contributor tag. Gate (r2-V5,
+          // deliberately NOT fmtRec's): every band wrote in BOTH modes AND
+          // channels landed (packing bands merge their own; the fallback's
+          // full snapshot must have succeeded) AND no mid-fill flip AND a
+          // fully-specified selection key. The .slice() snapshot detaches
+          // the entry from the live array (r1-M1 — edit echoes, session
+          // applies and optimistic writes must never corrupt it).
+          if (pageSelComplete && !fmtFlipped && fillRev >= 0
+            && failed.length === 0 && (this.packing || fmtSnapOk))
+            this.bandCache.put(viewId, pageSelKey, { revision: fillRev, cells: arr.slice(), rk, ck });
           const vs = this.state.viewStates[viewId];
           if (vs) vs.fillError = failed.length > 0;
           if (this.state.viewStates[viewId]?.cells !== cells) return;
@@ -1103,7 +1156,7 @@ export class Store {
     if (idx < 0) return;
     g.tabs.splice(idx, 1);
     if (g.activeTab === viewId) { g.activeTab = g.tabs[Math.max(0, idx - 1)]?.viewId ?? null; this.clearRuleSelection(g); }
-    if (!this.groupForView(viewId)) delete this.state.viewStates[viewId];
+    if (!this.groupForView(viewId)) { delete this.state.viewStates[viewId]; this.bandCache.evictView(viewId); }
     const emptied = g.tabs.length === 0 && this.state.viewGroups.length > 1;
     if (emptied) this.removeGroup(gid);
     this.syncViewMirror();
@@ -2143,6 +2196,13 @@ export class Store {
       try {
         const r: any = await (kind === "undo" ? this.api.undo() : this.api.redo());
         if (r?.changed === false) { await this.refreshUndoState(); return; }
+        // plan-27 (G3 hole): eval_workspace_revision is non-monotonic
+        // across snapshot-undo — a cached entry's tag can collide with the
+        // reset counter. Both caches die BEFORE any view reloads
+        // (refreshModel→syncTabsWithViews can reload a pruned activeTab);
+        // fmtResCache shares the same latent hole.
+        this.fmtResCache.clear();
+        this.bandCache.clear();
         this.markDirty();
         await this.refreshModel();
         await this.refreshUndoState();
@@ -2272,6 +2332,7 @@ export class Store {
     // could collide with old revision tags, and their xfIds bind to the old
     // table. Drop both unconditionally (also covers the !stale path).
     this.fmtResCache.clear();
+    this.bandCache.clear(); // plan-27: same reason — the new runtime's counter restarts
     this.formatTable = new FormatTable();
     const stale = this.state.openTabs.length > 0 || this.state.activeView !== null || this.state.filePath !== null || this.state.dirty;
     if (!stale) { await this.refreshModel(); return; }
@@ -2288,6 +2349,7 @@ export class Store {
     this.packing = true; // new workspace/session — re-detect packing lazily
     this.formatTable = new FormatTable(); // workspace-scoped — xfIds must not cross a load
     this.fmtResCache.clear(); // piece 3 — the revision counter resets to 0 on load; cached maps die with their table
+    this.bandCache.clear(); // plan-27 — same edge: keys and revisions die with the workspace
     this.viewPrefsByView = {};
     this.pendingSessionViews = null;
     this.problemCubes.clear();

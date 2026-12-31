@@ -606,3 +606,110 @@ export class ResolutionCache {
 
     clear(): void { this.byView.clear(); }
 }
+
+/** plan-27 S1 — per-view, page-selection-keyed cache of the COMPLETED
+ *  cells matrix (values + merged channel paints): the value-level twin of
+ *  ResolutionCache. A warm tab re-open installs the matrix outright —
+ *  zero evaluate_cells. Same freshness contract: entry.revision must
+ *  equal the live eval_workspace_revision, plus a key-CONTENT guard
+ *  (sameKeys on stored rk/ck) at the call site.
+ *
+ *  Two differences (S2): entries are big (rk×ck CellDTOs), so retention
+ *  is bounded by a GLOBAL cell budget across all views via an
+ *  insertion-ordered global LRU (globalLru: "viewId\0selKey", MRU at
+ *  tail); a whole view's entries drop on close (evictView); a single
+ *  entry over budget is never stored (debug-logged once). Callers store
+ *  and install .slice() copies — the cached array must never be the live
+ *  viewStates[].cells (post-fill writes would corrupt it). */
+export interface BandEntry {
+    revision: number;
+    cells: (CellDTO | undefined)[];
+    rk: string[][];
+    ck: string[][];
+}
+
+export class BandCache {
+    private byView = new Map<string, Map<string, BandEntry>>();
+    private globalLru = new Map<string, [string, string]>();
+    private cellsTotal = 0;
+    private loggedOverBudget = false;
+
+    constructor(private readonly cellBudget = 262144, private readonly lru = 8) {}
+
+    /** Candidate lookup without the revision gate — lets the caller decide
+     *  whether probing the live revision is worth an extra RPC. */
+    peek(viewId: string, selKey: string): BandEntry | null {
+        return this.byView.get(viewId)?.get(selKey) ?? null;
+    }
+
+    /** Revision-gated hit; a stale entry is dropped eagerly (it can never
+     *  hit again under a monotonic counter — undo-reduction is handled by
+     *  the caller's stepHistory clear, not this gate). */
+    get(viewId: string, selKey: string, revision: number): BandEntry | null {
+        const pv = this.byView.get(viewId);
+        const e = pv?.get(selKey);
+        if (!pv || !e) return null;
+        if (e.revision !== revision) { this.drop(pv, viewId, selKey, e); return null; }
+        this.touch(viewId, selKey, pv, e);
+        return e;
+    }
+
+    put(viewId: string, selKey: string, entry: BandEntry): void {
+        if (entry.cells.length > this.cellBudget) {
+            if (!this.loggedOverBudget) {
+                this.loggedOverBudget = true;
+                console.debug("[bandCache] entry over cell budget — not cached", { viewId, cells: entry.cells.length, budget: this.cellBudget });
+            }
+            return;
+        }
+        let pv = this.byView.get(viewId);
+        if (!pv) { pv = new Map(); this.byView.set(viewId, pv); }
+        const old = pv.get(selKey);
+        if (old) this.drop(pv, viewId, selKey, old);
+        pv.set(selKey, entry);
+        this.cellsTotal += entry.cells.length;
+        this.touch(viewId, selKey, pv, entry);
+        while (pv.size > this.lru) {
+            const k = pv.keys().next().value!;
+            this.drop(pv, viewId, k, pv.get(k)!);
+        }
+        while (this.cellsTotal > this.cellBudget && this.globalLru.size) {
+            const [gk, [v, s]] = this.globalLru.entries().next().value!;
+            const epv = this.byView.get(v);
+            const ee = epv?.get(s);
+            if (epv && ee) this.drop(epv, v, s, ee); else this.globalLru.delete(gk);
+        }
+    }
+
+    delete(viewId: string, selKey: string): void {
+        const pv = this.byView.get(viewId);
+        const e = pv?.get(selKey);
+        if (pv && e) this.drop(pv, viewId, selKey, e);
+    }
+
+    /** Whole-view drop — view close / viewStates reap (closeViewTab,
+     *  syncTabsWithViews sweep). */
+    evictView(viewId: string): void {
+        const pv = this.byView.get(viewId);
+        if (!pv) return;
+        for (const [k, e] of pv) {
+            this.cellsTotal -= e.cells.length;
+            this.globalLru.delete(viewId + "\0" + k);
+        }
+        this.byView.delete(viewId);
+    }
+
+    clear(): void { this.byView.clear(); this.globalLru.clear(); this.cellsTotal = 0; }
+
+    private touch(viewId: string, selKey: string, pv: Map<string, BandEntry>, e: BandEntry): void {
+        pv.delete(selKey); pv.set(selKey, e);
+        const gk = viewId + "\0" + selKey;
+        this.globalLru.delete(gk); this.globalLru.set(gk, [viewId, selKey]);
+    }
+
+    private drop(pv: Map<string, BandEntry>, viewId: string, selKey: string, e: BandEntry): void {
+        pv.delete(selKey);
+        this.cellsTotal -= e.cells.length;
+        this.globalLru.delete(viewId + "\0" + selKey);
+    }
+}
