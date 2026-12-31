@@ -9,10 +9,10 @@
  * date/time/datetime/pattern render as str(value) — same as the Python MVP.
  *
  * Standards note: the preset kind+arg model is semantics-aligned with
- * ODF data styles — ISO/IEC 26300 (OpenDocument) Part 3 §16.29
+ * ODF data styles — ISO/IEC 26300-1:2015 (OpenDocument 1.2) §16.27
  * `number:*-style` elements (decimal-places, grouping, currency-symbol,
  * embedded-text). Surface syntax is ADR-0004, not ODF XML — when
- * extending kinds/args, borrow ODF §16.29 vocabulary and semantics
+ * extending kinds/args, borrow ODF data-style vocabulary and semantics
  * rather than inventing.
  */
 
