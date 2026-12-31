@@ -48,10 +48,10 @@ const DEFAULTS: Record<string, Record<string, string | number | boolean>> = {
     boolean: {}, date: {}, time: {}, datetime: {},
 };
 
-class FormatParseError extends Error {}
+export class FormatParseError extends Error {}
 
 /** Strip one outer matching quote pair (normalize_format_string). */
-function normalizeFormatString(raw: string): string {
+export function normalizeFormatString(raw: string): string {
     const stripped = String(raw ?? "").trim();
     if (!stripped) return stripped;
     const first = stripped[0], last = stripped[stripped.length - 1];
@@ -82,7 +82,7 @@ const VALID_BOOLEAN_STYLES = new Set(["true_false", "yes_no", "one_zero"]);
 const VALID_NEGATIVE_STYLES = new Set(["minus", "parentheses"]);
 const VALID_ZERO_STYLES = new Set(["normal", "dash"]);
 
-function parsePreset(text: string): FormatPreset {
+export function parsePreset(text: string): FormatPreset {
     text = text.trim();
     if (!text) throw new FormatParseError("empty format string");
     if (text === "general") return { kind: "general", args: {} };
@@ -168,7 +168,7 @@ function renderPreset(value: unknown, preset: FormatPreset): string {
 }
 
 /** _legacy_format_number — hardcoded fallback for unparseable patterns. */
-function legacyFormatNumber(value: unknown, pattern: string): string {
+export function legacyFormatNumber(value: unknown, pattern: string): string {
     let num: number;
     try { num = toFloat(value); } catch { return String(value); }
     switch (pattern) {
@@ -228,4 +228,152 @@ export function formatCellValue(value: unknown, fmt: CellFormats, kind: string):
         default:
             return v;
     }
+}
+
+// ---- Compiled presets (plan-25 D4 piece 1) ----
+//
+// Each distinct spec compiles ONCE into a monomorphic (value) => display
+// closure — normalize + parse + validate run at compile time, so the per-cell
+// cost is a function call with args folded in as captured constants (no
+// interpreter). The cache keys on the CANONICAL spec (kind + sorted args), so
+// surface variants (`decimals=2;group=true` vs `group=true;decimals=2`) share
+// one closure. `compileCellFormatter` composes the four @-format channels into
+// a record-level `(value, kind) => display` with formatCellValue semantics —
+// the parity suite asserts the two are output-identical.
+
+/** Canonical preset-spec key: parsed kind + sorted args. Unparseable raw
+ *  specs get a disjoint "r:" namespace (their render is the legacy fallback
+ *  anyway — every parseable spec renders identically under it). */
+export function canonicalPresetKey(rawSpec: string | null | undefined): string {
+    const spec = rawSpec == null ? "general" : String(rawSpec);
+    try {
+        const p = parsePreset(normalizeFormatString(spec));
+        const keys = Object.keys(p.args).sort();
+        return `p:${p.kind}(${keys.map((k) => `${k}=${String(p.args[k])}`).join(";")})`;
+    } catch {
+        return `r:${spec}`;
+    }
+}
+
+/** Compile one format_number spec to its straight-line closure. The returned
+ *  function reproduces formatNumberValue exactly, including the legacy
+ *  fallback for non-numeric input (FormatParseError → legacyFormatNumber). */
+function buildNumberFormatter(spec: string): (value: unknown) => string {
+    let preset: FormatPreset;
+    try {
+        preset = parsePreset(normalizeFormatString(spec));
+    } catch {
+        return (v) => legacyFormatNumber(v, spec);
+    }
+    const { kind, args } = preset;
+    let render: (v: unknown) => string;
+    switch (kind) {
+        case "general":
+            render = (v) => String(v);
+            break;
+        case "number": {
+            const d = typeof args.decimals === "number" ? args.decimals : 2;
+            const g = args.group === true;
+            const neg = String(args.negative ?? "minus"), zero = String(args.zero ?? "normal");
+            render = (v) => formatAmount(toFloat(v), d, g, neg, zero);
+            break;
+        }
+        case "currency": {
+            const code = args.code;
+            const d = typeof args.decimals === "number" ? args.decimals : 2;
+            const neg = String(args.negative ?? "minus"), zero = String(args.zero ?? "normal");
+            render = (v) => `${code} ${formatAmount(toFloat(v), d, true, neg, zero)}`;
+            break;
+        }
+        case "percent": {
+            const d = typeof args.decimals === "number" ? args.decimals : 0;
+            render = (v) => `${(toFloat(v) * 100).toFixed(d)}%`;
+            break;
+        }
+        case "scientific": {
+            const d = typeof args.decimals === "number" ? args.decimals : 2;
+            render = (v) => toFloat(v).toExponential(d).replace(/e([+-]?)(\d+)$/,
+                (_m, sign, digits) => `E${sign === "-" ? "-" : "+"}${String(digits).padStart(2, "0")}`);
+            break;
+        }
+        case "boolean": {
+            const style = String(args.style ?? "true_false");
+            render = (v) => {
+                const t = toFloat(v) !== 0;
+                switch (style) {
+                    case "true_false": return t ? "TRUE" : "FALSE";
+                    case "yes_no": return t ? "Yes" : "No";
+                    case "one_zero": return t ? "1" : "0";
+                    default: return String(v);
+                }
+            };
+            break;
+        }
+        default:
+            render = (v) => String(v); // date/time/datetime/pattern: deferred
+    }
+    return (v) => {
+        try {
+            return render(v);
+        } catch (e) {
+            if (e instanceof FormatParseError) return legacyFormatNumber(v, spec);
+            return String(v);
+        }
+    };
+}
+
+const compiledNumberCache = new Map<string, (value: unknown) => string>();
+const compiledTextCache = new Map<string, (v: string) => string>();
+
+export function compileNumberFormat(rawSpec: string | null | undefined): (value: unknown) => string {
+    const spec = rawSpec == null ? "general" : String(rawSpec);
+    const key = canonicalPresetKey(spec);
+    let fn = compiledNumberCache.get(key);
+    if (!fn) { fn = buildNumberFormatter(spec); compiledNumberCache.set(key, fn); }
+    return fn;
+}
+
+/** Compile one format_text spec (upper/lower/title/truncate:N masks). */
+export function compileTextFormat(rawSpec: string | null | undefined): (v: string) => string {
+    const spec = rawSpec == null ? "" : String(rawSpec);
+    let fn = compiledTextCache.get(spec);
+    if (fn) return fn;
+    if (!spec) fn = (v) => v;
+    else if (spec === "upper") fn = (v) => v.toUpperCase();
+    else if (spec === "lower") fn = (v) => v.toLowerCase();
+    else if (spec === "title") fn = (v) => v.replace(/\b\w/g, (c) => c.toUpperCase());
+    else if (spec.startsWith("truncate:")) {
+        const n = parseInt(spec.slice("truncate:".length), 10);
+        fn = Number.isNaN(n) ? (v) => v : (v) => (v.length > n ? v.slice(0, n) + "…" : v);
+    } else fn = (v) => v;
+    compiledTextCache.set(spec, fn);
+    return fn;
+}
+
+/** format_null resolves to a constant display per spec ("na"→"N/A",
+ *  "dash"→"—", anything else → ""). */
+export function nullDisplay(rawSpec: string | null | undefined): string {
+    const s = rawSpec ?? "";
+    if (s === "na") return "N/A";
+    if (s === "dash") return "—";
+    return "";
+}
+
+/** Compile the four @-format channels of one record into a single
+ *  (value, kind) => display_value closure — formatCellValue, specialized. */
+export function compileCellFormatter(fmt: CellFormats): (value: unknown, kind: string) => string {
+    const num = compileNumberFormat(fmt.format_number);
+    const txt = compileTextFormat(fmt.format_text);
+    const nul = nullDisplay(fmt.format_null);
+    const err = !!fmt.format_error;
+    return (value, kind) => {
+        if (value === null || value === undefined) return nul;
+        const v = String(value);
+        switch (kind) {
+            case "number": return num(value);
+            case "text": return txt(v);
+            case "error": return err ? `[${v}]` : v;
+            default: return v;
+        }
+    };
 }

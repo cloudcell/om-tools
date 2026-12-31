@@ -48,6 +48,10 @@ export interface CellDTO {
   /** `@`-channel format masks applied to display_value (om-core format_cell_value). */
   format_number?: string | null; format_text?: string | null;
   format_null?: string | null; format_error?: string | null;
+  /** plan-25 D4: interned-format id (u16) into the workspace FormatTable —
+   *  replaces the six per-cell string fields when the fmtrec pipeline merges
+   *  the cell's channels. 0 = default record. */
+  xfId?: number;
 }
 export interface CellRangeDTO {
   view_id: string; cube_id: string;

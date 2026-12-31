@@ -1,15 +1,13 @@
 import { OmApi, DimSummary, DimDetail, CubeSummary, ViewSummary, ViewDetail, CellRangeDTO, RuleDTO, WorkspaceSummary, CellDTO } from "./api";
 import { mark as rpcMark, measure as rpcMeasure } from "./rpcStats";
 import { formatCellValue } from "./formatting";
+import { FMT_PIPELINE, FormatTable, GRID_FORMAT_CHANNELS, GRID_PAINT_CHANNELS, mergeChannels } from "./formatPipeline";
 import { alertDialog, confirmDialog } from "./components/dialogs";
 import { newItemName } from "./itemNames";
 import { applyMarkColors } from "./markColors";
 import { DEFAULT_DOCK, DEFAULT_OPTIONS, unitGid, unitOfPanel, unitOfViews, unitPanel, type DockPanelId, type DockZoneId, type PaneUnit, type ToolPaneState, type UiLayout, type UiOptions, type WorkspaceAreaNode } from "../shared/messages";
 import { SESSION_SCHEMA, sessionModelKind, type SessionAreaNode, type SessionDescriptor, type SessionViewState } from "../shared/session";
 import { VIEWPREFS_SCHEMA, viewPrefsFromObject, type ViewPrefsDescriptor, type ViewPrefsView, type ViewPresentation } from "../shared/viewprefs";
-
-const GRID_FORMAT_CHANNELS = ["format_number", "format_text", "format_null", "format_error"];
-const GRID_PAINT_CHANNELS = ["fill", "font_color", ...GRID_FORMAT_CHANNELS];
 
 /** Viewport render-pipeline tunables (plan-22 F5) — the named home for the
  *  bounds loadView's fill chain relies on; no bare literals in that logic. */
@@ -411,6 +409,12 @@ export class Store {
   /** Views that last loaded all-blank — dedups the diagnostic warn per
    *  blank episode (cleared when the view returns non-blank). */
   private blankWarned = new Set<string>();
+  /** plan-25 D4: workspace-scoped interned format table — cells carry
+   *  `xfId` (u16) into it instead of the six per-cell format string fields.
+   *  Per-view state holds only the cell → xfId resolution; the table is
+   *  recreated on workspace load (fmtrecs are pure functions of spec
+   *  strings, so identical specs across cubes intern once). */
+  formatTable = new FormatTable();
   /** plan-22 F1-fallback: while true, band fills request channel-packed
    *  cell_range. A successful packed reply lacking the `channels` key means
    *  the backend ignored the params (stock python runtime) — pin false for
@@ -1253,6 +1257,17 @@ export class Store {
     try {
       const fmtChannels = GRID_FORMAT_CHANNELS;
       const chans = snap?.channels ?? {};
+      // plan-25 D4 piece 1: channels → fmtrec → xfId interning + compiled
+      // formatters (FMT_PIPELINE is the A/B flag — the naive path below
+      // stays as the parity-suite oracle and bench control).
+      if (FMT_PIPELINE.enabled) {
+        cells.cells.forEach((cell, i) => {
+          if (!cell) return;
+          const key = makeViewportCellKey(rk[Math.floor(i / ck.length)] ?? [], ck[i % ck.length] ?? []);
+          mergeChannels(this.formatTable, cell, chans, key);
+        });
+        return;
+      }
       const fills = chans.fill ?? {}, fonts = chans.font_color ?? {};
       cells.cells.forEach((cell, i) => {
         if (!cell) return;
@@ -2113,6 +2128,7 @@ export class Store {
     this.dimCache.clear();
     this.cubeCache.clear();
     this.packing = true; // new workspace/session — re-detect packing lazily
+    this.formatTable = new FormatTable(); // workspace-scoped — xfIds must not cross a load
     this.viewPrefsByView = {};
     this.pendingSessionViews = null;
     this.problemCubes.clear();

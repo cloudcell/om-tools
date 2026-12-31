@@ -5,6 +5,7 @@ import { CellDTO, DimDetail } from "../api";
 import { PivotBar } from "./pivotBar";
 import { inputDialog, confirmDialog, alertDialog, pickDialog } from "./dialogs";
 import { aggregateClassifier, classifyCellsForRule, type CellMark } from "../ruleMarks";
+import { paintCell, type CellPaint, type CellPaintCtx } from "../cellDecorators";
 
 // ---- Types ----
 interface AxisEntry {
@@ -394,6 +395,14 @@ export class MultilevelGrid {
   private selIndicatorEl: HTMLElement | null = null;
   private dataLayerGen = 0;
   private missCellWarned = false;
+  /** plan-25 D4: scratch for the decorator-registry paint path — the table
+   *  ref is read fresh per paint so a workspace reset can swap it. */
+  private paintCtxObj: CellPaintCtx = { table: null as any };
+  private paintScratch: CellPaint = {};
+  private paintCtx(): CellPaintCtx {
+    this.paintCtxObj.table = this.store.formatTable;
+    return this.paintCtxObj;
+  }
 
   // Editor
   private editor: HTMLInputElement | null = null;
@@ -1909,7 +1918,10 @@ export class MultilevelGrid {
         }
         const isSel = this.isCellSelected(r, c);
         const kind = cell.kind || "empty";
-        const disp = cell.display_value ?? "";
+        // plan-25 D4: paint-visible channels resolve through the decorator
+        // registry (xfId → FormatTable, legacy string props as fallback).
+        const paint = paintCell(cell, this.paintCtx(), this.paintScratch);
+        const disp = paint.text ?? "";
         const markHard = this.store.state.options.markHardvalues && cell.explain?.source === "override";
         const ruleMark = this.cellMarks?.[cellR * this.colKeys.length + cellC];
 
@@ -1930,8 +1942,8 @@ export class MultilevelGrid {
           paddingRight: (4 + (kind === "number" && disp.endsWith(" ") ? parenPadPx() : 0)) + "px",
           // Engine '@'-channel paint takes precedence over the hardcoded-cell
           // style (same order as lib_gui_elements/matrix_grid.py: engine_fill > fmt).
-          background: isSel ? COLORS.selBg : (cell.fill ?? (markHard ? COLORS.hardnumberBg : COLORS.cellBg)),
-          color: isSel ? COLORS.selFg : (cell.font_color ?? (kind === "error" ? COLORS.error : COLORS.cellFg)),
+          background: isSel ? COLORS.selBg : (paint.background ?? (markHard ? COLORS.hardnumberBg : COLORS.cellBg)),
+          color: isSel ? COLORS.selFg : (paint.color ?? (kind === "error" ? COLORS.error : COLORS.cellFg)),
           overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis", cursor: "pointer",
           justifyContent: kind === "text" || kind === "error" ? "flex-start" : "flex-end",
         } }, [disp]) as HTMLElement;
@@ -2058,8 +2070,9 @@ export class MultilevelGrid {
         const cr = this.cellRowMap[r], cc = this.cellColMap[c];
         const cell = cr >= 0 && cc >= 0 ? this.cells?.[cr * this.colKeys.length + cc] : undefined;
         const markHard = this.store.state.options.markHardvalues && cell?.explain?.source === "override";
-        node.style.background = cell?.fill ?? (markHard ? COLORS.hardnumberBg : COLORS.cellBg);
-        node.style.color = cell?.font_color ?? (cell?.kind === "error" ? COLORS.error : COLORS.cellFg);
+        const paint = cell ? paintCell(cell, this.paintCtx(), this.paintScratch) : null;
+        node.style.background = paint?.background ?? (markHard ? COLORS.hardnumberBg : COLORS.cellBg);
+        node.style.color = paint?.color ?? (cell?.kind === "error" ? COLORS.error : COLORS.cellFg);
       }
     }
     for (const [r, node] of this.selPaintRowHeaders) {
