@@ -491,8 +491,8 @@ function createEngineSession(om, hooks) {
     if (r.error) throw new Error(typeof r.error === "string" ? r.error : JSON.stringify(r.error));
     return r.result;
   }
-  async function getWs(force = false) {
-    if (!wsCache || force) wsCache = await rpcResult("get_workspace") ?? {};
+  async function getWs(force = false, quiet = false) {
+    if (!wsCache || force) wsCache = await rpcResult("get_workspace", {}, null, quiet) ?? {};
     return wsCache;
   }
   const afterMutation = async () => {
@@ -555,7 +555,7 @@ function createEngineSession(om, hooks) {
     for (const t of grp?.tabs ?? []) if (!ordered.includes(t)) ordered.push(t);
     const listed = (await QUERIES.view_list({}).catch(() => null))?.views ?? [];
     for (const v of listed) if (!ordered.includes(v.id)) ordered.push(v.id);
-    const ws = await getWs();
+    const ws = await getWs(false, true);
     let warmed = 0;
     globalThis.__omPrewarm = { warmed, done: false };
     const activeTabOf = () => {
@@ -567,7 +567,7 @@ function createEngineSession(om, hooks) {
       for (let oi = 0; oi < ordered.length; oi++) {
         const vid = ordered[oi];
         if (gen !== prewarmGen || warmed >= PREWARM.totalCells) break;
-        const vd = await QUERIES.view_detail({ view_id: vid }).catch(() => null);
+        const vd = await rpcResult("require_view", { view_id: vid }, null, true).catch(() => null);
         if (!vd?.cube_id) continue;
         const [rk, ck] = await Promise.all([
           rpcResult("view_row_keys", { view_id: vid }, null, true).catch(() => null),
@@ -577,7 +577,7 @@ function createEngineSession(om, hooks) {
         const cols = Array.isArray(ck) ? ck : ck?.keys ?? [];
         if (!rows.length || !cols.length) continue;
         const chips = sess?.views?.[vid]?.chips ?? {};
-        const baseSel = { ...await pageSelMap(vid, vd.page_dim_ids ?? []).catch(() => ({})), ...chips };
+        const baseSel = { ...await pageSelMap(vid, vd.page_dim_ids ?? [], true).catch(() => ({})), ...chips };
         const sv = sess?.views?.[vid];
         const r0 = Math.max(0, Math.min(
           rows.length - 1,
@@ -1384,10 +1384,10 @@ function createEngineSession(om, hooks) {
       return pageItem(d);
     }).join("|");
   }
-  async function pageSelMap(viewId, pageDimIds) {
+  async function pageSelMap(viewId, pageDimIds, quiet = false) {
     const map = {};
     await Promise.all((pageDimIds ?? []).map(async (d) => {
-      const res = await rpcResult("page_selection", { view_id: viewId, dim_id: d }).catch(() => null);
+      const res = await rpcResult("page_selection", { view_id: viewId, dim_id: d }, null, quiet).catch(() => null);
       if (res?.item_id != null) map[d] = res.item_id;
     }));
     return map;
