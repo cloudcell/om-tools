@@ -53,6 +53,11 @@ export interface CellRangeDTO {
   view_id: string; cube_id: string;
   row_start: number; col_start: number; row_end: number; col_end: number;
   cells: CellDTO[]; row_keys: string[][]; col_keys: string[][];
+  /** plan-22 F1: present only when the request carried `channels` and the
+   *  session backend packs them — sparse `{ch: {viewportCellKey: value}}`
+   *  (non-null entries only). ABSENT (not null/empty) on backends that
+   *  ignore the param — loadView reads that as packing=false. */
+  channels?: Record<string, Record<string, any>>;
 }
 export interface RuleDTO {
   id: string; cube_id: string; expression: string;
@@ -132,7 +137,9 @@ export class OmApi {
   viewList(): Promise<{ views: ViewSummary[] }> { return this.t.request("query", { query_id: "view_list" }); }
   dimensionDetail(dimId: string): Promise<DimDetail> { return this.t.request("query", { query_id: "dimension_detail", params: { dim_id: dimId } }); }
   cubeDetail(cubeId: string): Promise<any> { return this.t.request("query", { query_id: "cube_detail", params: { cube_id: cubeId } }); }
-  viewDetail(viewId: string): Promise<ViewDetail> { return this.t.request("query", { query_id: "view_detail", params: { view_id: viewId } }); }
+  /** `quiet` keeps the backend's require_view off the loading bus (plan-22
+   *  F2); ignored by engines that don't know the param (kwargs.get). */
+  viewDetail(viewId: string, quiet = false): Promise<ViewDetail> { return this.t.request("query", { query_id: "view_detail", params: { view_id: viewId, quiet } }); }
   viewRowKeys(viewId: string): Promise<{ keys: string[][] }> { return this.t.request("query", { query_id: "view_row_keys", params: { view_id: viewId } }); }
   viewColKeys(viewId: string): Promise<{ keys: string[][] }> { return this.t.request("query", { query_id: "view_col_keys", params: { view_id: viewId } }); }
   viewRowHeader(viewId: string, section: number): Promise<{ header: string }> { return this.t.request("query", { query_id: "view_row_header", params: { view_id: viewId, section } }); }
@@ -142,8 +149,15 @@ export class OmApi {
   // fall back to the per-section queries.
   viewRowHeaders(viewId: string): Promise<{ headers: string[] }> { return this.t.request("query", { query_id: "view_row_headers", params: { view_id: viewId } }); }
   viewColHeaders(viewId: string): Promise<{ headers: string[] }> { return this.t.request("query", { query_id: "view_col_headers", params: { view_id: viewId } }); }
-  cellRange(viewId: string, rowKeys: string[][], colKeys: string[][]): Promise<CellRangeDTO> {
-    return this.t.request("query", { query_id: "cell_range", params: { view_id: viewId, row_keys: rowKeys, col_keys: colKeys } });
+  /** plan-22 F1/F2 options: `channels` asks the session backend to pack each
+   *  @-channel probe into the same evaluate_cells (reply gains `channels`);
+   *  `quiet` keeps the call off the loading bus; `view_detail`/
+   *  `page_selections` are the caller-resolved metadata so the backend skips
+   *  its own require_view/page_selection fetches. All ignored by runtimes
+   *  that predate them (the reply then just lacks `channels`). */
+  cellRange(viewId: string, rowKeys: string[][], colKeys: string[][],
+    opts?: { channels?: string[] | null; quiet?: boolean; view_detail?: ViewDetail; page_selections?: Record<string, string> }): Promise<CellRangeDTO> {
+    return this.t.request("query", { query_id: "cell_range", params: { view_id: viewId, row_keys: rowKeys, col_keys: colKeys, ...(opts ?? {}) } });
   }
   cellDetail(viewId: string, rowKey: string[], colKey: string[]): Promise<CellDTO> {
     return this.t.request("query", { query_id: "cell_detail", params: { view_id: viewId, row_key: rowKey, col_key: colKey } });
@@ -292,7 +306,7 @@ export class OmApi {
   selectionCurrent(): Promise<any> { return this.t.request("query", { query_id: "selection_current" }); }
   activeViewCurrent(): Promise<{ view_id: string; view_name?: string }> { return this.t.request("query", { query_id: "active_view_current" }); }
   cellChannelValues(viewId: string, rowKey: string[], colKey: string[], pageSelections: any, channels: string[]): Promise<any> { return this.t.request("query", { query_id: "cell_channel_values", params: { view_id: viewId, row_key: rowKey, col_key: colKey, page_selections: pageSelections, channels } }); }
-  gridViewportSnapshot(viewId: string, rowKeys: string[][], colKeys: string[][], pageSelections: any, channels?: string[]): Promise<any> { return this.t.request("query", { query_id: "grid_viewport_snapshot", params: { view_id: viewId, row_keys: rowKeys, col_keys: colKeys, page_selections: pageSelections, channels: channels ?? null } }); }
+  gridViewportSnapshot(viewId: string, rowKeys: string[][], colKeys: string[][], pageSelections: any, channels?: string[], quiet = false): Promise<any> { return this.t.request("query", { query_id: "grid_viewport_snapshot", params: { view_id: viewId, row_keys: rowKeys, col_keys: colKeys, page_selections: pageSelections, channels: channels ?? null, quiet } }); }
   dimensionEffectiveOrder(dimId: string): Promise<{ item_ids: string[] }> { return this.t.request("query", { query_id: "dimension_effective_order", params: { dim_id: dimId } }); }
 
   subscribe(topic: string, cb: (env: any) => void) { this.t.subscribe(topic, cb); }
