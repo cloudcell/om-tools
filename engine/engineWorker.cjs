@@ -466,16 +466,28 @@ function createEngineSession(om, hooks) {
   async function zrpc(method, kwargs = {}, args = null, quiet = false) {
     const req = { id: `w${reqSeq++}`, method, kwargs };
     if (args) req.args = args;
-    const frames = decodeFrames(om.rpc(encodeBytes(req)));
-    if (hooks.onProgress) {
+    if (quiet) globalThis.__omQuietRpc = (globalThis.__omQuietRpc ?? 0) + 1;
+    const trackEval = method === "evaluate_cells" && !quiet;
+    if (trackEval) firstRender.inflight++;
+    let frames;
+    try {
+      frames = decodeFrames(om.rpc(encodeBytes(req)));
+    } finally {
+      if (quiet) globalThis.__omQuietRpc--;
+      if (trackEval) {
+        firstRender.inflight = Math.max(0, firstRender.inflight - 1);
+        firstRender.lastAt = Date.now();
+      }
+    }
+    if (hooks.onProgress && !quiet) {
       for (const f of frames) if (f?.progress) hooks.onProgress(f.progress);
     }
     const r = frames.find((f) => f && f.id === req.id) ?? frames[frames.length - 1] ?? {};
     if (r.error && !quiet) log2(`${method} error: ${JSON.stringify(r.error)}`);
     return r;
   }
-  async function rpcResult(method, kwargs = {}, args = null) {
-    const r = await zrpc(method, kwargs, args);
+  async function rpcResult(method, kwargs = {}, args = null, quiet = false) {
+    const r = await zrpc(method, kwargs, args, quiet);
     if (r.error) throw new Error(typeof r.error === "string" ? r.error : JSON.stringify(r.error));
     return r.result;
   }
@@ -492,6 +504,149 @@ function createEngineSession(om, hooks) {
       });
     }
   };
+  let prewarmGen = 0;
+  let inflightUserRpc = 0;
+  const firstRender = { inflight: 0, lastAt: 0 };
+  const PREWARM = {
+    perViewCells: 3e4,
+    // budget per view per page-combo
+    totalCells: 25e4,
+    // global budget across all views
+    targetMs: 25,
+    // engine-time target per evaluate_cells slice
+    yieldMs: 6,
+    // event-loop gap between slices
+    rowH: 26,
+    // px→row hint for saved scroll offsets
+    maxPageCombos: 8,
+    // page-dim combinations warmed per view (P4)
+    renderIdleMs: 400,
+    // idle gap after the last render-path evaluate_cells
+    renderWaitMaxMs: 6e4
+    // gate cap — a view-less model must still warm
+  };
+  function schedulePrewarm() {
+    const gen = ++prewarmGen;
+    firstRender.lastAt = 0;
+    firstRender.inflight = 0;
+    setTimeout(() => {
+      void prewarmViews(gen).catch(() => {
+      });
+    }, 0);
+  }
+  async function waitForFirstRender(gen) {
+    const t0 = Date.now();
+    while (gen === prewarmGen) {
+      const busy = firstRender.inflight > 0 || inflightUserRpc > 0;
+      const idle = Date.now() - firstRender.lastAt >= PREWARM.renderIdleMs;
+      if (firstRender.lastAt > 0 && !busy && idle) return true;
+      if (Date.now() - t0 >= PREWARM.renderWaitMaxMs) return true;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return false;
+  }
+  async function prewarmViews(gen) {
+    if (globalThis.__omPrewarmDisabled) return;
+    if (!await waitForFirstRender(gen)) return;
+    const sess = hooks.sessionViewOrder?.() ?? null;
+    const grp = sess?.groups?.[sess?.focusedGroup] ?? Object.values(sess?.groups ?? {})[0];
+    const ordered = [];
+    if (grp?.activeTab) ordered.push(grp.activeTab);
+    for (const t of grp?.tabs ?? []) if (!ordered.includes(t)) ordered.push(t);
+    const listed = (await QUERIES.view_list({}).catch(() => null))?.views ?? [];
+    for (const v of listed) if (!ordered.includes(v.id)) ordered.push(v.id);
+    const ws = await getWs();
+    let warmed = 0;
+    globalThis.__omPrewarm = { warmed, done: false };
+    const activeTabOf = () => {
+      const s2 = hooks.sessionViewOrder?.() ?? null;
+      const g2 = s2?.groups?.[s2?.focusedGroup] ?? Object.values(s2?.groups ?? {})[0];
+      return g2?.activeTab ?? null;
+    };
+    outer:
+      for (let oi = 0; oi < ordered.length; oi++) {
+        const vid = ordered[oi];
+        if (gen !== prewarmGen || warmed >= PREWARM.totalCells) break;
+        const vd = await QUERIES.view_detail({ view_id: vid }).catch(() => null);
+        if (!vd?.cube_id) continue;
+        const [rk, ck] = await Promise.all([
+          rpcResult("view_row_keys", { view_id: vid }, null, true).catch(() => null),
+          rpcResult("view_col_keys", { view_id: vid }, null, true).catch(() => null)
+        ]);
+        const rows = Array.isArray(rk) ? rk : rk?.keys ?? [];
+        const cols = Array.isArray(ck) ? ck : ck?.keys ?? [];
+        if (!rows.length || !cols.length) continue;
+        const chips = sess?.views?.[vid]?.chips ?? {};
+        const baseSel = { ...await pageSelMap(vid, vd.page_dim_ids ?? []).catch(() => ({})), ...chips };
+        const sv = sess?.views?.[vid];
+        const r0 = Math.max(0, Math.min(
+          rows.length - 1,
+          sv?.selection?.row ?? Math.floor((sv?.scroll?.top ?? 0) / PREWARM.rowH)
+        ));
+        const rowBudget = Math.max(8, Math.ceil(PREWARM.perViewCells / cols.length));
+        const pageDims = vd.page_dim_ids ?? [];
+        const take = Math.max(1, Math.ceil(Math.pow(PREWARM.maxPageCombos, 1 / Math.max(1, pageDims.length))));
+        const perDim = pageDims.map((d) => {
+          const ids = itemsOf((ws.dimensions ?? {})[d] ?? {}).map((it) => it.id);
+          return (ids.length ? ids : [baseSel[d] ?? ""]).slice(0, take);
+        });
+        let combos = [[]];
+        for (const ids of perDim) {
+          const next = [];
+          for (const c of combos)
+            for (const id of ids)
+              next.push([...c, id]);
+          combos = next;
+        }
+        const cur = pageDims.map((d) => baseSel[d] ?? "");
+        const curIdx = combos.findIndex((c) => c.every((v, i2) => v === cur[i2]));
+        if (curIdx > 0) combos.unshift(combos.splice(curIdx, 1)[0]);
+        for (const combo of combos) {
+          const sel = { ...baseSel };
+          pageDims.forEach((d, i2) => {
+            sel[d] = combo[i2];
+          });
+          const addrKeys = [];
+          for (let r = r0; r < Math.min(rows.length, r0 + rowBudget); r++)
+            for (const c of cols)
+              addrKeys.push(viewAddrKey(ws, vd, rows[r], c, null, sel));
+          if (!addrKeys.length) continue;
+          let batch = 16, i = 0;
+          while (i < addrKeys.length) {
+            if (gen !== prewarmGen || warmed >= PREWARM.totalCells) break outer;
+            if (inflightUserRpc > 0) {
+              await new Promise((r) => setTimeout(r, 60));
+              continue;
+            }
+            const n = Math.min(batch, addrKeys.length - i);
+            const t0 = performance.now();
+            await zrpc("evaluate_cells", {}, [vd.cube_id, addrKeys.slice(i, i + n)], true).catch(() => null);
+            const dt = performance.now() - t0;
+            i += n;
+            warmed += n;
+            globalThis.__omPrewarm.warmed = warmed;
+            batch = Math.max(1, Math.min(512, Math.round(n * (PREWARM.targetMs / Math.max(dt, 1)))));
+            await new Promise((r) => setTimeout(r, PREWARM.yieldMs));
+          }
+        }
+        const at = activeTabOf();
+        if (at) {
+          const k = ordered.indexOf(at, oi + 1);
+          if (k > 0) {
+            ordered.splice(k, 1);
+            ordered.splice(oi + 1, 0, at);
+          }
+        }
+      }
+    globalThis.__omPrewarm = { warmed, done: true };
+  }
+  async function itemNameResolver() {
+    const ws = await getWs();
+    const names = /* @__PURE__ */ new Map();
+    for (const d of Object.values(ws.dimensions ?? {}))
+      for (const it of itemsOf(d)) names.set(it.id, it.name);
+    return (kid) => names.get(kid) ?? kid;
+  }
   function itemsOf(dim) {
     const arr = dim?.items ?? [];
     return arr.map((i) => typeof i === "string" ? { id: i, name: i } : { id: i.id ?? i.name, name: i.name ?? i.id });
@@ -645,17 +800,25 @@ function createEngineSession(om, hooks) {
       const h = await rpcResult("view_col_header", { view_id: p.view_id, col_index: p.section });
       return { header: typeof h === "string" ? h : h?.header ?? "" };
     },
+    // Batched variants — one keys RPC + client-side name resolution for
+    // the whole axis. The per-section forms cost an RPC each and the
+    // engine rebuilds the key list per call (O(n²) on wide views).
+    async view_row_headers(p) {
+      if (typeof p?.view_id !== "string") return { headers: [] };
+      const keys = await rpcResult("view_row_keys", { view_id: p.view_id }) ?? [];
+      const nameOf = await itemNameResolver();
+      return { headers: keys.map((k) => (Array.isArray(k) ? k : []).map(nameOf).join(" / ")) };
+    },
+    async view_col_headers(p) {
+      if (typeof p?.view_id !== "string") return { headers: [] };
+      const keys = await rpcResult("view_col_keys", { view_id: p.view_id }) ?? [];
+      const nameOf = await itemNameResolver();
+      return { headers: keys.map((k) => (Array.isArray(k) ? k : []).map(nameOf).join(" | ")) };
+    },
     async cell_range(p) {
       const rows = p.row_keys ?? [], cols = p.col_keys ?? [];
       const vd = await QUERIES.view_detail(p).catch(() => ({}));
       const ws = await getWs();
-      const matrix = await rpcResult("get_range", {
-        view_id: p.view_id,
-        top: 0,
-        left: 0,
-        bottom: Math.max(0, rows.length - 1),
-        right: Math.max(0, cols.length - 1)
-      }) ?? [];
       const pageSel = await pageSelMap(p.view_id, vd.page_dim_ids ?? []);
       const addrFor = (rowKey, colKey) => viewAddrKey(ws, vd, rowKey, colKey, null, pageSel);
       const addrKeys = [];
@@ -665,11 +828,7 @@ function createEngineSession(om, hooks) {
       const ev = await zrpc("evaluate_cells", {}, [vd.cube_id, addrKeys]);
       const results = ev?.result ?? [];
       const cubeData = (ws.cubes ?? {})[vd.cube_id]?.data ?? {};
-      const storedFlags = addrKeys.map((ak, i) => {
-        const raw = matrix?.[Math.floor(i / cols.length)]?.[i % cols.length];
-        if (raw === null || raw === void 0) return null;
-        return cubeData[ak]?.hardcoded === true;
-      });
+      const storedFlags = addrKeys.map((ak) => cubeData[ak] == null ? null : cubeData[ak]?.hardcoded === true);
       const cells = [];
       for (let r = 0; r < rows.length; r++) {
         for (let c = 0; c < cols.length; c++) {
@@ -1031,6 +1190,7 @@ function createEngineSession(om, hooks) {
       return { ok: true };
     }
     if (command_id === "load_workspace") {
+      prewarmGen++;
       const buf = await hooks.loadWorkspaceBytes(params?.path ?? "");
       let bytes = buf;
       try {
@@ -1058,6 +1218,7 @@ function createEngineSession(om, hooks) {
       if (r2.error) throw new Error(`load_workspace: ${r2.error}`);
       wsCache = null;
       await afterMutation();
+      schedulePrewarm();
       return { ok: true };
     }
     if (command_id === "load_tombstones") {
@@ -1075,9 +1236,15 @@ function createEngineSession(om, hooks) {
       await afterMutation();
       return { data: { affected: 1, property: "dimension_outline", dim_id: params?.dim_id }, _events: r2.result?.events };
     }
-    let method = RENAME[command_id] ?? (PASSTHRU.has(command_id) ? command_id : null);
+    if (command_id === "create_new_workspace") prewarmGen++;
+    let method = command_id === "run_recalculation" ? params?.scope === "all" ? "recalculate_all" : "recompute_dirty" : RENAME[command_id] ?? (PASSTHRU.has(command_id) ? command_id : null);
     if (!method) throw new Error(`unsupported command: ${command_id}`);
     const kw = { ...params ?? {} };
+    if (method === "recompute_dirty") {
+      delete kw.scope;
+      kw.trigger = kw.trigger ?? "user";
+      kw.return_values = false;
+    }
     if (kw.row_dims && !kw.row_dim_ids) {
       kw.row_dim_ids = kw.row_dims;
       delete kw.row_dims;
@@ -1229,18 +1396,28 @@ function createEngineSession(om, hooks) {
     zrpc,
     rpcResult,
     async query(queryId, params) {
-      const q = QUERIES[queryId];
-      if (!q) throw new Error(`unsupported query: ${queryId}`);
-      return q(params || {});
+      inflightUserRpc++;
+      try {
+        const q = QUERIES[queryId];
+        if (!q) throw new Error(`unsupported query: ${queryId}`);
+        return await q(params || {});
+      } finally {
+        inflightUserRpc--;
+      }
     },
     async command(commandId, params) {
-      const r = await handleCommand(commandId, params || {});
-      hooks.onEvent(`command.${commandId}.succeeded`, { command_id: commandId });
-      for (const t of eventTopicsFor(commandId)) hooks.onEvent(t, { command_id: commandId });
-      const engineEvents = r?._events;
-      if (Array.isArray(engineEvents) && engineEvents.length)
-        log2(`engine events[${engineEvents.length}]: ${engineEvents.map((e) => e?.event_id).join(",")}`);
-      return "data" in r ? r.data : r;
+      inflightUserRpc++;
+      try {
+        const r = await handleCommand(commandId, params || {});
+        hooks.onEvent(`command.${commandId}.succeeded`, { command_id: commandId });
+        for (const t of eventTopicsFor(commandId)) hooks.onEvent(t, { command_id: commandId });
+        const engineEvents = r?._events;
+        if (Array.isArray(engineEvents) && engineEvents.length)
+          log2(`engine events[${engineEvents.length}]: ${engineEvents.map((e) => e?.event_id).join(",")}`);
+        return "data" in r ? r.data : r;
+      } finally {
+        inflightUserRpc--;
+      }
     }
   };
 }
@@ -1266,6 +1443,7 @@ async function main() {
     // plan-20 P3: live progress pushes — omz_host_push hands the raw
     // msgpack push payload mid-RPC; decode → event push to the host.
     (payload) => {
+      if (globalThis.__omQuietRpc) return;
       try {
         const v = decode(payload);
         if (v && typeof v === "object" && v.progress)
