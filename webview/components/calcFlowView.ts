@@ -97,6 +97,11 @@ export class CalcFlowView {
       return;
     }
 
+    // Session restore repaints this panel per eager view load — each render
+    // would fire a ~200ms engine trace for a selection that's about to be
+    // superseded. Show the placeholder without caching; the post-restore
+    // notify issues one trace for the final selection.
+    if (this.store.isRestoring()) { body.appendChild(el("div", { class: "grid-loading" }, ["Loading…"])); return; }
     const entry: CalcFlowCache = { key, rules, cells: v.cells };
     this.calcFlowCache = entry;
     body.appendChild(el("div", { class: "grid-loading" }, ["Loading…"]));

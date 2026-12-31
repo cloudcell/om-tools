@@ -248,6 +248,10 @@ export class StatusBar {
    *  from flooding the engine without ever dropping the last refresh. */
   private refreshErrors(pill: HTMLElement, sep: HTMLElement, force = false) {
     const reason = this.store.notifyReason;
+    // Session restore notifies once per eager loadView — a census poll per
+    // pane is a full-workspace scan on the single engine thread; one poll
+    // at the end ("restore" notify) suffices.
+    if (this.store.isRestoring()) return;
     if (!force && (reason === "selection" || reason === "rule-selection" || reason === "focus" || reason === "stats" || reason === "scroll" || reason === "view-layout" || reason === "problems")) return;
     if (this.errInflight) { this.errAgain = true; return; }
     if (!force) {

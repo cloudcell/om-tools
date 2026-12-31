@@ -2194,7 +2194,10 @@ export class Store {
   async applySession(session: SessionDescriptor, sessionPath: string | null): Promise<string[]> {
     this.restoring = true;
     try { return await this.applySessionBody(session, sessionPath); }
-    finally { this.restoring = false; }
+    // A final notify after the flag clears — subscribers gated on
+    // isRestoring() (status-bar error census, calc-flow trace) fire once
+    // for the finished state instead of once per eager view load.
+    finally { this.restoring = false; this.notify("restore"); }
   }
 
   private async applySessionBody(session: SessionDescriptor, sessionPath: string | null): Promise<string[]> {
