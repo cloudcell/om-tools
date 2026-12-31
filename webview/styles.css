@@ -1434,6 +1434,24 @@ table.matrix td.cell.empty { color: var(--text-muted); }
 table.matrix td.cell.rule-marker::before { content: ""; }
 .grid-empty { padding: 24px; color: var(--text-muted); text-align: center; }
 .grid-loading { padding: 24px; color: var(--text-muted); text-align: center; }
+/* plan-21 P1: subtle band-fill failure affordance — bottom-corner chip,
+   never blocks the grid; click retries the view fill. */
+.pc-grid { position: relative; }
+.grid-fill-error {
+  position: absolute;
+  bottom: 10px;
+  inset-inline-end: 12px;
+  z-index: 15;
+  padding: 6px 12px;
+  font-size: 11px;
+  font-family: inherit;
+  color: var(--text-muted);
+  background: var(--panel-bg, #f2f4f8);
+  border: 1px solid var(--border, #d0d0d0);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.grid-fill-error:hover { background: #e8eaf0; color: #202020; }
 
 /* ---- Rule panel ---- */
 .rule-panel {

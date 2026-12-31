@@ -218,22 +218,36 @@ export function alertDialog(title: string, message: string, image?: string, link
   });
 }
 
+/** The diagnostics-report floating panel (textExportDialog's host). One at a
+ *  time — a new report replaces the open one. */
+let exportPanel: HTMLElement | null = null;
+
 /** Last-resort text export: the full text in a readonly textarea plus
  *  Download and Copy buttons — for environments where no save path worked
  *  (embedded browsers that block file writes, transports without saveTextFile).
  *  `note` overrides the explanatory line (e.g. when a download already fired
- *  but may have been swallowed by the embedder). */
+ *  but may have been swallowed by the embedder).
+ *
+ *  Non-modal on purpose: a diagnostics report is read alongside the app, so the
+ *  panel floats above everything (z above the modal overlay) and only an
+ *  explicit Close/Escape dismisses it — clicks elsewhere keep working and must
+ *  never hide it. The title bar drags it out of the way. */
 export function textExportDialog(title: string, text: string, fileName: string, note?: string): Promise<void> {
   return new Promise((resolve) => {
-    const ov = ensureOverlay();
-    clear(ov);
+    exportPanel?.remove();
 
     const dlg = el("div", { class: "dlg", style: {
+      position: "fixed", top: "12vh", left: "50%", transform: "translateX(-50%)",
+      zIndex: "100001",
       background: "var(--popup-bg)", borderRadius: "10px", padding: "20px",
       minWidth: "480px", maxWidth: "720px", maxHeight: "80vh", display: "flex", flexDirection: "column",
       boxShadow: "var(--dlg-shadow)", fontFamily: "-apple-system, system-ui, sans-serif",
     } }) as HTMLElement;
-    dlg.appendChild(el("div", { style: { fontSize: "13px", fontWeight: "600", marginBottom: "6px", color: "var(--dlg-title)" } }, [title]));
+    const titleBar = el("div", { style: {
+      fontSize: "13px", fontWeight: "600", marginBottom: "6px", color: "var(--dlg-title)",
+      cursor: "move", userSelect: "none",
+    } }, [title]);
+    dlg.appendChild(titleBar);
     dlg.appendChild(el("div", { class: "muted", style: { fontSize: "12px", marginBottom: "10px", lineHeight: "1.45" } },
       [note ?? `No save location is available here — copy the text below, or try Download to save it as ${fileName}.`]));
 
@@ -263,7 +277,31 @@ export function textExportDialog(title: string, text: string, fileName: string, 
     btnRow.appendChild(copyBtn);
     btnRow.appendChild(closeBtn);
     dlg.appendChild(btnRow);
-    ov.appendChild(dlg);
+    exportPanel = dlg;
+    document.body.appendChild(dlg);
+
+    // Title-bar drag — a floating window the user can park anywhere.
+    titleBar.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const rect = dlg.getBoundingClientRect();
+      const dx = e.clientX - rect.left, dy = e.clientY - rect.top;
+      dlg.style.left = `${rect.left}px`;
+      dlg.style.top = `${rect.top}px`;
+      dlg.style.transform = "none";
+      titleBar.setPointerCapture(e.pointerId);
+      const move = (ev: PointerEvent) => {
+        dlg.style.left = `${Math.max(0, Math.min(window.innerWidth - 80, ev.clientX - dx))}px`;
+        dlg.style.top = `${Math.max(0, Math.min(window.innerHeight - 40, ev.clientY - dy))}px`;
+      };
+      const up = () => {
+        titleBar.removeEventListener("pointermove", move);
+        titleBar.removeEventListener("pointerup", up);
+        titleBar.removeEventListener("pointercancel", up);
+      };
+      titleBar.addEventListener("pointermove", move);
+      titleBar.addEventListener("pointerup", up);
+      titleBar.addEventListener("pointercancel", up);
+    });
 
     dlBtn.addEventListener("click", () => {
       const url = URL.createObjectURL(new Blob([text], { type: "application/octet-stream" }));
@@ -278,12 +316,11 @@ export function textExportDialog(title: string, text: string, fileName: string, 
       if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(text).then(didCopy, () => { ta.select(); document.execCommand("copy"); didCopy(); });
       else { ta.select(); document.execCommand("copy"); didCopy(); }
     });
-    const done = () => { closeOverlay(); resolve(); };
+    const done = () => { if (exportPanel === dlg) exportPanel = null; dlg.remove(); resolve(); };
     closeBtn.addEventListener("click", done);
     dlg.addEventListener("keydown", (e) => {
       if (e.key === "Escape") { e.preventDefault(); done(); }
     });
-    ov.addEventListener("click", (e) => { if (e.target === ov) done(); });
     closeBtn.focus();
   });
 }

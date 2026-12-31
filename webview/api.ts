@@ -137,6 +137,11 @@ export class OmApi {
   viewColKeys(viewId: string): Promise<{ keys: string[][] }> { return this.t.request("query", { query_id: "view_col_keys", params: { view_id: viewId } }); }
   viewRowHeader(viewId: string, section: number): Promise<{ header: string }> { return this.t.request("query", { query_id: "view_row_header", params: { view_id: viewId, section } }); }
   viewColHeader(viewId: string, section: number): Promise<{ header: string }> { return this.t.request("query", { query_id: "view_col_header", params: { view_id: viewId, section } }); }
+  // Batched whole-axis variants — session layer resolves names client-side,
+  // one keys RPC instead of one per section. Old engines throw → callers
+  // fall back to the per-section queries.
+  viewRowHeaders(viewId: string): Promise<{ headers: string[] }> { return this.t.request("query", { query_id: "view_row_headers", params: { view_id: viewId } }); }
+  viewColHeaders(viewId: string): Promise<{ headers: string[] }> { return this.t.request("query", { query_id: "view_col_headers", params: { view_id: viewId } }); }
   cellRange(viewId: string, rowKeys: string[][], colKeys: string[][]): Promise<CellRangeDTO> {
     return this.t.request("query", { query_id: "cell_range", params: { view_id: viewId, row_keys: rowKeys, col_keys: colKeys } });
   }

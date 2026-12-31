@@ -392,6 +392,8 @@ export class MultilevelGrid {
   private selPaintColHeaders = new Map<number, HTMLElement>();
   private selDataLayer: HTMLElement | null = null;
   private selIndicatorEl: HTMLElement | null = null;
+  private dataLayerGen = 0;
+  private missCellWarned = false;
 
   // Editor
   private editor: HTMLInputElement | null = null;
@@ -503,6 +505,14 @@ export class MultilevelGrid {
     this.renderGrid(gridMount);
     const ns = gridMount.querySelector(".ml-grid-scroll") as HTMLElement | null;
     if (ns) { const p = this.store.takePendingScroll(v?.viewId); ns.scrollLeft = p?.left ?? sl; ns.scrollTop = p?.top ?? stp; }
+    // A band fill that exhausted its retries leaves sparse holes — offer a
+    // subtle, dismissible retry affordance instead of dead cells (plan-21 P1).
+    if (v.fillError) {
+      const chip = el("button", { class: "grid-fill-error", type: "button" },
+        ["تعذّر تحميل بعض الخلايا — إعادة المحاولة"]);
+      chip.addEventListener("click", () => { this.store.loadView(v.viewId); });
+      gridMount.appendChild(chip);
+    }
   }
 
   // ---- Build grid entries from view data ----
@@ -1806,10 +1816,57 @@ export class MultilevelGrid {
     if (!this.cells || !this.cells.length) {
       console.warn("[renderDataCells] no cells data", { cells: this.cells, cellRowMap: this.cellRowMap, cellColMap: this.cellColMap });
     }
+    const gen = ++this.dataLayerGen;
+    this.missCellWarned = false;
+    // First paint only needs the visible window — cells are absolutely
+    // positioned, so off-window cells fill in over a few frames without
+    // disturbing layout. Generation-guarded: a re-render abandons the fill.
+    const [vr0, vr1, vc0, vc1] = this.visibleCellRange();
+    const pending: { r: number; c0: number; c1: number }[] = [];
+    const lastC = this.cols.length - 1;
     for (let r = 0; r < this.rows.length; r++) {
+      if (r >= vr0 && r <= vr1) {
+        for (let c = vc0; c <= Math.min(vc1, lastC); c++) this.appendDataCell(layer, r, c);
+        if (vc0 > 0) pending.push({ r, c0: 0, c1: vc0 - 1 });
+        if (vc1 < lastC) pending.push({ r, c0: vc1 + 1, c1: lastC });
+      } else {
+        pending.push({ r, c0: 0, c1: lastC });
+      }
+    }
+
+    // Current cell indicator (2px border)
+    if (this.selRow >= 0 && this.selCol >= 0 && this.selMode === "cell") {
+      const x = this.colOffsets[this.selCol] ?? 0;
+      const y = this.selRow * METRICS.rowH;
+      const indicator = el("div", { style: {
+        position: "absolute", left: (x - 1) + "px", top: (y - 1) + "px",
+        width: (this.colW(this.selCol) + 1) + "px", height: (METRICS.rowH + 1) + "px",
+        border: `2px solid ${COLORS.currentCell}`, pointerEvents: "none", zIndex: "1",
+      } }, []);
+      layer.appendChild(indicator);
+      this.selIndicatorEl = indicator;
+    }
+
+    // Backfill off-window cells over a few frames (~3K cells/frame).
+    if (pending.length) {
+      let ti = 0;
+      const fill = () => {
+        if (gen !== this.dataLayerGen || !layer.isConnected) return;
+        let budget = 3000;
+        while (budget > 0 && ti < pending.length) {
+          const t = pending[ti];
+          while (budget > 0 && t.c0 <= t.c1) { this.appendDataCell(layer, t.r, t.c0++); budget--; }
+          if (t.c0 > t.c1) ti++;
+        }
+        if (ti < pending.length) requestAnimationFrame(fill);
+      };
+      requestAnimationFrame(fill);
+    }
+  }
+
+  private appendDataCell(layer: HTMLElement, r: number, c: number) {
       const cellR = this.cellRowMap[r];
       const isPlaceholder = cellR < 0;
-      for (let c = 0; c < this.cols.length; c++) {
         const cellC = this.cellColMap[c];
         const isColPlaceholder = cellC < 0;
         const x = this.colOffsets[c] ?? 0;
@@ -1829,13 +1886,26 @@ export class MultilevelGrid {
             background: COLORS.headerBg,
           } }, []) as HTMLElement;
           layer.appendChild(cellEl);
-          continue;
+          return;
         }
 
         const cell = this.cells[cellR * this.colKeys.length + cellC];
         if (!cell) {
-          console.warn("[renderDataCells] no cell at", r, c, "cellR:", cellR, "cellC:", cellC, "total cells:", this.cells?.length);
-          continue;
+          // Sparse cell matrix: windowed cell_range returns before the full
+          // range lands — holes render as empty cells (gridlines stay
+          // continuous) and fill on the repaint.
+          if (!this.missCellWarned) {
+            this.missCellWarned = true;
+            console.warn("[renderDataCells] no cell at", r, c, "cellR:", cellR, "cellC:", cellC, "total cells:", this.cells?.length);
+          }
+          const cellEl = el("div", { class: "ml-cell empty", style: {
+            position: "absolute", left: x + "px", top: y + "px",
+            width: this.colW(c) + "px", height: METRICS.rowH + "px",
+            borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
+            background: COLORS.cellBg,
+          } }, []) as HTMLElement;
+          layer.appendChild(cellEl);
+          return;
         }
         const isSel = this.isCellSelected(r, c);
         const kind = cell.kind || "empty";
@@ -1902,21 +1972,32 @@ export class MultilevelGrid {
         cellEl.addEventListener("contextmenu", (e) => { e.preventDefault(); this.showContextMenu(e, "cell"); });
         layer.appendChild(cellEl);
         this.selPaintCells.set(this.cellKey(r, c), { r, c, node: cellEl });
-      }
-    }
+  }
 
-    // Current cell indicator (2px border)
-    if (this.selRow >= 0 && this.selCol >= 0 && this.selMode === "cell") {
-      const x = this.colOffsets[this.selCol] ?? 0;
-      const y = this.selRow * METRICS.rowH;
-      const indicator = el("div", { style: {
-        position: "absolute", left: (x - 1) + "px", top: (y - 1) + "px",
-        width: (this.colW(this.selCol) + 1) + "px", height: (METRICS.rowH + 1) + "px",
-        border: `2px solid ${COLORS.currentCell}`, pointerEvents: "none", zIndex: "1",
-      } }, []);
-      layer.appendChild(indicator);
-      this.selIndicatorEl = indicator;
+  private visibleCellRange(): [number, number, number, number] {
+    const rows = this.rows.length, cols = this.cols.length;
+    if (!rows || !cols) return [0, -1, 0, -1];
+    // The grid DOM is being rebuilt — the *previous* scroll element still
+    // carries the live scroll offsets and viewport size.
+    const scroll = this.root.querySelector(".ml-grid-scroll") as HTMLElement | null;
+    const rowH = METRICS.rowH;
+    let top = 0, left = 0, h = 40 * rowH, w = 1600;
+    if (scroll) {
+      const rect = scroll.getBoundingClientRect();
+      top = scroll.scrollTop; left = scroll.scrollLeft;
+      if (rect.height > 0) h = rect.height;
+      if (rect.width > 0) w = rect.width;
     }
+    const PAD = 4;
+    const r0 = Math.max(0, Math.floor(top / rowH) - PAD);
+    const r1 = Math.min(rows - 1, Math.ceil((top + h) / rowH) + PAD);
+    const offs = this.colOffsets;
+    let c0 = 0, c1 = cols - 1;
+    while (c0 < cols - 1 && (offs[c0 + 1] ?? Infinity) <= left) c0++;
+    c0 = Math.max(0, c0 - PAD);
+    while (c1 > c0 && (offs[c1] ?? Infinity) > left + w) c1--;
+    c1 = Math.min(cols - 1, c1 + PAD);
+    return [r0, r1, c0, c1];
   }
 
   private updateViewport(canvas: HTMLElement) {
