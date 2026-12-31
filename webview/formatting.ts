@@ -7,6 +7,13 @@
  * Format strings: "general" | "preset:<kind>(k=v; k=v)" | "pattern:..." (deferred).
  * Supported kinds: general, number, currency, percent, scientific, boolean.
  * date/time/datetime/pattern render as str(value) — same as the Python MVP.
+ *
+ * Standards note: the preset kind+arg model is semantics-aligned with
+ * ODF data styles — ISO/IEC 26300 (OpenDocument) Part 3 §16.29
+ * `number:*-style` elements (decimal-places, grouping, currency-symbol,
+ * embedded-text). Surface syntax is ADR-0004, not ODF XML — when
+ * extending kinds/args, borrow ODF §16.29 vocabulary and semantics
+ * rather than inventing.
  */
 
 export interface CellFormats {
