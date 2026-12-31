@@ -720,13 +720,21 @@ export class Store {
       // the rest fills in when they land (holes render as empty cells).
       const winRows = Math.min(rk.length, VIEWPORT_LIMITS.firstRows);
       const winCols = Math.min(ck.length, VIEWPORT_LIMITS.firstCols);
-      // firstCells stays values-only (channels on the windowed first paint is
-      // a preserved option, not base spec) — but quiet/caller-resolved
-      // metadata still apply.
+      // firstCells packs GRID_PAINT_CHANNELS too (the plan-22 preserved
+      // option — ~+100ms first-touch for a formatted first paint). Without
+      // it the window painted raw, then the anchor band's channels
+      // reformatted it — the visible raw→formatted cascade. Backends that
+      // ignore `channels` omit the key and the merge below no-ops; the
+      // first band still detects that and pins packing=false.
       const winP = rk.length && ck.length
-        ? this.api.cellRange(viewId, rk.slice(0, winRows), ck.slice(0, winCols), { quiet, view_detail: detail, page_selections: pageSel })
+        ? this.api.cellRange(viewId, rk.slice(0, winRows), ck.slice(0, winCols), {
+            channels: this.packing ? GRID_PAINT_CHANNELS : null,
+            quiet, view_detail: detail, page_selections: pageSel,
+          })
         : Promise.resolve(null);
       const firstCells = await winP;
+      if (firstCells?.channels)
+        this.mergeChannelPaints(firstCells, rk.slice(0, winRows), ck.slice(0, winCols), firstCells);
       // Sparse full-size matrix — index r*colKeys+c over the whole key space.
       let cells: CellRangeDTO | null = null;
       if (firstCells) {
