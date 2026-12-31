@@ -457,11 +457,41 @@ function decodeFrames(bytes) {
   return out;
 }
 
+// src/channelRle.ts
+var RLE_ELIDED = -1;
+function encodeChannelRuns(results, base, nCells) {
+  const palIndex = /* @__PURE__ */ new Map();
+  const palette = [];
+  const runs = [];
+  for (let i = 0; i < nCells; i++) {
+    const res = results[base + i];
+    const v = res && typeof res === "object" ? res.value ?? null : res;
+    let idx;
+    if (v === null || v === void 0) {
+      idx = RLE_ELIDED;
+    } else {
+      let p = palIndex.get(v);
+      if (p === void 0) {
+        p = palette.length;
+        palette.push(v);
+        palIndex.set(v, p);
+      }
+      idx = p;
+    }
+    const last = runs[runs.length - 1];
+    if (last && last[0] === idx) last[1] += 1;
+    else runs.push([idx, 1]);
+  }
+  return { palette, runs };
+}
+
 // src/engineSession.ts
 function createEngineSession(om, hooks) {
   const log2 = hooks.log ?? (() => {
   });
   let wsCache = null;
+  let wsTicket = 0;
+  let wsInflight = null;
   let reqSeq = 0;
   async function zrpc(method, kwargs = {}, args = null, quiet = false) {
     const req = { id: `w${reqSeq++}`, method, kwargs };
@@ -492,11 +522,22 @@ function createEngineSession(om, hooks) {
     return r.result;
   }
   async function getWs(force = false, quiet = false) {
-    if (!wsCache || force) wsCache = await rpcResult("get_workspace", {}, null, quiet) ?? {};
-    return wsCache;
+    if (wsCache && !force) return wsCache;
+    if (!wsInflight) {
+      const ticket = wsTicket;
+      wsInflight = rpcResult("get_workspace", {}, null, quiet).then((r) => {
+        if (wsTicket === ticket) wsCache = r ?? {};
+        return r ?? {};
+      }).finally(() => {
+        if (wsTicket === ticket) wsInflight = null;
+      });
+    }
+    return wsInflight;
   }
   const afterMutation = async () => {
     wsCache = null;
+    wsTicket++;
+    wsInflight = null;
     const r = await zrpc("recompute_dirty", { trigger: "auto" }, null, true).catch(() => null);
     if (r && String(r.error).includes("DependencyTrackingDisabled")) {
       const b = await zrpc("bootstrap_dep_graph").catch(() => null);
@@ -727,6 +768,11 @@ function createEngineSession(om, hooks) {
       const ws = await getWs();
       return {
         saved_default_view_id: ws.saved_default_view_id ?? null,
+        // plan-25 D4 piece 3: revision-keyed resolution-map cache —
+        // the live workspace publication counter rides the workspace
+        // dto (zig ws_stream emit; absent → null → client caches
+        // always miss).
+        eval_workspace_revision: ws.eval_workspace_revision ?? null,
         dimension_ids: Object.keys(ws.dimensions ?? {}).sort((a, b) => a === "@" ? -1 : b === "@" ? 1 : 0),
         cube_ids: Object.keys(ws.cubes ?? {}),
         view_ids: Object.keys(ws.views ?? {})
@@ -758,7 +804,7 @@ function createEngineSession(om, hooks) {
       return { id: p.cube_id, name: c.name ?? p.cube_id, dimension_ids: c.dimension_ids ?? c.dimensions ?? [] };
     },
     async view_detail(p) {
-      const v = await rpcResult("require_view", { view_id: p.view_id });
+      const v = await rpcResult("require_view", { view_id: p.view_id }, null, p?.quiet === true);
       return { ...v, layout: { rows: v.row_dim_ids ?? [], cols: v.col_dim_ids ?? [], page: v.page_dim_ids ?? [] } };
     },
     async page_selection(p) {
@@ -817,16 +863,48 @@ function createEngineSession(om, hooks) {
     },
     async cell_range(p) {
       const rows = p.row_keys ?? [], cols = p.col_keys ?? [];
-      const vd = await QUERIES.view_detail(p).catch(() => ({}));
-      const ws = await getWs();
-      const pageSel = await pageSelMap(p.view_id, vd.page_dim_ids ?? []);
+      const quiet = p?.quiet === true;
+      const vd = p.view_detail ?? await QUERIES.view_detail(p).catch(() => ({}));
+      const ws = await getWs(false, quiet);
+      const pageSel = p.page_selections ?? await pageSelMap(p.view_id, vd.page_dim_ids ?? [], quiet);
       const addrFor = (rowKey, colKey) => viewAddrKey(ws, vd, rowKey, colKey, null, pageSel);
       const addrKeys = [];
       for (let r = 0; r < rows.length; r++)
         for (let c = 0; c < cols.length; c++)
           addrKeys.push(addrFor(rows[r], cols[c]));
-      const ev = await zrpc("evaluate_cells", {}, [vd.cube_id, addrKeys]);
+      const chanNames = Array.isArray(p.channels) ? p.channels : null;
+      const wantRle = p.channels_rle === true && chanNames != null && chanNames.length > 0;
+      let evalKeys = addrKeys;
+      if (chanNames) {
+        const chanKeys = [];
+        for (const ch of chanNames) {
+          const atItem = ch.startsWith("at_") ? ch : `at_${ch}`;
+          for (let r = 0; r < rows.length; r++)
+            for (let c = 0; c < cols.length; c++)
+              chanKeys.push(viewAddrKey(ws, vd, rows[r], cols[c], atItem, pageSel));
+        }
+        evalKeys = [...addrKeys, ...chanKeys];
+      }
+      const ev = await zrpc("evaluate_cells", {}, [vd.cube_id, evalKeys], quiet);
       const results = ev?.result ?? [];
+      const nCells = rows.length * cols.length;
+      const channels = {};
+      const channelsRle = {};
+      (chanNames ?? []).forEach((ch, bi) => {
+        const base = nCells * (1 + bi);
+        if (wantRle) {
+          channelsRle[ch] = encodeChannelRuns(results, base, nCells);
+          return;
+        }
+        const map = {};
+        for (let i = 0; i < nCells; i++) {
+          const res = results[base + i];
+          const v = res && typeof res === "object" ? res.value ?? null : res;
+          if (v !== null && v !== void 0)
+            map[viewportCellKey(rows[Math.floor(i / cols.length)], cols[i % cols.length])] = v;
+        }
+        channels[ch] = map;
+      });
       const cubeData = (ws.cubes ?? {})[vd.cube_id]?.data ?? {};
       const storedFlags = addrKeys.map((ak) => cubeData[ak] == null ? null : cubeData[ak]?.hardcoded === true);
       const cells = [];
@@ -854,7 +932,20 @@ function createEngineSession(om, hooks) {
           });
         }
       }
-      return { view_id: p.view_id, cube_id: vd.cube_id ?? "", row_start: 0, col_start: 0, row_end: rows.length, col_end: cols.length, cells, row_keys: rows, col_keys: cols };
+      return {
+        view_id: p.view_id,
+        cube_id: vd.cube_id ?? "",
+        row_start: 0,
+        col_start: 0,
+        row_end: rows.length,
+        col_end: cols.length,
+        cells,
+        row_keys: rows,
+        col_keys: cols,
+        ...chanNames ? wantRle ? { channels_rle: channelsRle } : { channels } : {},
+        // plan-25 D4 piece 3: revision tag for the cache key.
+        eval_workspace_revision: ws.eval_workspace_revision ?? null
+      };
     },
     // Webview vocabulary view_rule_coverage → zig rule_coverage (DM4 —
     // cell_range isn't a zig RPC either). Old engines without the RPC
@@ -996,15 +1087,23 @@ function createEngineSession(om, hooks) {
     },
     async grid_viewport_snapshot(p) {
       const rows = p.row_keys ?? [], cols = p.col_keys ?? [];
+      const quiet = p?.quiet === true;
+      const wantRle = p.channels_rle === true && Array.isArray(p.channels) && p.channels.length > 0;
       const vd = await QUERIES.view_detail(p).catch(() => ({}));
-      const ws = await getWs();
+      const ws = await getWs(false, quiet);
+      const nCells = rows.length * cols.length;
       const channels = {};
+      const channelsRle = {};
       for (const ch of p.channels ?? []) {
         const atItem = ch.startsWith("at_") ? ch : `at_${ch}`;
         const keys = [];
         for (const r of rows) for (const c of cols)
           keys.push(viewAddrKey(ws, vd, r, c, atItem, p.page_selections));
-        const ev = await zrpc("evaluate_cells", {}, [vd.cube_id, keys]);
+        const ev = await zrpc("evaluate_cells", {}, [vd.cube_id, keys], quiet);
+        if (wantRle) {
+          channelsRle[ch] = encodeChannelRuns(ev?.result ?? [], 0, nCells);
+          continue;
+        }
         const map = {};
         (ev?.result ?? []).forEach((res, i) => {
           const v = res && typeof res === "object" ? res.value ?? null : res;
@@ -1013,7 +1112,15 @@ function createEngineSession(om, hooks) {
         });
         channels[ch] = map;
       }
-      return { view_id: p.view_id, cube_id: vd.cube_id ?? "", channels, item_formats: {}, group_formats: {}, user_override_addrs: [] };
+      return {
+        view_id: p.view_id,
+        cube_id: vd.cube_id ?? "",
+        ...wantRle ? { channels_rle: channelsRle } : { channels },
+        item_formats: {},
+        group_formats: {},
+        user_override_addrs: [],
+        eval_workspace_revision: ws.eval_workspace_revision ?? null
+      };
     },
     async timeline_snapshots() {
       return { snapshots: [] };
@@ -1217,6 +1324,8 @@ function createEngineSession(om, hooks) {
       const r2 = await zrpc("load_workspace_msgpack", {}, [bytes]);
       if (r2.error) throw new Error(`load_workspace: ${r2.error}`);
       wsCache = null;
+      wsTicket++;
+      wsInflight = null;
       await afterMutation();
       schedulePrewarm();
       return { ok: true };
