@@ -62,6 +62,17 @@ export interface CellRangeDTO {
    *  (non-null entries only). ABSENT (not null/empty) on backends that
    *  ignore the param — loadView reads that as packing=false. */
   channels?: Record<string, Record<string, any>>;
+  /** plan-25 D4 piece 2: the packed alternative to `channels` — emitted
+   *  only when the request carried `channels_rle: true` and the backend
+   *  understands it; never alongside `channels`. Per channel
+   *  `{palette: [distinct raw values], runs: [[palIdx | -1, runLen], ...]}`
+   *  over contiguous row-major band order (index = r*colKeys.length + c;
+   *  palIdx -1 = the cells the fat map would omit). */
+  channels_rle?: Record<string, { palette: any[]; runs: [number, number][] }>;
+  /** plan-25 D4 piece 3: live workspace publication counter — the
+   *  revision-keyed resolution cache's invalidation tag. null/absent =
+   *  the engine doesn't track revisions → caches always miss. */
+  eval_workspace_revision?: number | null;
 }
 export interface RuleDTO {
   id: string; cube_id: string; expression: string;
@@ -71,6 +82,9 @@ export interface WorkspaceRules { type: string; rules: RuleDTO[]; rule_order?: s
 export interface WorkspaceSummary {
   saved_default_view_id?: string | null;
   view_ids?: string[]; cube_ids?: string[]; dimension_ids?: string[];
+  /** plan-25 D4 piece 3: live workspace publication counter (null/absent
+   *  on engines without revision tracking → resolution caches always miss). */
+  eval_workspace_revision?: number | null;
 }
 export interface SelectionStats { sum?: number; avg?: number; count?: number; [k: string]: any }
 
@@ -158,9 +172,12 @@ export class OmApi {
    *  `quiet` keeps the call off the loading bus; `view_detail`/
    *  `page_selections` are the caller-resolved metadata so the backend skips
    *  its own require_view/page_selection fetches. All ignored by runtimes
-   *  that predate them (the reply then just lacks `channels`). */
+   *  that predate them (the reply then just lacks `channels`).
+   *  plan-25 D4 piece 2: `channels_rle` (with `channels`) asks for the
+   *  packed {palette,runs} encoding — reply gains `channels_rle` INSTEAD of
+   *  `channels`; backends that ignore it keep emitting `channels`. */
   cellRange(viewId: string, rowKeys: string[][], colKeys: string[][],
-    opts?: { channels?: string[] | null; quiet?: boolean; view_detail?: ViewDetail; page_selections?: Record<string, string> }): Promise<CellRangeDTO> {
+    opts?: { channels?: string[] | null; channels_rle?: boolean; quiet?: boolean; view_detail?: ViewDetail; page_selections?: Record<string, string> }): Promise<CellRangeDTO> {
     return this.t.request("query", { query_id: "cell_range", params: { view_id: viewId, row_keys: rowKeys, col_keys: colKeys, ...(opts ?? {}) } });
   }
   cellDetail(viewId: string, rowKey: string[], colKey: string[]): Promise<CellDTO> {

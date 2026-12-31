@@ -10,10 +10,23 @@
  */
 import {
   FormatTable, FMT_PIPELINE, PAINT_CHANNELS, FORMAT_CHANNELS,
+  GRID_PAINT_CHANNELS,
   HOT_FIELDS, AUX_FIELDS, XFID_MAX,
   fieldValue, fieldMask, channelMask, recEqual, recDelta, recMaskMerge,
   changedFields, canonicalSpecs, mergeChannels,
+  decodeChannelRuns, mergeChannelsRuns, ResolutionCache, FMT_NO_XF,
 } from "../webview/formatPipeline";
+// The canonical piece-2 encoder — bundled via esbuild --alias (npm run
+// test:formatpipeline maps @om/channel-rle → om-runtime-ts/src/channelRle.ts,
+// OM_TS_RUNTIME_DIR override). The ambient decl keeps `tsc --noEmit` green
+// when the sibling checkout is absent (the bundled check then fails at
+// esbuild, which is the honest signal).
+declare module "@om/channel-rle" {
+  export interface ChannelRunsBlock { palette: any[]; runs: [number, number][] }
+  export const RLE_ELIDED: number;
+  export function encodeChannelRuns(results: any[], base: number, nCells: number): ChannelRunsBlock;
+}
+import { encodeChannelRuns } from "@om/channel-rle";
 import { formatCellValue, compileCellFormatter, compileNumberFormat, canonicalPresetKey } from "../webview/formatting";
 import type { CellDTO } from "../webview/api";
 import * as fs from "node:fs";
@@ -369,6 +382,117 @@ const table = new FormatTable();
   eq(e2.fill, "#111", "omitted channel retains prior merged value");
   eq(c2.display_value, formatCellValue(1, { format_number: "preset:number(decimals=0)" }, "number"),
     "second merge reformats on the merged specs");
+}
+
+// ---- piece 2: channels_rle — decode + merge parity vs the canonical encoder --
+
+{
+  FMT_PIPELINE.enabled = true;
+  const W = 3, H = 5, nCells = W * H;
+  const keyAt = (i: number) => `[\"r${Math.floor(i / W)}\"]\uf8ff[\"c${i % W}\"]`;
+  // Per-channel evaluate_cells result streams — object entries ({value}),
+  // raw scalars, nulls — covering run structure, elision and dedup.
+  const chanResults: Record<string, any[]> = {
+    fill:          Array.from({ length: nCells }, (_, i) => ({ value: i < 9 ? "#fff2cc" : null })),
+    font_color:    Array.from({ length: nCells }, (_, i) => ({ value: i % 3 === 0 ? "#1a237e" : "#222222" })),
+    format_number: Array.from({ length: nCells }, (_, i) => ({ value: i % 4 === 0 ? "preset:number(decimals=2)" : null })),
+    format_text:   Array.from({ length: nCells }, () => ({ value: null })),
+    format_null:   Array.from({ length: nCells }, (_, i) => (i === 7 ? { value: "dash" } : null)),
+    format_error:  Array.from({ length: nCells }, () => null),
+  };
+  // Fat map (the naive feed) + RLE (the pipeline feed) over identical results.
+  const fat: Record<string, Record<string, any>> = {};
+  const rle: Record<string, { palette: any[]; runs: [number, number][] }> = {};
+  for (const ch of GRID_PAINT_CHANNELS) {
+    const res = chanResults[ch] ?? [];
+    const map: Record<string, any> = {};
+    for (let i = 0; i < nCells; i++) {
+      const r = res[i];
+      const v = r && typeof r === "object" ? (r.value ?? null) : r;
+      if (v !== null && v !== undefined) map[keyAt(i)] = v;
+    }
+    fat[ch] = map;
+    rle[ch] = encodeChannelRuns(res, 0, nCells);
+  }
+  // decode(rle) must equal the fat-map projection cell-for-cell.
+  for (const ch of GRID_PAINT_CHANNELS) {
+    const decoded = decodeChannelRuns(rle[ch], nCells);
+    const same = decoded.every((v, i) => {
+      const r = chanResults[ch][i];
+      const want = r && typeof r === "object" ? (r.value ?? null) : r;
+      return (v ?? null) === (want ?? null);
+    });
+    ok(same, `channels_rle decode parity: ${ch}`);
+  }
+  // mergeChannelsRuns(rle) == mergeChannels(fat) over a mixed band —
+  // identical display_value AND identical xfId (same table ⇒ same ids).
+  const t2 = new FormatTable();
+  const fatCells: CellDTO[] = [], rleCells: CellDTO[] = [];
+  for (let i = 0; i < nCells; i++) {
+    const v = i % 3 ? i * 0.5 : null;
+    const kind = typeof v === "number" ? "number" : "empty";
+    fatCells.push(makeCell(v, kind));
+    rleCells.push(makeCell(v, kind));
+  }
+  for (let i = 0; i < nCells; i++) mergeChannels(t2, fatCells[i], fat, keyAt(i));
+  mergeChannelsRuns(t2, (i) => rleCells[i], nCells, rle);
+  let same = true;
+  for (let i = 0; i < nCells; i++) {
+    const a = fatCells[i], b = rleCells[i];
+    if (a.display_value !== b.display_value || a.xfId !== b.xfId) {
+      same = false;
+      console.log(`  cell ${i}: fat {xfId=${a.xfId}, dv=${a.display_value}} vs rle {xfId=${b.xfId}, dv=${b.display_value}}`);
+    }
+  }
+  ok(same, "mergeChannelsRuns(channels_rle) == mergeChannels(channels) — same xfIds, same display_value");
+  // Run-granular interning: a uniform band interns once per run combination.
+  const t3 = new FormatTable();
+  let internCalls = 0;
+  const origIntern = t3.intern.bind(t3);
+  t3.intern = (s: any) => { internCalls++; return origIntern(s); };
+  const uniCells = Array.from({ length: nCells }, () => makeCell(1, "number"));
+  mergeChannelsRuns(t3, (i) => uniCells[i], nCells,
+    { fill: { palette: ["#eeeeee"], runs: [[0, nCells]] } });
+  eq(internCalls, 1, "uniform band: resolved spec interns exactly once per run");
+  // Prior-merge memoization still respects per-cell prior specs (re-merge on
+  // an already-painted cell keeps the omitted channel's prior value).
+  const t4 = new FormatTable();
+  const c0 = makeCell(2, "number");
+  mergeChannels(t4, c0, { fill: { k: "#111111" }, format_number: { k: "preset:percent(decimals=1)" } }, "k");
+  const c1 = makeCell(2, "number");
+  mergeChannels(t4, c1, { fill: { k: "#111111" }, format_number: { k: "preset:percent(decimals=1)" } }, "k");
+  const cells2 = [c0, c1];
+  mergeChannelsRuns(t4, (i) => cells2[i], 2,
+    { format_number: { palette: ["preset:number(decimals=0)"], runs: [[0, 2]] } });
+  eq(t4.entry(c0.xfId!).fill, "#111111", "RLE re-merge retains prior fill");
+  eq(c0.display_value, c1.display_value, "RLE re-merge memo handles prior specs");
+}
+
+// ---- piece 3: ResolutionCache — revision keying, LRU bound, load clear -----
+
+{
+  const cache = new ResolutionCache(3);
+  const xf = new Uint32Array([1, 2, FMT_NO_XF]);
+  cache.put("v1", "sel-a", { revision: 5, xf });
+  ok(cache.peek("v1", "sel-a") !== null, "cache peek sees stored entry");
+  eq(cache.get("v1", "sel-a", 5)?.xf[1], 2, "revision match hits");
+  ok(cache.get("v1", "sel-b", 5) === null, "other page selection misses");
+  cache.put("v1", "sel-b", { revision: 6, xf });
+  // The DoD negative case: a value edit bumps eval_workspace_revision → the
+  // stale entry misses AND is dropped eagerly (it can never hit again).
+  ok(cache.get("v1", "sel-a", 6) === null, "stale revision misses (edit invalidates)");
+  ok(cache.peek("v1", "sel-a") === null, "stale entry dropped eagerly");
+  cache.put("v1", "sel-c", { revision: 6, xf });
+  cache.put("v1", "sel-d", { revision: 6, xf });
+  cache.put("v1", "sel-e", { revision: 6, xf });
+  ok(cache.peek("v1", "sel-b") === null, "LRU bound evicts the oldest selection");
+  ok(cache.peek("v1", "sel-e") !== null, "LRU keeps the newest selection");
+  ok(cache.get("v2", "sel-a", 6) === null, "views key independently");
+  cache.delete("v1", "sel-e");
+  ok(cache.peek("v1", "sel-e") === null, "delete() drops a single entry (mid-fill flip)");
+  cache.clear();
+  ok(cache.peek("v1", "sel-d") === null, "clear() drops everything (workspace load reset)");
+  eq(FMT_NO_XF, 0xffffffff, "FMT_NO_XF sentinel fits Uint32");
 }
 
 // ---- decorator registry: renderer reads no channel names -------------------

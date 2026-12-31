@@ -239,6 +239,9 @@ export interface FormatEntry {
     readonly specs: Record<string, string>;
     readonly fill: string | null;
     readonly fontColor: string | null;
+    /** Any of the four format channels resolved non-empty — the cached-map
+     *  replay stamps display_value only for these entries. */
+    readonly hasFormat: boolean;
     /** Compiled preset composition — (value, kind) => display_value. */
     readonly format: (value: unknown, kind: string) => string;
 }
@@ -312,6 +315,7 @@ export class FormatTable {
             xfId, rec, escaped: rec === null, specs,
             fill: specs.fill ?? null,
             fontColor: specs.font_color ?? null,
+            hasFormat: FORMAT_CHANNELS.some((ch) => specs[ch] != null),
             format,
         };
     }
@@ -443,4 +447,162 @@ export function mergeChannels(table: FormatTable, cell: CellDTO,
     }
     cell.xfId = xfId;
     if (hasFmt) cell.display_value = table.entries[xfId].format(cell.value, cell.kind);
+}
+
+// ---- piece 2: run-length packed channel wire shape -------------------------
+
+/** plan-25 D4 piece 2 wire shape — the session layer's packed alternative
+ *  to the fat `{ch: {viewportCellKey: value}}` map (encodeChannelRuns in
+ *  om-runtime-ts/src/channelRle.ts; om-tools-web ports it). Arrives as
+ *  `channels_rle` only when the request opted in — the two shapes are never
+ *  emitted together. */
+export interface ChannelRunsBlock {
+    /** Distinct raw channel values, first-seen order. */
+    palette: any[];
+    /** [paletteIndex | RLE_ELIDED, runLength] pairs, row-major band order —
+     *  cell i corresponds to row floor(i/bandCols), col i%bandCols. */
+    runs: [number, number][];
+}
+/** Pal index for elided cells — the same cells the fat map omits. */
+export const RLE_ELIDED = -1;
+
+/** Expand a runs block to dense per-cell values (undefined = elided). */
+export function decodeChannelRuns(block: ChannelRunsBlock | undefined, nCells: number): any[] {
+    const values = new Array<any>(nCells);
+    if (!block) return values;
+    let i = 0;
+    for (const [palIdx, len] of block.runs) {
+        const v = palIdx === RLE_ELIDED ? undefined : block.palette[palIdx];
+        for (let k = 0; k < len && i < nCells; k++, i++) values[i] = v;
+    }
+    return values;
+}
+
+/** Per-channel run cursor: next() yields the value at successive row-major
+ *  cells (undefined once the runs exhaust — decode is defensive, malformed
+ *  short runs elide rather than misalign). */
+class RunCursor {
+    private ri = 0;
+    private left = 0;
+    private pal = RLE_ELIDED;
+    constructor(private block: ChannelRunsBlock | undefined) {}
+    next(): any {
+        while (this.left === 0) {
+            const run = this.block?.runs[this.ri++];
+            if (!run) return undefined;
+            this.pal = run[0];
+            this.left = run[1];
+        }
+        this.left--;
+        return this.pal === RLE_ELIDED ? undefined : this.block!.palette[this.pal];
+    }
+}
+
+function specsEqual(a: Record<string, string>, b: Record<string, string>): boolean {
+    const ka = Object.keys(a);
+    if (ka.length !== Object.keys(b).length) return false;
+    for (const k of ka) if (a[k] !== b[k]) return false;
+    return true;
+}
+
+/** plan-25 D4 piece 2 merge: decode {palette,runs} → the same spec merge +
+ *  intern as mergeChannels, but runs mean a cell whose resolved specs equal
+ *  the previous cell's reuses the interned xfId — a uniform band interns
+ *  exactly once. Output is pixel-identical to mergeChannels fed the fat map
+ *  (the parity suite proves it). cellAt indexes row-major over the band. */
+export function mergeChannelsRuns(table: FormatTable,
+    cellAt: (i: number) => CellDTO | undefined, nCells: number,
+    runsByCh: Record<string, ChannelRunsBlock | undefined>): void {
+    const curs = GRID_PAINT_CHANNELS.map((ch) => new RunCursor(runsByCh[ch]));
+    const isFmt = GRID_PAINT_CHANNELS.map((ch) => FORMAT_CHANNELS.includes(ch));
+    let memoSpecs: Record<string, string> | null = null;
+    let memoXfId: number | null = null;
+    for (let i = 0; i < nCells; i++) {
+        const incoming: Record<string, string> = {};
+        let hasFmt = false;
+        for (let c = 0; c < curs.length; c++) {
+            const v = curs[c].next();
+            if (v !== undefined && v !== null) {
+                incoming[GRID_PAINT_CHANNELS[c]] = String(v);
+                if (isFmt[c]) hasFmt = true;
+            }
+        }
+        const cell = cellAt(i);
+        if (!cell) continue;
+        const specs = { ...priorSpecs(table, cell), ...incoming };
+        let xfId: number | null;
+        if (memoSpecs !== null && specsEqual(specs, memoSpecs)) xfId = memoXfId;
+        else {
+            xfId = table.intern(specs);
+            memoSpecs = specs;
+            memoXfId = xfId;
+        }
+        if (xfId == null) {
+            // >65,535 distinct formats — u16 saturated: per-cell strings.
+            for (const ch of GRID_PAINT_CHANNELS) {
+                const v = specs[ch];
+                if (v != null) (cell as any)[ch] = v;
+            }
+            if (hasFmt) cell.display_value = formatCellValue(cell.value, cell, cell.kind);
+            continue;
+        }
+        cell.xfId = xfId;
+        if (hasFmt) cell.display_value = table.entries[xfId].format(cell.value, cell.kind);
+    }
+}
+
+// ---- piece 3: revision-keyed resolution-map cache --------------------------
+
+/** Sentinel inside a cached xf map: cell recorded "no interned format"
+ *  (dead spot, or the saturated escape — replays as no paint, exactly what
+ *  the live merge leaves). */
+export const FMT_NO_XF = 0xffffffff;
+
+/** piece-3 entry — resolved xfId per cell over the view's full key space
+ *  (row-major, stride = col-key count), tagged with the workspace revision
+ *  it was resolved at. */
+export interface ResolutionEntry {
+    revision: number;
+    xf: Uint32Array;
+}
+
+/** plan-25 D4 piece 3 — per-view, page-selection-keyed LRU of resolved
+ *  xfId maps. An entry hits only when its stored revision equals the live
+ *  eval_workspace_revision — the airtight invalidation key (any workspace
+ *  mutation bumps it; a key-space mutation changes shape, guarded by the
+ *  caller's xf.length check). clear() runs on workspace load: the revision
+ *  counter resets AND the xfIds die with their FormatTable. */
+export class ResolutionCache {
+    private byView = new Map<string, Map<string, ResolutionEntry>>();
+    constructor(private readonly lru = 8) {}
+
+    /** Candidate lookup without the revision gate — lets the caller decide
+     *  whether probing the live revision is worth an extra RPC. */
+    peek(viewId: string, selKey: string): ResolutionEntry | null {
+        return this.byView.get(viewId)?.get(selKey) ?? null;
+    }
+
+    /** Revision-gated hit; a stale entry is dropped eagerly (it can never
+     *  hit again — revisions only move forward within a workspace). */
+    get(viewId: string, selKey: string, revision: number): ResolutionEntry | null {
+        const pv = this.byView.get(viewId);
+        const e = pv?.get(selKey);
+        if (!pv || !e) return null;
+        if (e.revision !== revision) { pv.delete(selKey); return null; }
+        pv.delete(selKey); pv.set(selKey, e); // LRU touch
+        return e;
+    }
+
+    put(viewId: string, selKey: string, entry: ResolutionEntry): void {
+        let pv = this.byView.get(viewId);
+        if (!pv) { pv = new Map(); this.byView.set(viewId, pv); }
+        pv.delete(selKey); pv.set(selKey, entry);
+        while (pv.size > this.lru) pv.delete(pv.keys().next().value!);
+    }
+
+    delete(viewId: string, selKey: string): void {
+        this.byView.get(viewId)?.delete(selKey);
+    }
+
+    clear(): void { this.byView.clear(); }
 }

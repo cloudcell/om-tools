@@ -422,7 +422,7 @@
     "test:ruleinfo": "esbuild ./tools/ruleinfo-check.ts --bundle --platform=node --format=cjs --outfile=dist/ruleinfo-check.js && node dist/ruleinfo-check.js",
     "test:viewprefs": "esbuild ./tools/viewprefs-check.ts --bundle --platform=node --format=cjs --outfile=dist/viewprefs-check.js && node dist/viewprefs-check.js",
     "test:analytics": "esbuild ./tools/analytics-check.ts --bundle --platform=node --format=cjs --alias:posthog-js=./tools/posthog-stub.ts --outfile=dist/analytics-check.js && node dist/analytics-check.js && esbuild ./tools/analytics-check-vscode.ts --bundle --platform=node --format=cjs --alias:posthog-js=./tools/posthog-stub.ts --outfile=dist/analytics-check-vscode.js && node dist/analytics-check-vscode.js",
-    "test:formatpipeline": "esbuild ./tools/formatpipeline-check.ts --bundle --platform=node --format=cjs --outfile=dist/formatpipeline-check.js && node dist/formatpipeline-check.js",
+    "test:formatpipeline": "esbuild ./tools/formatpipeline-check.ts --bundle --platform=node --format=cjs --alias:@om/channel-rle=${OM_TS_RUNTIME_DIR:-../om-runtime-ts}/src/channelRle.ts --outfile=dist/formatpipeline-check.js && node dist/formatpipeline-check.js",
     "bench:format": "esbuild ./webview/formatting.bench.ts --bundle --platform=node --format=cjs --outfile=dist/formatting.bench.js && node --expose-gc dist/formatting.bench.js"
   },
   "devDependencies": {
