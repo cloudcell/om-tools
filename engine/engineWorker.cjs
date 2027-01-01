@@ -484,6 +484,34 @@ function encodeChannelRuns(results, base, nCells) {
   }
   return { palette, runs };
 }
+function encodeSparseChannelRuns(pairs, nCells) {
+  const palIndex = /* @__PURE__ */ new Map();
+  const palette = [];
+  const runs = [];
+  const pushRun = (idx, n) => {
+    const last = runs[runs.length - 1];
+    if (last && last[0] === idx) last[1] += n;
+    else runs.push([idx, n]);
+  };
+  let cursor = 0;
+  for (const [i, v] of pairs) {
+    if (i > cursor) pushRun(RLE_ELIDED, i - cursor);
+    let idx = RLE_ELIDED;
+    if (v !== null && v !== void 0) {
+      let p = palIndex.get(v);
+      if (p === void 0) {
+        p = palette.length;
+        palette.push(v);
+        palIndex.set(v, p);
+      }
+      idx = p;
+    }
+    pushRun(idx, 1);
+    cursor = i + 1;
+  }
+  if (cursor < nCells) pushRun(RLE_ELIDED, nCells - cursor);
+  return { palette, runs };
+}
 
 // src/omSnapshotJson.ts
 var te2 = new TextEncoder();
@@ -1035,31 +1063,65 @@ function createEngineSession(om, hooks) {
       const quiet = p?.quiet === true;
       const vd = p.view_detail ?? await QUERIES.view_detail(p).catch(() => ({}));
       const ws = await getWs(false, quiet);
-      const pageSel = { ...await pageSelMap(p.view_id, vd.page_dim_ids ?? [], quiet), ...p.page_selections ?? {} };
-      const addrFor = (rowKey, colKey) => viewAddrKey(ws, vd, rowKey, colKey, null, pageSel);
+      const callerSel = p.page_selections ?? {};
+      const missingSel = (vd.page_dim_ids ?? []).filter((d) => callerSel[d] == null);
+      const pageSel = { ...missingSel.length ? await pageSelMap(p.view_id, missingSel, quiet) : {}, ...callerSel };
+      const addrFor = (() => {
+        const cube = (ws.cubes ?? {})[vd.cube_id] ?? {};
+        const dimOrder = cube.dimension_ids ?? cube.dimensions ?? [];
+        const rowDims = vd.row_dim_ids ?? [], colDims = vd.col_dim_ids ?? [];
+        const fns = dimOrder.map((d) => {
+          if (d === "@") return (rk, ck, at) => at;
+          const ri = rowDims.indexOf(d);
+          if (ri >= 0) return (rk) => rk[ri] ?? "";
+          const ci = colDims.indexOf(d);
+          if (ci >= 0) return (rk, ck) => ck[ci] ?? "";
+          const its = pageSel[d] ?? itemsOf((ws.dimensions ?? {})[d] ?? {})[0]?.id ?? "";
+          return () => its;
+        });
+        const baseAt = pageSel["@"] ?? "at_value";
+        return (rowKey, colKey, at = baseAt) => fns.map((f) => f(rowKey, colKey, at)).join("|");
+      })();
       const addrKeys = [];
       for (let r = 0; r < rows.length; r++)
         for (let c = 0; c < cols.length; c++)
           addrKeys.push(addrFor(rows[r], cols[c]));
       const chanNames = Array.isArray(p.channels) ? p.channels : null;
       const wantRle = p.channels_rle === true && chanNames != null && chanNames.length > 0;
-      let evalKeys = addrKeys;
-      if (chanNames) {
+      const chanItems = chanNames ? chanNames.map((ch) => ch.startsWith("at_") ? ch : `at_${ch}`) : null;
+      let ev = chanItems ? await zrpc("evaluate_cells", {}, [vd.cube_id, addrKeys, chanItems], quiet) : await zrpc("evaluate_cells", {}, [vd.cube_id, addrKeys], quiet);
+      let sparseChans = null;
+      let results = ev?.result ?? [];
+      if (chanItems && ev?.result && !Array.isArray(ev.result)) {
+        sparseChans = ev.result.channels ?? {};
+        results = ev.result.cells ?? [];
+      } else if (chanItems) {
         const chanKeys = [];
-        for (const ch of chanNames) {
-          const atItem = ch.startsWith("at_") ? ch : `at_${ch}`;
+        for (const atItem of chanItems)
           for (let r = 0; r < rows.length; r++)
             for (let c = 0; c < cols.length; c++)
-              chanKeys.push(viewAddrKey(ws, vd, rows[r], cols[c], atItem, pageSel));
-        }
-        evalKeys = [...addrKeys, ...chanKeys];
+              chanKeys.push(addrFor(rows[r], cols[c], atItem));
+        ev = await zrpc("evaluate_cells", {}, [vd.cube_id, [...addrKeys, ...chanKeys]], quiet);
+        results = ev?.result ?? [];
       }
-      const ev = await zrpc("evaluate_cells", {}, [vd.cube_id, evalKeys], quiet);
-      const results = ev?.result ?? [];
       const nCells = rows.length * cols.length;
       const channels = {};
       const channelsRle = {};
       (chanNames ?? []).forEach((ch, bi) => {
+        if (sparseChans) {
+          const pairs = sparseChans[chanItems[bi]] ?? [];
+          if (wantRle) {
+            channelsRle[ch] = encodeSparseChannelRuns(pairs, nCells);
+            return;
+          }
+          const map2 = {};
+          for (const [i, v] of pairs) {
+            if (v !== null && v !== void 0)
+              map2[viewportCellKey(rows[Math.floor(i / cols.length)], cols[i % cols.length])] = v;
+          }
+          channels[ch] = map2;
+          return;
+        }
         const base = nCells * (1 + bi);
         if (wantRle) {
           channelsRle[ch] = encodeChannelRuns(results, base, nCells);
@@ -1260,10 +1322,43 @@ function createEngineSession(om, hooks) {
       const wantRle = p.channels_rle === true && Array.isArray(p.channels) && p.channels.length > 0;
       const vd = await QUERIES.view_detail(p).catch(() => ({}));
       const ws = await getWs(false, quiet);
-      const sel = { ...await pageSelMap(p.view_id, vd.page_dim_ids ?? [], quiet), ...p.page_selections ?? {} };
+      const callerSel = p.page_selections ?? {};
+      const missingSel = (vd.page_dim_ids ?? []).filter((d) => callerSel[d] == null);
+      const sel = { ...missingSel.length ? await pageSelMap(p.view_id, missingSel, quiet) : {}, ...callerSel };
       const nCells = rows.length * cols.length;
       const channels = {};
       const channelsRle = {};
+      const chans = (p.channels ?? []).map((ch) => ch.startsWith("at_") ? ch : `at_${ch}`);
+      if (chans.length >= 2 && nCells > 0) {
+        const baseKeys = [];
+        for (const r of rows) for (const c of cols)
+          baseKeys.push(viewAddrKey(ws, vd, r, c, "at_value", sel));
+        const ev = await zrpc("evaluate_cells", {}, [vd.cube_id, baseKeys, chans], quiet);
+        if (ev?.result && !Array.isArray(ev.result) && ev.result.channels) {
+          (p.channels ?? []).forEach((ch, bi) => {
+            const pairs = ev.result.channels[chans[bi]] ?? [];
+            if (wantRle) {
+              channelsRle[ch] = encodeSparseChannelRuns(pairs, nCells);
+              return;
+            }
+            const map = {};
+            for (const [i, v] of pairs) {
+              if (v !== null && v !== void 0)
+                map[viewportCellKey(rows[Math.floor(i / cols.length)], cols[i % cols.length])] = v;
+            }
+            channels[ch] = map;
+          });
+          return {
+            view_id: p.view_id,
+            cube_id: vd.cube_id ?? "",
+            ...wantRle ? { channels_rle: channelsRle } : { channels },
+            item_formats: {},
+            group_formats: {},
+            user_override_addrs: [],
+            eval_workspace_revision: ws.eval_workspace_revision ?? null
+          };
+        }
+      }
       for (const ch of p.channels ?? []) {
         const atItem = ch.startsWith("at_") ? ch : `at_${ch}`;
         const keys = [];
