@@ -119,9 +119,12 @@ export class WebSocketTransport implements Transport {
     };
   }
 
-  private onMessage(raw: string) {
+  private onMessage(raw: string | unknown) {
+    // plan-33 P2: an in-page WebSocketLike (LocalSocket) may hand the reply
+    // object over directly for whitelisted large replies — bypassing the
+    // JSON round-trip. A real WebSocket always delivers a string.
     let msg: any;
-    try { msg = JSON.parse(raw); } catch { return; }
+    try { msg = typeof raw === "string" ? JSON.parse(raw) : raw; } catch { return; }
     if (msg.type === "response") {
       const p = this.pending.get(msg.id);
       if (p) { this.pending.delete(msg.id); msg.ok ? p.resolve(msg.data) : p.reject(new Error(msg.error || "failed")); }

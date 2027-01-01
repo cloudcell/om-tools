@@ -466,35 +466,58 @@ export interface ChannelRunsBlock {
 /** Pal index for elided cells — the same cells the fat map omits. */
 export const RLE_ELIDED = -1;
 
-/** Expand a runs block to dense per-cell values (undefined = elided). */
-export function decodeChannelRuns(block: ChannelRunsBlock | undefined, nCells: number): any[] {
+/** plan-33 P1: the per-channel dense alternative to {palette,runs} — a
+ *  flat value array in row-major cell order. The engine picks per channel:
+ *  runs when the palette stays small, dense when it would degenerate
+ *  (~unique values, e.g. at_value floats). null entries are the elided
+ *  cells — exactly what an RLE_ELIDED run decodes to. One reply may mix
+ *  both shapes across channels. */
+export interface ChannelDenseBlock {
+    dense: any[];
+}
+/** A `channels_rle` per-channel block — either wire shape. */
+export type ChannelBlock = ChannelRunsBlock | ChannelDenseBlock;
+
+/** Expand a runs or dense block to dense per-cell values (undefined = elided). */
+export function decodeChannelRuns(block: ChannelBlock | undefined, nCells: number): any[] {
     const values = new Array<any>(nCells);
     if (!block) return values;
+    if ("dense" in block) {
+        for (let i = 0; i < Math.min(block.dense.length, nCells); i++)
+            if (block.dense[i] != null) values[i] = block.dense[i];
+        return values;
+    }
     let i = 0;
-    for (const [palIdx, len] of block.runs) {
+    for (const [palIdx, len] of block.runs ?? []) {
         const v = palIdx === RLE_ELIDED ? undefined : block.palette[palIdx];
         for (let k = 0; k < len && i < nCells; k++, i++) values[i] = v;
     }
     return values;
 }
 
-/** Per-channel run cursor: next() yields the value at successive row-major
- *  cells (undefined once the runs exhaust — decode is defensive, malformed
- *  short runs elide rather than misalign). */
+/** Per-channel value cursor: next() yields the value at successive row-major
+ *  cells (undefined once the block exhausts — decode is defensive, malformed
+ *  short blocks elide rather than misalign). Reads {palette,runs} and the
+ *  plan-33 {dense} flat-array shape alike; a dense null is the same elided
+ *  cell an RLE_ELIDED run yields undefined for. */
 class RunCursor {
     private ri = 0;
+    private di = 0;
     private left = 0;
     private pal = RLE_ELIDED;
-    constructor(private block: ChannelRunsBlock | undefined) {}
+    constructor(private block: ChannelBlock | undefined) {}
     next(): any {
+        const b = this.block;
+        if (b && "dense" in b)
+            return this.di < b.dense.length ? b.dense[this.di++] : undefined;
         while (this.left === 0) {
-            const run = this.block?.runs[this.ri++];
+            const run = b?.runs[this.ri++];
             if (!run) return undefined;
             this.pal = run[0];
             this.left = run[1];
         }
         this.left--;
-        return this.pal === RLE_ELIDED ? undefined : this.block!.palette[this.pal];
+        return this.pal === RLE_ELIDED ? undefined : b!.palette[this.pal];
     }
 }
 
@@ -508,11 +531,13 @@ function specsEqual(a: Record<string, string>, b: Record<string, string>): boole
 /** plan-25 D4 piece 2 merge: decode {palette,runs} → the same spec merge +
  *  intern as mergeChannels, but runs mean a cell whose resolved specs equal
  *  the previous cell's reuses the interned xfId — a uniform band interns
- *  exactly once. Output is pixel-identical to mergeChannels fed the fat map
+ *  exactly once. plan-33: each channel's block may instead be {dense:
+ *  [v0…vN]} — the RunCursor reads both, so a mixed-shape reply merges in
+ *  one pass. Output is pixel-identical to mergeChannels fed the fat map
  *  (the parity suite proves it). cellAt indexes row-major over the band. */
 export function mergeChannelsRuns(table: FormatTable,
     cellAt: (i: number) => CellDTO | undefined, nCells: number,
-    runsByCh: Record<string, ChannelRunsBlock | undefined>): void {
+    runsByCh: Record<string, ChannelBlock | undefined>): void {
     const curs = GRID_PAINT_CHANNELS.map((ch) => new RunCursor(runsByCh[ch]));
     const isFmt = GRID_PAINT_CHANNELS.map((ch) => FORMAT_CHANNELS.includes(ch));
     let memoSpecs: Record<string, string> | null = null;

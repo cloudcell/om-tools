@@ -1092,6 +1092,10 @@ export class Store {
       // engine time between user-facing bands (plan-21 P1).
       // plan-27: a bandCache hit installs the completed matrix outright —
       // no fill runs (fmtRev/fmtFlipped moot on this path).
+      // plan-33: every request in this fill tail (windowed snapshot, band
+      // cell_range, full snapshot) is quiet — NOT the pane's `quiet` flag —
+      // so the loading overlay detaches at pane paint; band work is tracked
+      // by the inline pending-band hint, not the modal.
       if (cells && !bandEntry) (async () => {
         const w = window as any;
         w.__omBandedFill = (w.__omBandedFill ?? 0) + 1;
@@ -1123,7 +1127,7 @@ export class Store {
           const winHi = Math.min(rk.length, Math.max(winLo + VIEWPORT_LIMITS.windowBandSpan * bandRows, anchor + vRows));
           const windowedSnapshot = async (): Promise<boolean> => {
             const snapWin = await this.api
-              .gridViewportSnapshot(viewId, rk.slice(winLo, winHi), ck, pageSel, GRID_PAINT_CHANNELS, quiet)
+              .gridViewportSnapshot(viewId, rk.slice(winLo, winHi), ck, pageSel, GRID_PAINT_CHANNELS, true)
               .catch(() => null);
             if (this.state.viewStates[viewId]?.cells !== cells) return false;
             this.mergeChannelPaints(cells, rk.slice(winLo, winHi), ck, snapWin,
@@ -1160,7 +1164,7 @@ export class Store {
             const req = () => this.api.cellRange(viewId, bandRk, ck, {
               channels: bandChannels,
               channels_rle: bandChannels != null && FMT_PIPELINE.enabled,
-              quiet, view_detail: detail, page_selections: pageSel,
+              quiet: true, view_detail: detail, page_selections: pageSel,
             }).catch(() => null);
             const band = (await req()) ?? (await req()); // one retry before surrender
             if (band == null) { failed.push([r0, n]); continue; }
@@ -1225,7 +1229,7 @@ export class Store {
           // when that refresh is suppressed).
           let fmtSnapOk = false;
           if (!this.packing || fmtFlipped) {
-            const snap = await this.api.gridViewportSnapshot(viewId, rk, ck, pageSel, GRID_PAINT_CHANNELS, quiet).catch(() => null);
+            const snap = await this.api.gridViewportSnapshot(viewId, rk, ck, pageSel, GRID_PAINT_CHANNELS, true).catch(() => null);
             if (this.state.viewStates[viewId]?.cells !== cells) return;
             fmtSnapOk = snap != null;
             this.mergeChannelPaints(cells, rk, ck, snap, { rec: fmtRec ?? undefined });
