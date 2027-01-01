@@ -706,6 +706,62 @@ function createEngineSession(om, hooks) {
       });
     }
   };
+  const FILL_EVAL = {
+    maxEvalMs: 80,
+    // client budget; the engine clamps to fill_eval_budget_ms (r7-F15)
+    yieldMs: 6
+    // event-loop gap between continuation slices
+  };
+  async function evalCellsOnce(cubeId, keys, chanItems, quiet) {
+    const r = await zrpc("evaluate_cells", {}, [cubeId, keys, chanItems ?? null, { max_eval_ms: FILL_EVAL.maxEvalMs }], quiet);
+    const res = r?.result;
+    if (r?.error || res == null || Array.isArray(res))
+      return {
+        cells: Array.isArray(res) ? res : [],
+        channels: null,
+        truncated: false,
+        nextKeyIndex: Array.isArray(res) ? res.length : 0,
+        enveloped: false,
+        error: r?.error ?? null
+      };
+    const cells = Array.isArray(res.cells) ? res.cells : [];
+    return {
+      cells,
+      channels: res.channels && typeof res.channels === "object" ? res.channels : null,
+      truncated: res.truncated === true,
+      nextKeyIndex: typeof res.next_key_index === "number" ? res.next_key_index : cells.length,
+      enveloped: true,
+      error: null
+    };
+  }
+  async function evalCellsFilled(cubeId, keys, chanItems, quiet) {
+    const snapTicket = wsTicket, snapGen = prewarmGen;
+    const cells = [];
+    let channels = null;
+    let served = 0;
+    for (; ; ) {
+      const part = await evalCellsOnce(cubeId, served === 0 ? keys : keys.slice(served), chanItems, served === 0 ? quiet : true);
+      if (part.error && served > 0)
+        throw new Error(`evaluate_cells continuation: ${typeof part.error === "string" ? part.error : JSON.stringify(part.error)}`);
+      if (!part.enveloped) {
+        if (served === 0) return { cells: part.cells, channels: part.channels, enveloped: false };
+        cells.push(...part.cells);
+        break;
+      }
+      cells.push(...part.cells);
+      if (part.channels) {
+        channels ??= {};
+        for (const [at, pairs] of Object.entries(part.channels))
+          for (const [i, v] of pairs ?? []) (channels[at] ??= []).push([i + served, v]);
+      }
+      if (!part.truncated) break;
+      if (!(part.nextKeyIndex > 0) || served + part.nextKeyIndex >= keys.length) break;
+      if (wsTicket !== snapTicket || prewarmGen !== snapGen) break;
+      served += part.nextKeyIndex;
+      await new Promise((r) => setTimeout(r, FILL_EVAL.yieldMs));
+    }
+    return { cells, channels, enveloped: true };
+  }
   let prewarmGen = 0;
   let inflightUserRpc = 0;
   let hydrateDerivedAvail = true;
@@ -729,8 +785,12 @@ function createEngineSession(om, hooks) {
     // gate cap — a view-less model must still warm
     drainMs: 80,
     // plan-31 P4: engine-time budget per hydrate_derived poll
-    drainMaxPolls: 200
+    drainMaxPolls: 200,
     // ~12s of quiet polling — a wedged pending state can't starve the remaining views
+    drainAllMaxMs: 3e4,
+    // plan-32 P2: drain-all sweep wall cap — a pathological stash can't churn forever
+    drainAllMaxCells: 2e6
+    // plan-32 P2: drain-all sweep cell cap
   };
   function schedulePrewarm() {
     const gen = ++prewarmGen;
@@ -779,7 +839,7 @@ function createEngineSession(om, hooks) {
         if (!vd?.cube_id) continue;
         if (hydrateDerivedAvail && !drainedCubes.has(vd.cube_id)) {
           for (let polls = 0; gen === prewarmGen && polls < PREWARM.drainMaxPolls; polls++) {
-            if (inflightUserRpc > 0) {
+            if (inflightUserRpc > 0 || userTxDepth > 0) {
               await new Promise((r) => setTimeout(r, 60));
               continue;
             }
@@ -851,10 +911,11 @@ function createEngineSession(om, hooks) {
             }
             const n = Math.min(batch, addrKeys.length - i);
             const t0 = performance.now();
-            await zrpc("evaluate_cells", {}, [vd.cube_id, addrKeys.slice(i, i + n)], true).catch(() => null);
+            const part = await evalCellsOnce(vd.cube_id, addrKeys.slice(i, i + n), null, true).catch(() => null);
+            const servedSlice = part ? Math.max(1, Math.min(n, part.nextKeyIndex)) : n;
             const dt = performance.now() - t0;
-            i += n;
-            warmed += n;
+            i += servedSlice;
+            warmed += servedSlice;
             globalThis.__omPrewarm.warmed = warmed;
             batch = Math.max(1, Math.min(512, Math.round(n * (PREWARM.targetMs / Math.max(dt, 1)))));
             await new Promise((r) => setTimeout(r, PREWARM.yieldMs));
@@ -869,6 +930,30 @@ function createEngineSession(om, hooks) {
           }
         }
       }
+    if (hydrateDerivedAvail && gen === prewarmGen) {
+      const t0 = Date.now();
+      const sweptCells = /* @__PURE__ */ new Map();
+      let swept = 0;
+      while (gen === prewarmGen && Date.now() - t0 < PREWARM.drainAllMaxMs && swept < PREWARM.drainAllMaxCells) {
+        if (inflightUserRpc > 0 || userTxDepth > 0) {
+          await new Promise((r) => setTimeout(r, 60));
+          continue;
+        }
+        const d = await zrpc("hydrate_derived", {}, null, true).catch(() => null);
+        const res = d?.result;
+        if (!d || d.error || !res || res.error) {
+          hydrateDerivedAvail = false;
+          break;
+        }
+        const cur = Number(res.cells_done ?? 0);
+        const prev = sweptCells.get(res.cube_id) ?? 0;
+        if (typeof res.cube_id === "string" && cur > prev) {
+          swept += cur - prev;
+          sweptCells.set(res.cube_id, cur);
+        }
+        if (res.done === true && !(res.pending_cubes ?? []).length) break;
+      }
+    }
     globalThis.__omPrewarm = { warmed, done: true };
   }
   async function itemNameResolver() {
@@ -1119,20 +1204,19 @@ function createEngineSession(om, hooks) {
       const chanNames = Array.isArray(p.channels) ? p.channels : null;
       const wantRle = p.channels_rle === true && chanNames != null && chanNames.length > 0;
       const chanItems = chanNames ? chanNames.map((ch) => ch.startsWith("at_") ? ch : `at_${ch}`) : null;
-      let ev = chanItems ? await zrpc("evaluate_cells", {}, [vd.cube_id, addrKeys, chanItems], quiet) : await zrpc("evaluate_cells", {}, [vd.cube_id, addrKeys], quiet);
+      let ev = await evalCellsFilled(vd.cube_id, addrKeys, chanItems, quiet);
       let sparseChans = null;
-      let results = ev?.result ?? [];
-      if (chanItems && ev?.result && !Array.isArray(ev.result)) {
-        sparseChans = ev.result.channels ?? {};
-        results = ev.result.cells ?? [];
+      let results = ev.cells;
+      if (chanItems && ev.enveloped) {
+        sparseChans = ev.channels ?? {};
       } else if (chanItems) {
         const chanKeys = [];
         for (const atItem of chanItems)
           for (let r = 0; r < rows.length; r++)
             for (let c = 0; c < cols.length; c++)
               chanKeys.push(addrFor(rows[r], cols[c], atItem));
-        ev = await zrpc("evaluate_cells", {}, [vd.cube_id, [...addrKeys, ...chanKeys]], quiet);
-        results = ev?.result ?? [];
+        ev = await evalCellsFilled(vd.cube_id, [...addrKeys, ...chanKeys], null, quiet);
+        results = ev.cells;
       }
       const nCells = rows.length * cols.length;
       const channels = {};
@@ -1320,7 +1404,7 @@ function createEngineSession(om, hooks) {
         const sampled = totalCount > MAX_PAIRS;
         if (sampled) pairs.length = MAX_PAIRS;
         const addrKeys = pairs.map(([rk, ck]) => viewAddrKey(ws, vd, rk, ck, null, sel));
-        const results = (await zrpc("evaluate_cells", {}, [vd.cube_id, addrKeys]).catch(() => null))?.result ?? [];
+        const results = (await evalCellsFilled(vd.cube_id, addrKeys, null, false).catch(() => null))?.cells ?? [];
         let count = 0, counta = 0, sum = 0, min = null, max = null;
         for (let i = 0; i < pairs.length; i++) {
           const res = results[i];
@@ -1363,10 +1447,10 @@ function createEngineSession(om, hooks) {
         const baseKeys = [];
         for (const r of rows) for (const c of cols)
           baseKeys.push(viewAddrKey(ws, vd, r, c, "at_value", sel));
-        const ev = await zrpc("evaluate_cells", {}, [vd.cube_id, baseKeys, chans], quiet);
-        if (ev?.result && !Array.isArray(ev.result) && ev.result.channels) {
+        const ev = await evalCellsFilled(vd.cube_id, baseKeys, chans, quiet);
+        if (ev.enveloped && ev.channels) {
           (p.channels ?? []).forEach((ch, bi) => {
-            const pairs = ev.result.channels[chans[bi]] ?? [];
+            const pairs = ev.channels[chans[bi]] ?? [];
             if (wantRle) {
               channelsRle[ch] = encodeSparseChannelRuns(pairs, nCells);
               return;
@@ -1394,13 +1478,13 @@ function createEngineSession(om, hooks) {
         const keys = [];
         for (const r of rows) for (const c of cols)
           keys.push(viewAddrKey(ws, vd, r, c, atItem, sel));
-        const ev = await zrpc("evaluate_cells", {}, [vd.cube_id, keys], quiet);
+        const ev = await evalCellsFilled(vd.cube_id, keys, null, quiet);
         if (wantRle) {
-          channelsRle[ch] = encodeChannelRuns(ev?.result ?? [], 0, nCells);
+          channelsRle[ch] = encodeChannelRuns(ev.cells, 0, nCells);
           continue;
         }
         const map = {};
-        (ev?.result ?? []).forEach((res, i) => {
+        ev.cells.forEach((res, i) => {
           const v = res && typeof res === "object" ? res.value ?? null : res;
           if (v !== null && v !== void 0)
             map[viewportCellKey(rows[Math.floor(i / cols.length)], cols[i % cols.length])] = v;
@@ -1453,8 +1537,8 @@ function createEngineSession(om, hooks) {
       for (const ch of p.channels ?? []) {
         const atItem = ch.startsWith("at_") ? ch : `at_${ch}`;
         const key = viewAddrKey(ws, vd, p.row_key ?? [], p.col_key ?? [], atItem, sel);
-        const ev = await zrpc("evaluate_cells", {}, [vd.cube_id, [key]]);
-        const res = (ev?.result ?? [])[0];
+        const ev = await evalCellsFilled(vd.cube_id, [key], null, false);
+        const res = ev.cells[0];
         const v = res && typeof res === "object" ? res.value ?? null : res;
         chData[ch] = v ?? null;
       }
