@@ -536,8 +536,15 @@ export class Store {
    *  carried (absent → the latest observed workspaceEpoch; still absent →
    *  the gate simply stays off). */
   noteSaved(epoch?: number | null) {
-    if (typeof epoch === "number" && Number.isFinite(epoch)) this.state.lastSavedEpoch = epoch;
-    else if (this.state.workspaceEpoch !== null) this.state.lastSavedEpoch = this.state.workspaceEpoch;
+    if (typeof epoch === "number" && Number.isFinite(epoch)) {
+      // The save reply's epoch is a fresh engine observation — stamp BOTH
+      // fields. Storing only lastSavedEpoch while workspaceEpoch still holds
+      // a stale merged value leaves the ● lit on a clean save. A mutation
+      // that genuinely landed post-capture re-advances workspaceEpoch on
+      // the next merge and relights the ● honestly.
+      this.state.lastSavedEpoch = epoch;
+      this.state.workspaceEpoch = epoch;
+    } else if (this.state.workspaceEpoch !== null) this.state.lastSavedEpoch = this.state.workspaceEpoch;
     this.state.lastSavedAt = Date.now();
     this.state.dirty = false;
     this.state.saving = false;

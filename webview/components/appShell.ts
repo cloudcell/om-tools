@@ -1470,10 +1470,12 @@ export class AppShell {
       // retained destination — the file already holds these exact bytes, so
       // re-serializing is pure cost (SolidWorks: no-op saves must be free).
       if (this.store.epochGateHit(this.bundleTarget != null)) { this.store.noteSaved(); return; }
-      const b = await this.buildBundleBytes();
-      if (!b) return;
+      // "Saving…" must light BEFORE the serialize — the encode + chunk
+      // pulls are the long pole, not the write.
       this.store.set({ saving: true });
       try {
+        const b = await this.buildBundleBytes();
+        if (!b) return;
         // Retention: reuse the host's remembered target only while the
         // client also remembers one — after a workspace load a stale
         // retention must not silently redirect the write, so no client-side
@@ -1527,11 +1529,16 @@ export class AppShell {
         // Shares the save pipeline's buildBundleBytes (plan-26 r11-F1) — the
         // dialog's regenerated descriptor carries the public model URL.
         const s = JSON.parse(json) as SessionDescriptor;
-        const b = await this.buildBundleBytes(s);
-        if (!b) return;
-        const res = await this.writeBundle(b, suggested.replace(/\.omsession\.json$/i, "") + BUNDLE_EXT);
-        if (res?.downloaded)
-          await alertDialog("Saved to Downloads", "Your browser doesn't support choosing a save location — the bundle was downloaded to your default Downloads folder.");
+        this.store.set({ saving: true });
+        try {
+          const b = await this.buildBundleBytes(s);
+          if (!b) return;
+          const res = await this.writeBundle(b, suggested.replace(/\.omsession\.json$/i, "") + BUNDLE_EXT);
+          if (res?.downloaded)
+            await alertDialog("Saved to Downloads", "Your browser doesn't support choosing a save location — the bundle was downloaded to your default Downloads folder.");
+        } finally {
+          this.store.set({ saving: false });
+        }
       },
       onDownloadSession: (json) => this.writeSessionJson(json),
     });
