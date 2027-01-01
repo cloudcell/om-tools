@@ -100,11 +100,12 @@ export class MultilevelGrid {
    *  view state); without it the grid follows the focused group — the legacy use. */
   constructor(private store: Store, private gid?: string) {}
 
-  /** Live scroll offsets of this grid's scroll element (null when not mounted) —
-   *  session capture reads these for the view the grid currently renders. */
-  scrollOffsets(): { left: number; top: number } | null {
+  /** Live scroll offsets + client size of this grid's scroll element (null when
+   *  not mounted) — session capture reads the offsets for the view the grid
+   *  currently renders; loadView's pane first request sizes off the client. */
+  scrollOffsets(): { left: number; top: number; clientHeight: number; clientWidth: number } | null {
     const el = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement | null;
-    return el ? { left: el.scrollLeft, top: el.scrollTop } : null;
+    return el ? { left: el.scrollLeft, top: el.scrollTop, clientHeight: el.clientHeight, clientWidth: el.clientWidth } : null;
   }
   root = el("div", { class: "center ml-grid", tabindex: "0" }) as HTMLElement;
   private pivot = new PivotBar(this.store, this.gid);

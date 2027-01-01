@@ -14,15 +14,16 @@ import { VIEWPREFS_SCHEMA, viewPrefsFromObject, type ViewPrefsDescriptor, type V
  *  bounds loadView's fill chain relies on; no bare literals in that logic. */
 const VIEWPORT_LIMITS = {
   bandCells: 2000,        // max value cells per band cell_range — bounds the packed-key payload (~1 MB/band under the 4 MB request cap)
-  firstRows: 32,          // firstCells window rows — the raw first paint
-  firstCols: 28,          // firstCells window cols
-  windowBandSpan: 4,      // fallback windowed-snapshot span, in bands, centered on the anchor band
+  firstRows: 32,          // pane first-request row estimate when the grid isn't mounted (no clientHeight)
+  firstCols: 28,          // pane first-request col estimate (no clientWidth)
+  windowBandSpan: 4,      // fallback windowed-snapshot span, in bands, starting one band above the pane
   bandNotifyMs: 250,      // band-landed repaint throttle
   anchorNearBelow: 40,    // anchor-proximity repaint bound (data rows below the anchor)
   anchorNearAbove: 8,     // anchor-proximity repaint bound (data rows above the anchor)
   resumeQuietMs: 250,     // resumeWhenQuiet: quiet gap before a held notify emits
   resumeQuietCapMs: 2500, // resumeWhenQuiet: hard cap on the hold
   rowHeightPx: 22,        // mirrors multilevelGrid METRICS.rowH (scroll px → row estimate)
+  colWidthPx: 90,         // mirrors multilevelGrid METRICS.colW (scroll px → col estimate; per-view colWidths make it approximate — tail bands cover)
 };
 
 /** Default panel sizes, px (T-045); same as the CSS variables in styles.css. */
@@ -825,7 +826,7 @@ export class Store {
     // plan-22 F2: re-activating an already-painted view (cells != null — e.g.
     // a tab switch inside the apply window) runs the whole chain quiet so it
     // never re-arms the "Rendering views…" overlay. cells == null is the
-    // non-quiet discriminator: cold first paint keeps firstCells non-quiet,
+    // non-quiet discriminator: cold first paint keeps the pane request non-quiet,
     // which is what opens the backend's prewarm gate (firstRender.lastAt).
     const quiet = cur?.cells != null;
     if (!cur) {
@@ -867,7 +868,7 @@ export class Store {
       const fmtCand = FMT_PIPELINE.enabled && !this.formatTable.saturated
         ? this.fmtResCache.peek(viewId, pageSelKey) : null;
       // plan-27 S1: the value-level cache — a hit installs the completed
-      // matrix (values + merged channel paints) and skips winP + the
+      // matrix (values + merged channel paints) and skips paneP + the
       // banded fill. The completeness gate keeps a pageSelection-query
       // failure from persisting a mislabeled entry (zf-0057: a missing
       // page dim resolves differently per backend handler).
@@ -882,12 +883,33 @@ export class Store {
         Promise.all(rk.map((_, i) => this.api.viewRowHeader(viewId, i).then((r) => r.header).catch(() => ""))));
       const colHeaders = await this.api.viewColHeaders(viewId).then((r) => r.headers).catch(() =>
         Promise.all(ck.map((_, i) => this.api.viewColHeader(viewId, i).then((r) => r.header).catch(() => ""))));
-      // Three fetches, ordered: the engine is single-threaded FIFO, so the
-      // small visible-window cell_range returns first while the full range
-      // and channel snapshot still compute — values paint at window speed,
-      // the rest fills in when they land (holes render as empty cells).
-      const winRows = Math.min(rk.length, VIEWPORT_LIMITS.firstRows);
-      const winCols = Math.min(ck.length, VIEWPORT_LIMITS.firstCols);
+      // The first fetch is the visible PANE rectangle — the engine is
+      // single-threaded FIFO, so it returns first and paints the viewport
+      // in one pass; the banded tail streams the rest in when it lands
+      // (holes render as empty cells).
+      // Pane anchor/extent from the same scroll state the fill's anchorRow()
+      // reads — live scroll on a mounted grid, else the session scroll
+      // seeded into pendingScrollByView (populated before the eager
+      // restore loop, so a scrolled restore anchors here too). Anchor
+      // translation on both axes goes through `cur` — the PREVIOUS
+      // viewState's visual→data maps (the new one doesn't exist yet; a
+      // flat/skeleton state maps vis→data identically).
+      const rowH = VIEWPORT_LIMITS.rowHeightPx;
+      const st = this.scrollProbe?.(viewId) ?? this.pendingScrollByView.get(viewId) ?? null;
+      const visRow = Math.max(0, Math.floor((st?.top ?? 0) / rowH));
+      const visCol = Math.max(0, Math.floor((st?.left ?? 0) / VIEWPORT_LIMITS.colWidthPx));
+      const dr = cur ? this.dataRowIndex(cur, visRow) : visRow;
+      const anchor = Math.max(0, Math.min(rk.length - 1, dr >= 0 ? dr : visRow));
+      const dc = cur ? this.dataColIndex(cur, visCol) : visCol;
+      const colAnchor = Math.max(0, Math.min(ck.length - 1, dc >= 0 ? dc : visCol));
+      // Extent: the scroll element's client size when mounted, else the
+      // firstRows/firstCols estimate. Cells bound the request — shrink
+      // cols before rows (vertical staging was the reported symptom; the
+      // tail bands are row-oriented and cover the rest).
+      const visibleRows = st?.clientHeight ? Math.ceil(st.clientHeight / rowH) : VIEWPORT_LIMITS.firstRows;
+      const visibleCols = st?.clientWidth ? Math.ceil(st.clientWidth / VIEWPORT_LIMITS.colWidthPx) : VIEWPORT_LIMITS.firstCols;
+      const vRows = Math.min(visibleRows, rk.length - anchor);
+      const vCols = Math.max(1, Math.min(Math.min(visibleCols, ck.length - colAnchor), Math.floor(VIEWPORT_LIMITS.bandCells / vRows)));
       // Resolve the piece-3 cache hit before the fill starts — a hit means
       // every fetch below goes values-only and formats replay from the
       // cached xfId map. The entry's xf length double-guards the key-space
@@ -908,62 +930,70 @@ export class Store {
       }
       let fmtHit = fmtEntry != null;
       const bandHit = bandEntry != null;
-      // firstCells packs GRID_PAINT_CHANNELS too (the plan-22 preserved
+      // The pane request packs GRID_PAINT_CHANNELS too (the plan-22 preserved
       // option — ~+100ms first-touch for a formatted first paint). Without
-      // it the window painted raw, then the anchor band's channels
-      // reformatted it — the visible raw→formatted cascade. Backends that
-      // ignore `channels` omit the key and the merge below no-ops; the
-      // first band still detects that and pins packing=false. On a cache
-      // hit channels are skipped entirely (values-only) — the cached xfId
-      // map replays instead.
+      // it the pane painted raw, then a band's channels reformatted it —
+      // the visible raw→formatted cascade. Backends that ignore `channels`
+      // omit the key and the merge below no-ops; the first band still
+      // detects that and pins packing=false. On a cache hit channels are
+      // skipped entirely (values-only) — the cached xfId map replays instead.
       const wantChannels = this.packing && !fmtHit ? GRID_PAINT_CHANNELS : null;
-      // plan-27 S1: on a bandCache hit winP itself is a ~200ms
+      // plan-27 S1: on a bandCache hit paneP itself is a ~200ms
       // evaluate_cells — the hit decision lands BEFORE it issues.
-      const winP = !bandHit && rk.length && ck.length
-        ? this.api.cellRange(viewId, rk.slice(0, winRows), ck.slice(0, winCols), {
+      const paneP = !bandHit && rk.length && ck.length
+        ? this.api.cellRange(viewId, rk.slice(anchor, anchor + vRows), ck.slice(colAnchor, colAnchor + vCols), {
             channels: wantChannels,
             channels_rle: wantChannels != null && FMT_PIPELINE.enabled,
             quiet, view_detail: detail, page_selections: pageSel,
           })
         : Promise.resolve(null);
-      const firstCells = await winP;
+      const paneCells = await paneP;
       // Mutation raced the revision probe → the cached map is stale; drop
-      // it and fill with channels (this band's channels already went out
-      // values-only — the anchor band's merge covers the window rows).
-      if (fmtHit && typeof firstCells?.eval_workspace_revision === "number"
-        && firstCells.eval_workspace_revision !== liveRev) {
+      // it and fill with channels (this request's channels already went out
+      // values-only — a band's merge covers the pane rows).
+      if (fmtHit && typeof paneCells?.eval_workspace_revision === "number"
+        && paneCells.eval_workspace_revision !== liveRev) {
         fmtHit = false;
         this.fmtResCache.delete(viewId, pageSelKey);
       }
       // Miss-path recording buffer: resolved xfIds over the whole key
       // space, filled by each merge and stored under the fill's revision
-      // tag (firstCells' tag is the minimum contributor — mid-fill
+      // tag (paneCells' tag is the minimum contributor — mid-fill
       // mutations can only make the entry miss, never hit stale).
       let fmtRec: { xf: Uint32Array; stride: number } | null = null;
       let fmtRev = -1;
       // plan-27: the matrix's revision tag — minimum contributor across
-      // firstCells and each band (FMT_PIPELINE-independent; a lower tag can
+      // paneCells and each band (FMT_PIPELINE-independent; a lower tag can
       // only make a future get miss, never hit stale).
-      let fillRev = typeof firstCells?.eval_workspace_revision === "number"
-        ? firstCells.eval_workspace_revision : -1;
+      let fillRev = typeof paneCells?.eval_workspace_revision === "number"
+        ? paneCells.eval_workspace_revision : -1;
       if (!fmtHit && FMT_PIPELINE.enabled && !this.formatTable.saturated
-        && typeof firstCells?.eval_workspace_revision === "number") {
-        fmtRev = firstCells.eval_workspace_revision;
+        && typeof paneCells?.eval_workspace_revision === "number") {
+        fmtRev = paneCells.eval_workspace_revision;
         fmtRec = { xf: new Uint32Array(rk.length * ck.length).fill(FMT_NO_XF), stride: ck.length };
       }
-      if (firstCells?.channels || firstCells?.channels_rle)
-        this.mergeChannelPaints(firstCells, rk.slice(0, winRows), ck.slice(0, winCols), firstCells, { rec: fmtRec ?? undefined });
-      else if (fmtHit && firstCells)
-        this.replayCachedFormats(firstCells.cells, winCols, fmtEntry!, 0, ck.length);
-      // Sparse full-size matrix — index r*colKeys+c over the whole key space.
-      let cells: CellRangeDTO | null = null;
-      if (firstCells) {
-        const arr = new Array(rk.length * ck.length);
-        for (let i = 0; i < winRows; i++)
-          for (let j = 0; j < winCols; j++)
-            arr[i * ck.length + j] = firstCells.cells[i * winCols + j];
-        cells = { ...firstCells, cells: arr };
-      }
+      if (paneCells?.channels || paneCells?.channels_rle)
+        this.mergeChannelPaints(paneCells, rk.slice(anchor, anchor + vRows), ck.slice(colAnchor, colAnchor + vCols), paneCells,
+          { recRowOff: anchor, recColOff: colAnchor, rec: fmtRec ?? undefined });
+      else if (fmtHit && paneCells)
+        this.replayCachedFormats(paneCells.cells, vCols, fmtEntry!, anchor, ck.length, colAnchor);
+      // Sparse full-size matrix — index r*colKeys+c over the whole key
+      // space. Allocated even when the pane request didn't fire so the
+      // banded tail has a matrix to write into (the pane rect merges below,
+      // AFTER the sameShape cells-identity resolution).
+      let cells: CellRangeDTO | null = rk.length && ck.length
+        ? { view_id: viewId, cube_id: detail.cube_id, row_start: 0, col_start: 0,
+            row_end: rk.length, col_end: ck.length, cells: new Array(rk.length * ck.length) as CellDTO[],
+            row_keys: rk, col_keys: ck }
+        : null;
+      // updateDataCells scopes its sig scan to the cells-rows mutated
+      // since the last repaint — merged across suppressed notifies.
+      const markCellsDirty = (lo: number, hi: number) => {
+        const vs = this.state.viewStates[viewId];
+        if (!vs) return;
+        const d = vs.cellsDirtyRows;
+        vs.cellsDirtyRows = d ? { lo: Math.min(d.lo, lo), hi: Math.max(d.hi, hi) } : { lo, hi };
+      };
       // plan-27 S1 hit: install the cached matrix as the viewState's cells.
       // The .slice() detaches the cache from live edits — post-install
       // writes into viewStates[].cells must never reach the entry (r1-M1).
@@ -1019,6 +1049,20 @@ export class Store {
         levelIndent: prev?.levelIndent,
         loading: false,
       };
+      // Write the pane rect into whichever cell array the identity
+      // resolution picked — merging BEFORE it built a fresh `arr` that the
+      // sameShape branch then discarded, leaving stale prev values in the
+      // pane (the tail bands skip pane-covered rows now — r4-U3). src
+      // stride is vCols; dst is the full key space at (anchor, colAnchor).
+      if (paneCells && cells) {
+        const arr = cells.cells as any[];
+        for (let i = 0; i < vRows; i++)
+          for (let j = 0; j < vCols; j++)
+            arr[(anchor + i) * ck.length + colAnchor + j] = paneCells.cells[i * vCols + j];
+        // sameShape refilled the mounted array in place — dirty-mark the
+        // pane rows and repaint so the new values are picked up.
+        if (sameShape) { markCellsDirty(anchor, anchor + vRows); this.notify(); }
+      }
       // A session-restored tab loading late (inactive at apply) picks up
       // its saved selection/scroll here, once cells exist to clamp them.
       if (this.pendingSessionViews?.[viewId])
@@ -1048,10 +1092,11 @@ export class Store {
         try {
           const arr = cells.cells as any[];
           const bandRows = Math.max(1, Math.floor(VIEWPORT_LIMITS.bandCells / ck.length));
-          const rowH = VIEWPORT_LIMITS.rowHeightPx;
           // Viewport anchor in DATA rows: live scroll on a mounted grid,
           // else the session scroll pending restore — translated through
-          // the maps the grid publishes (identity on flat grids).
+          // the maps the grid publishes (identity on flat grids). Re-read
+          // live per band (vs the request-time `anchor`/`colAnchor` above):
+          // a mid-fill scroll re-anchors the repaint proximity gate.
           const anchorRow = () => {
             const st = this.scrollProbe?.(viewId) ?? this.pendingScrollByView.get(viewId) ?? null;
             const vis = Math.max(0, Math.floor((st?.top ?? 0) / rowH));
@@ -1059,21 +1104,16 @@ export class Store {
             const d = vs ? this.dataRowIndex(vs, vis) : vis;
             return Math.max(0, Math.min(rk.length - 1, d >= 0 ? d : vis));
           };
-          const firstAnchor = anchorRow();
 
           // Windowed channel snapshot — the packing=false fallback's early
-          // formats pass over the visible window. Under packing the anchor
-          // band's own channels cover the window, so it doesn't run.
-          const winLo = Math.max(0, Math.floor(firstAnchor / bandRows) * bandRows - bandRows);
-          const winHi = Math.min(rk.length, winLo + VIEWPORT_LIMITS.windowBandSpan * bandRows);
-          // updateDataCells scopes its sig scan to the cells-rows mutated
-          // since the last repaint — merged across suppressed notifies.
-          const markCellsDirty = (lo: number, hi: number) => {
-            const vs = this.state.viewStates[viewId];
-            if (!vs) return;
-            const d = vs.cellsDirtyRows;
-            vs.cellsDirtyRows = d ? { lo: Math.min(d.lo, lo), hi: Math.max(d.hi, hi) } : { lo, hi };
-          };
+          // formats pass over the visible window. Relative to the pane
+          // request's extent now (it replaced the absolute band grid's
+          // anchor band): one band of slack above the pane, windowBandSpan
+          // bands of span, always covering [anchor, anchor + vRows). Under
+          // packing the pane's own channels cover the window, so it
+          // doesn't run.
+          const winLo = Math.max(0, anchor - bandRows);
+          const winHi = Math.min(rk.length, Math.max(winLo + VIEWPORT_LIMITS.windowBandSpan * bandRows, anchor + vRows));
           const windowedSnapshot = async (): Promise<boolean> => {
             const snapWin = await this.api
               .gridViewportSnapshot(viewId, rk.slice(winLo, winHi), ck, pageSel, GRID_PAINT_CHANNELS, quiet)
@@ -1087,12 +1127,16 @@ export class Store {
           };
           if (!this.packing && !(await windowedSnapshot())) return;
 
-          // Band order: the band holding the anchor first, downward to
-          // the end, then wrap to the top — the visible pane lands first.
+          // Band order: the pane already covered [anchor, anchor + vRows) —
+          // bands step bandRows downward from its end, then wrap over
+          // [0, anchor); wrap bands clamp their end at `anchor` so pane
+          // rows are never refetched. A partial-width pane (vCols <
+          // ck.length) keeps its rows in the order instead — the
+          // full-width bands cover the cols the pane request missed.
           const bandOrder: number[] = [];
-          const fillStart = Math.floor(firstAnchor / bandRows) * bandRows;
+          const fillStart = vCols === ck.length ? anchor + vRows : anchor;
           for (let r0 = fillStart; r0 < rk.length; r0 += bandRows) bandOrder.push(r0);
-          for (let r0 = 0; r0 < fillStart; r0 += bandRows) bandOrder.push(r0);
+          for (let r0 = 0; r0 < anchor; r0 += bandRows) bandOrder.push(r0);
 
           let lastNotify = 0;
           const failed: [number, number][] = [];
@@ -1101,7 +1145,9 @@ export class Store {
           let fmtFlipped = false;
           for (let bi = 0; bi < bandOrder.length; bi++) {
             const r0 = bandOrder[bi];
-            const n = Math.min(bandRows, rk.length - r0);
+            // Wrap bands (r0 < anchor) clamp their end at the pane's first
+            // row — its cells are already painted, never refetched.
+            const n = Math.min(bandRows, (r0 < anchor ? anchor : rk.length) - r0);
             const bandRk = rk.slice(r0, r0 + n);
             const bandChannels = this.packing && !fmtHit ? GRID_PAINT_CHANNELS : null;
             const req = () => this.api.cellRange(viewId, bandRk, ck, {
@@ -1155,9 +1201,9 @@ export class Store {
             // Repaint discipline: a landed band repaints only when it
             // covers the live viewport or ~bandNotifyMs elapsed — per-band
             // full notifies restart the rAF backfill and thrash under scroll.
-            const anchor = anchorRow();
+            const liveAnchor = anchorRow();
             const now = performance.now();
-            if ((r0 < anchor + VIEWPORT_LIMITS.anchorNearBelow && r0 + n > anchor - VIEWPORT_LIMITS.anchorNearAbove) || now - lastNotify >= VIEWPORT_LIMITS.bandNotifyMs) {
+            if ((r0 < liveAnchor + VIEWPORT_LIMITS.anchorNearBelow && r0 + n > liveAnchor - VIEWPORT_LIMITS.anchorNearAbove) || now - lastNotify >= VIEWPORT_LIMITS.bandNotifyMs) {
               this.notify("cells");
               lastNotify = now;
             }
@@ -1582,27 +1628,30 @@ export class Store {
    *
    *  rk/ck are THIS payload's row/col slices (a band's own key range, or the
    *  window slice for a windowed snapshot) — cell i sits at rk[floor(i/ck)],
-   *  ck[i%ck]. opts.dstRowOff shifts dst indexing when `cells` is the whole
-   *  sparse matrix (dst cell = (dstRowOff + r)*ck.length + c); opts.rec +
-   *  opts.recRowOff record resolved xfIds into the piece-3 fill buffer at
-   *  the band's absolute row (rec.stride = full col-key count). */
+   *  ck[i%ck]. opts.dstRowOff/dstColOff shift dst indexing when `cells` is a
+   *  wider matrix (dst cell = (dstRowOff + r)*ck.length + dstColOff + c);
+   *  opts.rec + opts.recRowOff/recColOff record resolved xfIds into the
+   *  piece-3 fill buffer at the payload's absolute row/col
+   *  (rec.stride = full col-key count). */
   private mergeChannelPaints(cells: CellRangeDTO, rk: string[][], ck: string[][], snap: any,
-    opts?: { dstRowOff?: number; recRowOff?: number; rec?: { xf: Uint32Array; stride: number } }) {
+    opts?: { dstRowOff?: number; dstColOff?: number; recRowOff?: number; recColOff?: number; rec?: { xf: Uint32Array; stride: number } }) {
     try {
       const fmtChannels = GRID_FORMAT_CHANNELS;
       const dstRowOff = opts?.dstRowOff ?? 0;
+      const dstColOff = opts?.dstColOff ?? 0;
       const recRowOff = opts?.recRowOff ?? 0;
+      const recColOff = opts?.recColOff ?? 0;
       const rec = opts?.rec;
       const bandCols = ck.length;
       const nCells = rk.length * bandCols;
-      const at = (i: number): CellDTO | undefined => cells.cells[dstRowOff * bandCols + i];
+      const at = (i: number): CellDTO | undefined => cells.cells[dstRowOff * bandCols + dstColOff + i];
       const cellKeyAt = (i: number) =>
         makeViewportCellKey(rk[Math.floor(i / bandCols)] ?? [], ck[i % bandCols] ?? []);
       const record = () => {
         if (!rec) return;
         for (let i = 0; i < nCells; i++) {
           const cell = at(i);
-          rec.xf[(recRowOff + Math.floor(i / bandCols)) * rec.stride + (i % bandCols)] =
+          rec.xf[(recRowOff + Math.floor(i / bandCols)) * rec.stride + recColOff + (i % bandCols)] =
             cell?.xfId ?? FMT_NO_XF;
         }
       };
@@ -1649,14 +1698,14 @@ export class Store {
    *  fresh value cells — stamps the interned id and reruns the compiled
    *  formatter when the entry carries format channels (display_value is
    *  value-dependent, so it can't be cached). dstCells is row-major within
-   *  the band (bandCols wide); absRowOff/stride locate cells inside the
-   *  full key-space map. */
+   *  the band (bandCols wide); absRowOff/absColOff + stride locate cells
+   *  inside the full key-space map. */
   private replayCachedFormats(dstCells: (CellDTO | undefined)[], bandCols: number,
-    entry: ResolutionEntry, absRowOff: number, stride: number) {
+    entry: ResolutionEntry, absRowOff: number, stride: number, absColOff = 0) {
     for (let i = 0; i < dstCells.length; i++) {
       const cell = dstCells[i];
       if (!cell) continue;
-      const xf = entry.xf[(absRowOff + Math.floor(i / bandCols)) * stride + (i % bandCols)];
+      const xf = entry.xf[(absRowOff + Math.floor(i / bandCols)) * stride + absColOff + (i % bandCols)];
       if (xf === FMT_NO_XF) continue;
       cell.xfId = xf;
       const e = this.formatTable.entry(xf);
@@ -2074,7 +2123,23 @@ export class Store {
       if (!mappable || !flips.length) continue;
       try {
         await this.mutationWindow(async () => {
-          for (const [d, it] of flips) await this.api.setPageItemId(v.viewId, d, it);
+          // plan-30 P4: ≥3 flips commit as one engine tx (the chip-restore
+          // pattern — rollback on error, then per-chip unwrapped so the
+          // failure lands on the outer catch → next addr). Fewer chips
+          // aren't worth the envelope; the single-chip path stays bare.
+          const applyFlips = async () => {
+            for (const [d, it] of flips) await this.api.setPageItemId(v.viewId, d, it);
+          };
+          let inTx = false;
+          if (flips.length >= 3)
+            try { await this.api.txBegin(); inTx = true; } catch { /* engine lacks tx_* — apply unwrapped */ }
+          if (inTx) {
+            try { await applyFlips(); await this.api.txCommit(); }
+            catch {
+              try { await this.api.txRollback(); } catch {}
+              await applyFlips();
+            }
+          } else await applyFlips();
           await this.loadView(v.viewId);
         });
       } catch { continue; }
@@ -2590,7 +2655,7 @@ export class Store {
 
   /** Scroll offsets waiting for a session-restored view's first grid render — viewId → px.
    *  Consumed by MultilevelGrid at its scroll-restore points. */
-  pendingScrollByView = new Map<string, { left: number; top: number }>();
+  pendingScrollByView = new Map<string, { left: number; top: number; clientHeight?: number; clientWidth?: number }>();
   /** Session `views` entries for tabs whose first loadView hasn't run yet
    *  (session apply renders only active tabs eagerly — the rest lazy-load
    *  on activation). Consumed by applySessionViewState at that view's
@@ -2602,9 +2667,11 @@ export class Store {
    *  re-find prefs on reopen — and clears in resetWorkspaceUi so a later
    *  non-session open never inherits them. */
   private viewPrefsByView: Record<string, ViewPrefsView> = {};
-  /** Set by the app shell: returns a mounted grid's scroll offsets, or null when the
-   *  view is not any group's rendered tab (inactive tabs have no live scroll). */
-  scrollProbe: ((viewId: string) => { left: number; top: number } | null) | null = null;
+  /** Set by the app shell: returns a mounted grid's scroll offsets + client
+   *  size, or null when the view is not any group's rendered tab (inactive
+   *  tabs have no live scroll). The client size sizes loadView's pane first
+   *  request. */
+  scrollProbe: ((viewId: string) => { left: number; top: number; clientHeight: number; clientWidth: number } | null) | null = null;
 
   /** Insert text into the rule-editing field — set by appShell's ruleBar() at build,
    *  null-safe everywhere else (functions pane's Enter/dblclick insert). The contract
@@ -2796,15 +2863,36 @@ export class Store {
     // the first fetch already carries the session's selections.
     const pendingViews = session.views ?? {};
     const uniqueTabs = [...new Map(kept.flatMap((g) => g.tabs).map((t) => [t.viewId, t])).values()];
-    for (const t of uniqueTabs) {
-      const chips = pendingViews[t.viewId]?.chips;
-      if (!chips) continue;
-      for (const [dimId, itemId] of Object.entries(chips)) {
-        if (typeof itemId !== "string") { skips.push(`bad chip on ${t.viewId}: ${dimId}`); continue; }
-        try { await this.api.setPageItemId(t.viewId, dimId, itemId); }
-        catch (e) { skips.push(`chip not applied on ${t.viewId}: ${dimId} → ${itemId} — ${(e as Error)?.message || e}`); }
+    // plan-30 P4: the whole chip burst commits as ONE engine tx — each
+    // set_page_item_id joins the open user tx engine-side (~N commits → 1).
+    // Engines lacking tx_* (python runtime, old zig) fail txBegin → the
+    // loop runs unwrapped exactly as before. A chip error aborts the tx —
+    // rollback, then the unwrapped pass lands the bad chip in `skips`.
+    const applyChips = async (batched: boolean) => {
+      for (const t of uniqueTabs) {
+        const chips = pendingViews[t.viewId]?.chips;
+        if (!chips) continue;
+        for (const [dimId, itemId] of Object.entries(chips)) {
+          if (typeof itemId !== "string") { skips.push(`bad chip on ${t.viewId}: ${dimId}`); continue; }
+          try { await this.api.setPageItemId(t.viewId, dimId, itemId); }
+          catch (e) {
+            if (batched) throw e; // abort the tx — the unwrapped retry lands it in skips
+            skips.push(`chip not applied on ${t.viewId}: ${dimId} → ${itemId} — ${(e as Error)?.message || e}`);
+          }
+        }
       }
-    }
+    };
+    let inTx = false;
+    try { await this.api.txBegin(); inTx = true; } catch { /* engine lacks tx_* — apply unwrapped */ }
+    if (inTx) {
+      try {
+        await applyChips(true);
+        await this.api.txCommit();
+      } catch {
+        try { await this.api.txRollback(); } catch {}
+        await applyChips(false);
+      }
+    } else await applyChips(false);
     // Only each pane's ACTIVE tab renders eagerly — serially loadView'ing
     // every restored tab blocked apply behind ~N cold first-opens on large
     // models (each pays the lazy-eval cascade). Inactive tabs render on
@@ -2812,6 +2900,16 @@ export class Store {
     // their cells meanwhile. Their selection/scroll state stashes in
     // pendingSessionViews and applies at first load.
     this.pendingSessionViews = pendingViews;
+    // plan-30: seed every restored tab's scroll BEFORE the eager loadView
+    // loop — the pane-anchored first request reads this map (the grids
+    // aren't mounted yet and applySessionViewState's own seeding only runs
+    // after the loads, so without this a scrolled restore anchors at 0,0).
+    // applySessionViewState re-sets the same entries idempotently.
+    for (const t of uniqueTabs) {
+      const sc = pendingViews[t.viewId]?.scroll;
+      if (sc && (typeof sc.left === "number" || typeof sc.top === "number"))
+        this.pendingScrollByView.set(t.viewId, { left: Math.max(0, sc.left ?? 0), top: Math.max(0, sc.top ?? 0) });
+    }
     const eagerTabs = new Set(kept.map((g) => g.activeTab).filter((v): v is string => !!v));
     for (const t of uniqueTabs) {
       if (!eagerTabs.has(t.viewId)) continue;
@@ -2920,7 +3018,9 @@ export class Store {
             indices: [...v.selIndices].filter((i): i is number => typeof i === "number"),
           },
         } : {}),
-        ...(scroll ? { scroll } : {}),
+        // The probe payload also carries clientHeight/clientWidth (pane
+        // sizing) — the session schema keeps offsets only.
+        ...(scroll ? { scroll: { left: scroll.left, top: scroll.top } } : {}),
       };
     }
     const fp = s.filePath;
