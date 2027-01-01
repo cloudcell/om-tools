@@ -485,6 +485,138 @@ function encodeChannelRuns(results, base, nCells) {
   return { palette, runs };
 }
 
+// src/omSnapshotJson.ts
+var te2 = new TextEncoder();
+var ORDER = [
+  "id",
+  "name",
+  "dimensions",
+  "cubes",
+  "rules",
+  "rule_order",
+  "views",
+  "views_order",
+  "udfs",
+  "saved_default_view_id"
+];
+function orderedWorkspace(snap) {
+  const ws = { ...snap?.workspace ?? snap };
+  delete ws.graph;
+  const ordered = {};
+  for (const k of ORDER) if (k in ws) ordered[k] = ws[k];
+  for (const k of Object.keys(ws)) if (!(k in ordered)) ordered[k] = ws[k];
+  return ordered;
+}
+function snapshotEnvelope(snap) {
+  return { schema_version: 17, workspace: orderedWorkspace(snap) };
+}
+var INDENT = "  ";
+var NONJSON = (v) => v === void 0 || typeof v === "function" || typeof v === "symbol";
+function resolve(v, key) {
+  if (v != null && (typeof v === "object" || typeof v === "function") && typeof v.toJSON === "function")
+    return v.toJSON(key);
+  return v;
+}
+function* jsonToStringSlices(root, sliceChars = 1 << 20) {
+  let parts = [];
+  let n = 0;
+  const put = (s) => {
+    parts.push(s);
+    n += s.length;
+  };
+  const indents = ["", INDENT];
+  const indent = (d) => {
+    while (indents.length <= d) indents.push(indents[indents.length - 1] + INDENT);
+    return indents[d];
+  };
+  const stack = [];
+  const containers = /* @__PURE__ */ new Set();
+  const emit = (v0, key, depth) => {
+    let v = resolve(v0, key);
+    if (v instanceof Number || v instanceof String || v instanceof Boolean) v = v.valueOf();
+    if (v === null || typeof v !== "object") {
+      put(NONJSON(v) ? "null" : JSON.stringify(v));
+      return;
+    }
+    if (containers.has(v)) throw new TypeError("Converting circular structure to JSON");
+    if (Array.isArray(v)) {
+      if (v.length === 0) {
+        put("[]");
+        return;
+      }
+      put("[\n");
+      containers.add(v);
+      stack.push({ obj: null, arr: v, keys: null, i: 0, depth });
+    } else {
+      const keys = Object.keys(v).filter((k) => !NONJSON(resolve(v[k], k)));
+      if (keys.length === 0) {
+        put("{}");
+        return;
+      }
+      put("{\n");
+      containers.add(v);
+      stack.push({ obj: v, arr: null, keys, i: 0, depth });
+    }
+  };
+  emit(root, "", 0);
+  while (stack.length) {
+    const f = stack[stack.length - 1];
+    const len = f.keys ? f.keys.length : f.arr.length;
+    if (f.i < len) {
+      if (f.i) put(",\n");
+      put(indent(f.depth + 1));
+      let v, key;
+      if (f.keys) {
+        key = f.keys[f.i];
+        put(JSON.stringify(key));
+        put(": ");
+        v = f.obj[key];
+      } else {
+        key = String(f.i);
+        v = f.arr[f.i];
+      }
+      f.i++;
+      emit(v, key, f.depth + 1);
+    } else {
+      put("\n");
+      put(indent(f.depth));
+      put(f.keys ? "}" : "]");
+      containers.delete(f.keys ? f.obj : f.arr);
+      stack.pop();
+    }
+    if (n >= sliceChars) {
+      yield parts.join("");
+      parts = [];
+      n = 0;
+    }
+  }
+  if (n) yield parts.join("");
+}
+function* snapshotToJsonSlices(map, sliceChars = 1 << 20) {
+  for (const s of jsonToStringSlices(snapshotEnvelope(map), sliceChars)) yield te2.encode(s);
+}
+function snapshotToJsonString(map) {
+  let out = "";
+  for (const s of jsonToStringSlices(snapshotEnvelope(map), 1 << 20)) out += s;
+  return out;
+}
+
+// src/crc32.ts
+var TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(u8) {
+  let c = 4294967295;
+  for (let i = 0; i < u8.length; i++) c = TABLE[(c ^ u8[i]) & 255] ^ c >>> 8;
+  return (c ^ 4294967295) >>> 0;
+}
+
 // src/engineSession.ts
 function createEngineSession(om, hooks) {
   const log2 = hooks.log ?? (() => {
@@ -743,12 +875,46 @@ function createEngineSession(om, hooks) {
   const QUERIES = {
     // Live workspace bytes for .omz bundle capture — same payload save_workspace writes.
     async serialize_workspace(p) {
-      return { json: await workspaceSnapshotJson(p?.include_derived !== false) };
+      const snap = await workspaceSnapshot(p?.include_derived !== false);
+      return { json: snapshotToJsonString(snap), epoch: snapEpoch(snap), chunk_refs: snap?.chunk_refs };
     },
-    // plan-20 P3: derived_values/ chunk capture for the .omz bundle —
-    // {cube_id: base64} or absent on old engines / chunkless workspaces.
-    async serialize_derived_chunks() {
-      return { derived_chunks: await serializeDerivedChunks().catch(() => void 0) };
+    // plan-26 S1: slices variant — Uint8Array pieces concatenating to the
+    // identical model.json bytes, never materializing the full string
+    // (multi-GB models hit V8's string cap). {slices, epoch, chunk_refs} —
+    // epoch + chunk_refs let the caller pin a same-epoch
+    // serialize_derived_chunks pull (r8-F1 torn-bundle fix).
+    async serialize_workspace_slices(p) {
+      const snap = await workspaceSnapshot(p?.include_derived !== false);
+      const slices = [...snapshotToJsonSlices(snap)].map((s) => Buffer.from(s).toString("base64"));
+      return { slices, epoch: snapEpoch(snap), chunk_refs: snap?.chunk_refs };
+    },
+    // camelCase query ids = the webview api.ts contract names
+    // (api.serializeWorkspaceSlices()/workspaceEpoch() call straight through).
+    async serializeWorkspaceSlices(p) {
+      return QUERIES.serialize_workspace_slices(p);
+    },
+    // plan-26 S2: dependency_metrics' workspace_epoch → number|null
+    // (null on engines predating the field — consumers disable the
+    // no-op-save gate). Session tracks no save state; last_saved_epoch
+    // lives in the webview.
+    async workspace_epoch() {
+      return await workspaceEpoch();
+    },
+    async workspaceEpoch() {
+      return await workspaceEpoch();
+    },
+    // plan-20 P3 + plan-26 r8-F1: derived_values/ chunk capture for the
+    // .omz bundle — {cube_id: base64} or absent on old engines /
+    // chunkless workspaces. Callers may pin {chunk_refs, epoch} (from
+    // serialize_workspace_slices' reply) so the pulls verify against the
+    // model member's own snapshot manifest.
+    async serialize_derived_chunks(p) {
+      const pinned = p?.chunk_refs ? { chunk_refs: p.chunk_refs, epoch: typeof p.epoch === "number" ? p.epoch : null } : void 0;
+      const r = await serializeDerivedChunks(pinned).catch((e) => {
+        log2(`serialize_derived_chunks: ${e?.message ?? e}`);
+        return null;
+      });
+      return { derived_chunks: r?.derived_chunks, epoch: r?.epoch ?? null };
     },
     // Deleted-identity ledger ferry (error-source MVP): the client packs
     // these bytes as the tombstones.json .omz member. Engines without
@@ -773,6 +939,9 @@ function createEngineSession(om, hooks) {
         // dto (zig ws_stream emit; absent → null → client caches
         // always miss).
         eval_workspace_revision: ws.eval_workspace_revision ?? null,
+        // plan-26 S2: monotonic save-gate counter rides the dto
+        // (zig ws_stream emit; absent → null → gate disabled).
+        workspace_epoch: ws.workspace_epoch ?? null,
         dimension_ids: Object.keys(ws.dimensions ?? {}).sort((a, b) => a === "@" ? -1 : b === "@" ? 1 : 0),
         cube_ids: Object.keys(ws.cubes ?? {}),
         view_ids: Object.keys(ws.views ?? {})
@@ -1243,26 +1412,23 @@ function createEngineSession(om, hooks) {
     "rename_checkpoint",
     "delete_checkpoint"
   ]);
+  async function workspaceSnapshot(includeDerived = true) {
+    return await rpcResult("get_workspace_snapshot", includeDerived ? void 0 : { include_derived: false });
+  }
+  function snapEpoch(snap) {
+    const e = snap?.workspace_epoch;
+    return typeof e === "number" && Number.isFinite(e) ? e : null;
+  }
   async function workspaceSnapshotJson(includeDerived = true) {
-    const snap = await rpcResult("get_workspace_snapshot", includeDerived ? void 0 : { include_derived: false });
-    const ws = { ...snap.workspace ?? snap };
-    delete ws.graph;
-    const ORDER = [
-      "id",
-      "name",
-      "dimensions",
-      "cubes",
-      "rules",
-      "rule_order",
-      "views",
-      "views_order",
-      "udfs",
-      "saved_default_view_id"
-    ];
-    const ordered = {};
-    for (const k of ORDER) if (k in ws) ordered[k] = ws[k];
-    for (const k of Object.keys(ws)) if (!(k in ordered)) ordered[k] = ws[k];
-    return JSON.stringify({ schema_version: 17, workspace: ordered }, null, 2);
+    return snapshotToJsonString(await workspaceSnapshot(includeDerived));
+  }
+  async function workspaceSnapshotSlices(includeDerived = true) {
+    const snap = await workspaceSnapshot(includeDerived);
+    return { slices: [...snapshotToJsonSlices(snap)], epoch: snapEpoch(snap), chunk_refs: snap?.chunk_refs };
+  }
+  async function workspaceEpoch() {
+    const r = await rpcResult("dependency_metrics").catch(() => null);
+    return snapEpoch(r);
   }
   function chunksToB64(chunks) {
     const out = {};
@@ -1272,18 +1438,34 @@ function createEngineSession(om, hooks) {
     }
     return out;
   }
-  async function serializeDerivedChunks() {
+  async function serializeDerivedChunks(pinned) {
+    const pullVerified = async (refs, epoch) => {
+      const out = {};
+      for (const cube of Object.keys(refs ?? {})) {
+        const r = await rpcResult("get_workspace_snapshot", { chunks_filter: [cube] }).catch(() => null);
+        const c = r?.derived_chunks?.[cube];
+        const ref = refs[cube] ?? {};
+        const pe = snapEpoch(r);
+        const ok = c instanceof Uint8Array && c.length > 0 && (typeof ref.size !== "number" || c.length === ref.size) && (typeof ref.crc32 !== "number" || crc32(c) === ref.crc32 >>> 0) && (epoch == null || pe == null || pe === epoch);
+        if (!ok)
+          throw new Error(`serialize_derived_chunks: chunk '${cube}' failed chunk_refs verification (size/crc32/epoch) \u2014 concurrent mutation tore the snapshot`);
+        out[cube] = Buffer.from(c).toString("base64");
+      }
+      return out;
+    };
+    if (pinned?.chunk_refs)
+      return { derived_chunks: await pullVerified(pinned.chunk_refs, pinned.epoch ?? null), epoch: pinned.epoch ?? null };
     const snap = await rpcResult("get_workspace_snapshot");
-    if (snap?.derived_chunks) return chunksToB64(snap.derived_chunks);
-    const refs = snap?.chunk_refs;
-    if (!refs) return void 0;
-    const out = {};
-    for (const cube of Object.keys(refs)) {
-      const r = await rpcResult("get_workspace_snapshot", { chunks_filter: [cube] }).catch(() => null);
-      const c = r?.derived_chunks?.[cube];
-      if (c instanceof Uint8Array && c.length) out[cube] = Buffer.from(c).toString("base64");
-    }
-    return Object.keys(out).length ? out : void 0;
+    if (snap?.derived_chunks) return { derived_chunks: chunksToB64(snap.derived_chunks), epoch: snapEpoch(snap) };
+    if (!snap?.chunk_refs) return { epoch: snapEpoch(snap) };
+    const first = await pullVerified(snap.chunk_refs, snapEpoch(snap)).catch((e) => e);
+    if (!(first instanceof Error))
+      return { derived_chunks: Object.keys(first).length ? first : void 0, epoch: snapEpoch(snap) };
+    const re = await rpcResult("get_workspace_snapshot");
+    if (re?.derived_chunks) return { derived_chunks: chunksToB64(re.derived_chunks), epoch: snapEpoch(re) };
+    if (!re?.chunk_refs) return { epoch: snapEpoch(re) };
+    const second = await pullVerified(re.chunk_refs, snapEpoch(re));
+    return { derived_chunks: Object.keys(second).length ? second : void 0, epoch: snapEpoch(re) };
   }
   function b64ToChunks(b64map) {
     const out = {};
@@ -1506,6 +1688,8 @@ function createEngineSession(om, hooks) {
   return {
     zrpc,
     rpcResult,
+    serializeWorkspaceSlices: (includeDerived = true) => workspaceSnapshotSlices(includeDerived),
+    workspaceEpoch,
     async query(queryId, params) {
       inflightUserRpc++;
       try {
