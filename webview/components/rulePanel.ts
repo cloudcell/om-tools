@@ -63,7 +63,7 @@ export class RulePanel {
 
     this.store.subscribe(() => {
       const reason = this.store.notifyReason;
-      if (reason === "focus") return;
+      if (reason === "focus" || reason === "cells") return;
       // Rule-row click: repaint .selected on the existing rows — a full
       // rebuild resets the list's scroll position and destroys the editing
       // input (and its typed text) when a click lands mid-edit.

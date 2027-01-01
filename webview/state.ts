@@ -74,6 +74,11 @@ export interface ViewState {
   /** A band fill exhausted its retries — the grid shows a subtle
    *  retry affordance instead of permanent sparse holes (plan-21 P1). */
   fillError?: boolean;
+  /** Transient band-fill hint: the cells-rows range (cellRowMap space) the
+   *  fill mutated since the last consumed "cells" notify. updateDataCells
+   *  scopes its sig scan to it instead of walking every mounted cell; the
+   *  reader clears it — absent/null means rescan everything. */
+  cellsDirtyRows?: { lo: number; hi: number } | null;
   loading: boolean;
 }
 
@@ -1061,6 +1066,14 @@ export class Store {
           // band's own channels cover the window, so it doesn't run.
           const winLo = Math.max(0, Math.floor(firstAnchor / bandRows) * bandRows - bandRows);
           const winHi = Math.min(rk.length, winLo + VIEWPORT_LIMITS.windowBandSpan * bandRows);
+          // updateDataCells scopes its sig scan to the cells-rows mutated
+          // since the last repaint — merged across suppressed notifies.
+          const markCellsDirty = (lo: number, hi: number) => {
+            const vs = this.state.viewStates[viewId];
+            if (!vs) return;
+            const d = vs.cellsDirtyRows;
+            vs.cellsDirtyRows = d ? { lo: Math.min(d.lo, lo), hi: Math.max(d.hi, hi) } : { lo, hi };
+          };
           const windowedSnapshot = async (): Promise<boolean> => {
             const snapWin = await this.api
               .gridViewportSnapshot(viewId, rk.slice(winLo, winHi), ck, pageSel, GRID_PAINT_CHANNELS, quiet)
@@ -1068,6 +1081,7 @@ export class Store {
             if (this.state.viewStates[viewId]?.cells !== cells) return false;
             this.mergeChannelPaints(cells, rk.slice(winLo, winHi), ck, snapWin,
               { dstRowOff: winLo, recRowOff: winLo, rec: fmtRec ?? undefined });
+            markCellsDirty(winLo, winHi);
             this.notify("cells");
             return true;
           };
@@ -1134,6 +1148,7 @@ export class Store {
             for (let i = 0; i < n; i++)
               for (let j = 0; j < ck.length; j++)
                 arr[(r0 + i) * ck.length + j] = band.cells[i * ck.length + j];
+            markCellsDirty(r0, r0 + n);
             // On the flip, paint the anchor window now that its band cells
             // are in the grid (the snapshot only merges non-empty slots).
             if (lostPacking && !(await windowedSnapshot())) return;
@@ -1161,6 +1176,7 @@ export class Store {
             if (this.state.viewStates[viewId]?.cells !== cells) return;
             fmtSnapOk = snap != null;
             this.mergeChannelPaints(cells, rk, ck, snap, { rec: fmtRec ?? undefined });
+            markCellsDirty(0, rk.length);
           }
           // piece 3: store the recorded resolution map keyed on the fill's
           // (minimum) revision tag — only when coverage is complete (under

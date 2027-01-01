@@ -1043,13 +1043,13 @@ export class MultilevelGrid {
     // registry); colWidths changes bake new cell geometry → real rebuild.
     const keepData = !!this.selDataLayer
       && this.dataCellEls.size > 0
-      && this.renderedFor === v.cells.cells
+      && this.renderedFor === v.cells?.cells
       && this.renderedTable === this.store.formatTable
       && this.rowKeys === v.rowKeys && this.colKeys === v.colKeys
       && JSON.stringify(this.colWidths) === this.renderedGeomSig;
     const oldDataLayer = keepData ? this.selDataLayer : null;
     const oldIndicator = keepData ? this.selIndicatorEl : null;
-    if (!keepData) this.dataCellEls.clear();
+    if (!keepData) { this.dataCellEls.clear(); this.pendingCellPaints.clear(); }
     this.selPaintRowHeaders.clear();
     this.selPaintColHeaders.clear();
     this.selDataLayer = null;
@@ -1064,6 +1064,8 @@ export class MultilevelGrid {
 
     // Scroll container
     const scroll = el("div", { class: "ml-grid-scroll", style: { position: "relative", width: "100%", height: "100%", overflow: "auto" } }) as HTMLElement;
+    // Newly-visible pending repaints land within a frame of the scroll.
+    scroll.addEventListener("scroll", () => this.armPendingPaintFlush(), { passive: true });
 
     // Inner canvas (full content size — establishes scrollable area).
     // Elements draw only right+bottom borders; canvas supplies top+left so
@@ -2114,39 +2116,109 @@ export class MultilevelGrid {
     this.anchorRow = v.anchorRow;
     this.anchorCol = v.anchorCol;
 
+    // Band-fill hint: scope the sig scan to the cells-rows the fill just
+    // mutated — a full-view scan per band dominated the inter-band gap on
+    // wide grids. Consumed here; absent = rescan all.
+    const dirty = v.cellsDirtyRows;
+    v.cellsDirtyRows = null;
+    // Cells in the live viewport repaint synchronously; off-viewport
+    // changes queue into pendingCellPaints — the rAF flush paints them
+    // across frames (overlapping the next band's engine RPC) and re-arms
+    // on scroll, so scrolled-to cells are correct within a frame.
+    const [vr0, vr1, vc0, vc1] = this.visibleCellRange();
     let failed = 0;
     for (const entry of this.dataCellEls.values()) {
+      if (dirty) {
+        const cr = this.cellRowMap[entry.r];
+        if (cr < dirty.lo || cr >= dirty.hi) continue;
+      }
       try {
         const sig = this.computeInputSig(entry.r, entry.c);
         let same = sig.length === entry.sig.length;
         if (same) for (let i = 0; i < sig.length; i++) if (sig[i] !== entry.sig[i]) { same = false; break; }
         if (same) continue;
-        const spec = this.cellSpec(entry.r, entry.c);
-        const node = entry.node;
-        node.className = spec.cls;
-        // Clear-then-assign — props absent from the new dict (cursor/flex/
-        // justifyContent on real→hole) must not linger.
-        node.style.cssText = "";
-        Object.assign(node.style, spec.styles);
-        node.textContent = spec.text;
-        node.title = spec.title;
-        if (entry.tri && !spec.markHard) { entry.tri.remove(); entry.tri = null; }
-        else if (!entry.tri && spec.markHard) {
-          entry.tri = el("div", { style: {
-            position: "absolute", top: "0", right: "0", width: "0", height: "0",
-            borderTop: `6px solid ${COLORS.hardnumberTri}`,
-            borderLeft: "6px solid transparent",
-          } }, []) as HTMLElement;
-          node.appendChild(entry.tri);
-        }
         entry.sig = sig;
+        if (entry.r >= vr0 && entry.r <= vr1 && entry.c >= vc0 && entry.c <= vc1) {
+          this.paintDataCell(entry);
+        } else {
+          this.pendingCellPaints.add(entry);
+        }
       } catch (e) {
         // One corrupt DTO must not abort the scan mid-way and starve the
-        // remaining nodes — count and report once.
+        // remaining nodes — count and report once. Queued so the flush
+        // gets one retry (sig may already be updated — DOM lags).
+        this.pendingCellPaints.add(entry);
         failed++;
       }
     }
     if (failed) console.debug(`[updateDataCells] ${failed} cell(s) failed to repaint`);
+    this.armPendingPaintFlush();
+  }
+
+  /** DOM write for one registered cell — the shared body of the
+   *  updateDataCells visible pass and the pending-paint rAF flush. */
+  private paintDataCell(entry: { r: number; c: number; node: HTMLElement; sig: unknown[]; tri: HTMLElement | null }) {
+    const spec = this.cellSpec(entry.r, entry.c);
+    const node = entry.node;
+    node.className = spec.cls;
+    // Clear-then-assign — props absent from the new dict (cursor/flex/
+    // justifyContent on real→hole) must not linger.
+    node.style.cssText = "";
+    Object.assign(node.style, spec.styles);
+    node.textContent = spec.text;
+    node.title = spec.title;
+    if (entry.tri && !spec.markHard) { entry.tri.remove(); entry.tri = null; }
+    else if (!entry.tri && spec.markHard) {
+      entry.tri = el("div", { style: {
+        position: "absolute", top: "0", right: "0", width: "0", height: "0",
+        borderTop: `6px solid ${COLORS.hardnumberTri}`,
+        borderLeft: "6px solid transparent",
+      } }, []) as HTMLElement;
+      node.appendChild(entry.tri);
+    }
+  }
+
+  /** Changed cells whose DOM write was deferred because they're outside
+   *  the viewport. entry.sig is already current — membership means the
+   *  node's paint lags it. */
+  private pendingCellPaints = new Set<{ r: number; c: number; node: HTMLElement; sig: unknown[]; tri: HTMLElement | null }>();
+  private pendingPaintArmed = false;
+
+  private armPendingPaintFlush() {
+    if (this.pendingPaintArmed || this.pendingCellPaints.size === 0) return;
+    this.pendingPaintArmed = true;
+    requestAnimationFrame(() => {
+      this.pendingPaintArmed = false;
+      this.flushPendingCellPaints();
+    });
+  }
+
+  /** rAF pass over deferred repaints: the viewport's pending cells first
+   *  (always — a scroll must not leave stale paint), then off-screen
+   *  cells within a small frame budget — the rest stay queued so the
+   *  fill's main-thread cost stays off the band cadence. */
+  private flushPendingCellPaints() {
+    if (!this.selDataLayer || !this.selDataLayer.isConnected) {
+      this.pendingCellPaints.clear();
+      return;
+    }
+    const [vr0, vr1, vc0, vc1] = this.visibleCellRange();
+    let failed = 0;
+    for (const entry of this.pendingCellPaints) {
+      if (entry.r < vr0 || entry.r > vr1 || entry.c < vc0 || entry.c > vc1) continue;
+      // A throwing cell drops out of the queue — retrying it every frame
+      // would burn the rAF loop on one corrupt DTO.
+      try { this.paintDataCell(entry); } catch { failed++; }
+      this.pendingCellPaints.delete(entry);
+    }
+    const deadline = performance.now() + 4;
+    for (const entry of this.pendingCellPaints) {
+      if (performance.now() > deadline) break;
+      try { this.paintDataCell(entry); } catch { failed++; }
+      this.pendingCellPaints.delete(entry);
+    }
+    if (failed) console.debug(`[flushPendingCellPaints] ${failed} cell(s) failed to repaint`);
+    if (this.pendingCellPaints.size) this.armPendingPaintFlush();
   }
 
   private visibleCellRange(): [number, number, number, number] {
