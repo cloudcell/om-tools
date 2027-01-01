@@ -50,6 +50,10 @@ const painterRegs: PainterReg[] = [];
 const editorRegs = new Map<string, CellEditorFactory>();
 
 export function registerCellPainter(channels: string[], painter: CellPainter): void {
+    // Contract with the grid's incremental repaint (multilevelGrid
+    // computeInputSig): the sig tuple must cover every field any registered
+    // painter reads — a painter reading a field not in the tuple repaints
+    // stale.
     painterRegs.push({ channels: [...channels], painter });
 }
 

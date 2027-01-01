@@ -6,6 +6,7 @@ import { PivotBar } from "./pivotBar";
 import { inputDialog, confirmDialog, alertDialog, pickDialog } from "./dialogs";
 import { aggregateClassifier, classifyCellsForRule, type CellMark } from "../ruleMarks";
 import { paintCell, type CellPaint, type CellPaintCtx } from "../cellDecorators";
+import { GRID_PAINT_CHANNELS, type FormatTable } from "../formatPipeline";
 
 // ---- Types ----
 interface AxisEntry {
@@ -385,15 +386,27 @@ export class MultilevelGrid {
   private anchorRow = 0;
   private anchorCol = 0;
 
-  // Elements carrying selection paint, registered during render so a
-  // notify("selection") can repaint in place instead of rebuilding the
-  // grid DOM (the ~500ms click latency on large views).
-  private selPaintCells = new Map<string, { r: number; c: number; node: HTMLElement }>();
+  // Elements for every real cell position — landed cells AND sparse-fill
+  // holes — registered during render so notify("selection") and
+  // notify("cells") can repaint in place instead of rebuilding the grid
+  // DOM (the ~500ms click latency on large views / the fill repaint storm).
+  // `sig` is the input tuple the node was painted from; `tri` the
+  // hardnumber triangle element (null when unmarked).
+  private dataCellEls = new Map<string, { r: number; c: number; node: HTMLElement; sig: unknown[]; tri: HTMLElement | null }>();
+  // The cells array + format table the registry was rendered against — a
+  // notify("cells") that finds either swapped (view switch, workspace
+  // load) falls back to a full refresh.
+  private renderedFor: CellDTO[] | null = null;
+  private renderedTable: FormatTable | null = null;
   private selPaintRowHeaders = new Map<number, HTMLElement>();
   private selPaintColHeaders = new Map<number, HTMLElement>();
   private selDataLayer: HTMLElement | null = null;
   private selIndicatorEl: HTMLElement | null = null;
   private dataLayerGen = 0;
+  /** Geometry signature the mounted data layer was rendered with — cell
+   *  left/width are baked into each node, so a colWidths change must force a
+   *  real rebuild instead of preserving a stale-positioned layer. */
+  private renderedGeomSig = "";
   private missCellWarned = false;
   /** plan-25 D4: scratch for the decorator-registry paint path — the table
    *  ref is read fresh per paint so a workspace reset can swap it. */
@@ -437,6 +450,7 @@ export class MultilevelGrid {
       const reason = this.store.notifyReason;
       if (reason === "selection") this.updateSelectionPaint();
       else if (reason === "problems") this.syncProblemBadges();
+      else if (reason === "cells") this.updateDataCells();
       else if (reason !== "focus" && reason !== "stats") this.refresh();
     });
     // Collapse state is dimId-keyed — stale keys can't collide across
@@ -1021,7 +1035,21 @@ export class MultilevelGrid {
   // ---- Rendering ----
   private renderGrid(mount: HTMLElement) {
     const v = this.store.viewOf(this.gid)!;
-    this.selPaintCells.clear();
+    // plan-28: a chrome-only repaint (model/rules/dim echoes, tab sync) with an
+    // identical data surface reuses the mounted .ml-data node — thousands of
+    // cells + their listeners survive the rebuild instead of re-appending on
+    // every notify, and the rAF backfill keeps its generation. Mirrors the
+    // updateDataCells guard set (cells/table/key identity + populated
+    // registry); colWidths changes bake new cell geometry → real rebuild.
+    const keepData = !!this.selDataLayer
+      && this.dataCellEls.size > 0
+      && this.renderedFor === v.cells.cells
+      && this.renderedTable === this.store.formatTable
+      && this.rowKeys === v.rowKeys && this.colKeys === v.colKeys
+      && JSON.stringify(this.colWidths) === this.renderedGeomSig;
+    const oldDataLayer = keepData ? this.selDataLayer : null;
+    const oldIndicator = keepData ? this.selIndicatorEl : null;
+    if (!keepData) this.dataCellEls.clear();
     this.selPaintRowHeaders.clear();
     this.selPaintColHeaders.clear();
     this.selDataLayer = null;
@@ -1056,11 +1084,19 @@ export class MultilevelGrid {
     // width/height) cover only the header strips — no event shadowing.
 
     // 1. Data cells (scrolls freely in both directions)
-    const dataLayer = el("div", { class: "ml-data", style: {
+    const dataLayer = oldDataLayer ?? el("div", { class: "ml-data", style: {
       position: "relative", gridArea: "2 / 2",
       width: dataW + "px", height: dataH + "px", zIndex: "1",
     } }) as HTMLElement;
-    this.renderDataCells(dataLayer);
+    if (oldDataLayer) {
+      // Reused node: refresh the layer box (row/col spans may have shifted)
+      // and re-point the selection refs — content syncs post-mount below.
+      Object.assign(dataLayer.style, { width: dataW + "px", height: dataH + "px" });
+      this.selDataLayer = dataLayer;
+      this.selIndicatorEl = oldIndicator;
+    } else {
+      this.renderDataCells(dataLayer);
+    }
     canvas.appendChild(dataLayer);
 
     // 2. Column headers (pinned to top, scrolls horizontally with data)
@@ -1106,6 +1142,14 @@ export class MultilevelGrid {
 
     scroll.appendChild(canvas);
     mount.appendChild(scroll);
+
+    // Preserved data layer: nodes still carry their last-painted state — sync
+    // content + selection in place (guards all hold: mount is attached, so
+    // updateDataCells' isConnected check passes rather than re-entering here).
+    if (oldDataLayer && dataLayer.isConnected) {
+      this.updateDataCells();
+      this.updateSelectionPaint();
+    }
 
     // Catch-all drop listener — logs drops that don't reach bands/leaf headers
     scroll.addEventListener("dragover", (e) => {
@@ -1822,6 +1866,9 @@ export class MultilevelGrid {
   private renderDataCells(layer: HTMLElement) {
     const v = this.store.viewOf(this.gid)!;
     this.selDataLayer = layer;
+    this.renderedFor = this.cells;
+    this.renderedTable = this.store.formatTable;
+    this.renderedGeomSig = JSON.stringify(this.colWidths);
     if (!this.cells || !this.cells.length) {
       console.debug("[renderDataCells] no cells data", { cells: this.cells, cellRowMap: this.cellRowMap, cellColMap: this.cellColMap });
     }
@@ -1899,66 +1946,33 @@ export class MultilevelGrid {
         }
 
         const cell = this.cells[cellR * this.colKeys.length + cellC];
-        if (!cell) {
+        if (!cell && !this.missCellWarned) {
           // Sparse cell matrix: windowed cell_range returns before the full
           // range lands — holes render as empty cells (gridlines stay
-          // continuous) and fill on the repaint.
-          if (!this.missCellWarned) {
-            this.missCellWarned = true;
-            console.debug("[renderDataCells] no cell at", r, c, "cellR:", cellR, "cellC:", cellC, "total cells:", this.cells?.length);
-          }
-          const cellEl = el("div", { class: "ml-cell empty", style: {
-            position: "absolute", left: x + "px", top: y + "px",
-            width: this.colW(c) + "px", height: METRICS.rowH + "px",
-            borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
-            background: COLORS.cellBg,
-          } }, []) as HTMLElement;
-          layer.appendChild(cellEl);
-          return;
+          // continuous) and fill in place on the next notify("cells").
+          this.missCellWarned = true;
+          console.debug("[renderDataCells] no cell at", r, c, "cellR:", cellR, "cellC:", cellC, "total cells:", this.cells?.length);
         }
-        const isSel = this.isCellSelected(r, c);
-        const kind = cell.kind || "empty";
-        // plan-25 D4: paint-visible channels resolve through the decorator
-        // registry (xfId → FormatTable, legacy string props as fallback).
-        const paint = paintCell(cell, this.paintCtx(), this.paintScratch);
-        const disp = paint.text ?? "";
-        const markHard = this.store.state.options.markHardvalues && cell.explain?.source === "override";
-        const ruleMark = this.cellMarks?.[cellR * this.colKeys.length + cellC];
 
-        const cls = ["ml-cell", kind];
-        if (isSel) cls.push("selected");
-        if (kind === "error") cls.push("error");
-        if (markHard) cls.push("hardnumber");
-        if (ruleMark && ruleMark !== "out") cls.push(`rule-${ruleMark}`);
-
-        const cellEl = el("div", { class: cls.join(" "), style: {
-          position: "absolute", left: x + "px", top: y + "px",
-          width: this.colW(c) + "px", height: METRICS.rowH + "px",
-          borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
-          display: "flex", alignItems: "center", padding: "0 4px", fontSize: "11px",
-          // Accounting alignment: the formatter pads non-negatives with a
-          // trailing space standing in for ")", which HTML collapses — replace
-          // it with real ")"-wide padding so digits line up with negatives.
-          paddingRight: (4 + (kind === "number" && disp.endsWith(" ") ? parenPadPx() : 0)) + "px",
-          // Engine '@'-channel paint takes precedence over the hardcoded-cell
-          // style (same order as lib_gui_elements/matrix_grid.py: engine_fill > fmt).
-          background: isSel ? COLORS.selBg : (paint.background ?? (markHard ? COLORS.hardnumberBg : COLORS.cellBg)),
-          color: isSel ? COLORS.selFg : (paint.color ?? (kind === "error" ? COLORS.error : COLORS.cellFg)),
-          overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis", cursor: "pointer",
-          justifyContent: kind === "text" || kind === "error" ? "flex-start" : "flex-end",
-        } }, [disp]) as HTMLElement;
+        // Listeners attach to holes too: a hole→real in-place update must be
+        // interactive immediately, not after the next rebuild. Verified safe —
+        // selectCell/startEdit/commitEdit degrade correctly on an unfetched
+        // position (commitEdit falls back to positional applyInput).
+        const spec = this.cellSpec(r, c);
+        const cellEl = el("div", { class: spec.cls, style: spec.styles }, spec.text ? [spec.text] : []) as HTMLElement;
 
         // Hardnumber triangle
-        if (markHard) {
-          const tri = el("div", { style: {
+        let tri: HTMLElement | null = null;
+        if (spec.markHard) {
+          tri = el("div", { style: {
             position: "absolute", top: "0", right: "0", width: "0", height: "0",
             borderTop: `6px solid ${COLORS.hardnumberTri}`,
             borderLeft: "6px solid transparent",
-          } }, []);
+          } }, []) as HTMLElement;
           cellEl.appendChild(tri);
         }
 
-        cellEl.title = this.cellTitle(cell);
+        cellEl.title = spec.title;
         cellEl.addEventListener("mousedown", (e) => {
           e.preventDefault();
           if (e.button !== 0) {
@@ -1983,7 +1997,156 @@ export class MultilevelGrid {
         });
         cellEl.addEventListener("contextmenu", (e) => { e.preventDefault(); this.showContextMenu(e, "cell"); });
         layer.appendChild(cellEl);
-        this.selPaintCells.set(this.cellKey(r, c), { r, c, node: cellEl });
+        this.dataCellEls.set(this.cellKey(r, c), { r, c, node: cellEl, sig: this.computeInputSig(r, c), tri });
+  }
+
+  /** Complete paint spec for one real-position cell — the exact class string
+   *  and style dict appendDataCell emits (position/geometry included), so a
+   *  hole→real in-place update needs no second path. Covers the landed-cell
+   *  and sparse-hole branches; placeholder rows/cols never reach it (they are
+   *  never registered). Side-effect-free: missCellWarned stays in
+   *  appendDataCell, and paintScratch fields are copied out, never aliased. */
+  private cellSpec(r: number, c: number): { cls: string; styles: Record<string, any>; text: string; title: string; markHard: boolean; isReal: boolean } {
+    const cellR = this.cellRowMap[r];
+    const cellC = this.cellColMap[c];
+    const x = this.colOffsets[c] ?? 0;
+    const y = r * METRICS.rowH;
+    const isSel = this.isCellSelected(r, c);
+    const cell = this.cells[cellR * this.colKeys.length + cellC];
+    if (!cell) {
+      // Sparse-fill hole — selectable like a real cell, so a selected hole
+      // paints the same selected class + selBg/selFg a rebuild would show.
+      return {
+        cls: isSel ? "ml-cell empty selected" : "ml-cell empty",
+        styles: {
+          position: "absolute", left: x + "px", top: y + "px",
+          width: this.colW(c) + "px", height: METRICS.rowH + "px",
+          borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
+          background: isSel ? COLORS.selBg : COLORS.cellBg,
+          color: isSel ? COLORS.selFg : COLORS.cellFg,
+        },
+        text: "", title: "", markHard: false, isReal: false,
+      };
+    }
+    const kind = cell.kind || "empty";
+    // plan-25 D4: paint-visible channels resolve through the decorator
+    // registry (xfId → FormatTable, legacy string props as fallback).
+    const paint = paintCell(cell, this.paintCtx(), this.paintScratch);
+    const disp = paint.text ?? "";
+    const markHard = this.store.state.options.markHardvalues && cell.explain?.source === "override";
+    const ruleMark = this.cellMarks?.[cellR * this.colKeys.length + cellC];
+
+    const cls = ["ml-cell", kind];
+    if (isSel) cls.push("selected");
+    if (kind === "error") cls.push("error");
+    if (markHard) cls.push("hardnumber");
+    if (ruleMark && ruleMark !== "out") cls.push(`rule-${ruleMark}`);
+
+    return {
+      cls: cls.join(" "),
+      styles: {
+        position: "absolute", left: x + "px", top: y + "px",
+        width: this.colW(c) + "px", height: METRICS.rowH + "px",
+        borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
+        display: "flex", alignItems: "center", padding: "0 4px", fontSize: "11px",
+        // Accounting alignment: the formatter pads non-negatives with a
+        // trailing space standing in for ")", which HTML collapses — replace
+        // it with real ")"-wide padding so digits line up with negatives.
+        paddingRight: (4 + (kind === "number" && disp.endsWith(" ") ? parenPadPx() : 0)) + "px",
+        // Engine '@'-channel paint takes precedence over the hardcoded-cell
+        // style (same order as lib_gui_elements/matrix_grid.py: engine_fill > fmt).
+        background: isSel ? COLORS.selBg : (paint.background ?? (markHard ? COLORS.hardnumberBg : COLORS.cellBg)),
+        color: isSel ? COLORS.selFg : (paint.color ?? (kind === "error" ? COLORS.error : COLORS.cellFg)),
+        overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis", cursor: "pointer",
+        justifyContent: kind === "text" || kind === "error" ? "flex-start" : "flex-end",
+      },
+      text: disp,
+      title: this.cellTitle(cell),
+      markHard,
+      isReal: true,
+    };
+  }
+
+  /** Input tuple a node's paint was computed from — updateDataCells compares
+   *  element-wise and recomputes the spec only on a mismatch (~15 compares
+   *  per node vs a full paintCell+format per cell per scan).
+   *  The sig tuple must cover every field any registered painter reads — a
+   *  painter reading a field not in the tuple repaints stale. */
+  private computeInputSig(r: number, c: number): unknown[] {
+    const cellR = this.cellRowMap[r], cellC = this.cellColMap[c];
+    const cell = cellR >= 0 && cellC >= 0 ? this.cells[cellR * this.colKeys.length + cellC] : undefined;
+    const sig: unknown[] = [
+      cell, cell?.display_value, cell?.xfId, cell?.kind, cell?.value, cell?.explain,
+      this.isCellSelected(r, c),
+      this.cellMarks?.[cellR * this.colKeys.length + cellC],
+      this.store.formatTable.saturated,
+    ];
+    // The six @-channel string fields — under table.saturated mergeChannels
+    // writes them directly without xfId (and without display_value when no
+    // format channel changed), so they must each be in the tuple.
+    for (const ch of GRID_PAINT_CHANNELS) sig.push(cell?.[ch as keyof CellDTO]);
+    return sig;
+  }
+
+  /** notify("cells") in-place repaint: only v.cells.cells contents mutated —
+   *  structure (rowKeys/colKeys), format table, view identity unchanged; any
+   *  swap falls back to a full refresh. Never bumps dataLayerGen — the rAF
+   *  backfill keeps running and reads newly-landed values on its own. Fully
+   *  synchronous: it runs inside notify()'s listener loop, an await would
+   *  let the next notify observe half-applied state. */
+  private updateDataCells() {
+    const v = this.store.viewOf(this.gid);
+    if (!v || !v.cells ||
+        this.renderedFor !== v.cells.cells ||
+        this.renderedTable !== this.store.formatTable ||
+        this.rowKeys !== v.rowKeys || this.colKeys !== v.colKeys ||
+        !this.selDataLayer || !this.selDataLayer.isConnected ||
+        (this.dataCellEls.size === 0 && v.cells.cells.length > 0)) {
+      this.refresh();
+      return;
+    }
+    // Belt: selection feeds cellSpec — resync like updateSelectionPaint in
+    // case a caller changed it without a "selection" notify.
+    this.selRow = v.selectedRow;
+    this.selCol = v.selectedCol;
+    this.selMode = v.selMode;
+    this.selIndices = v.selIndices;
+    this.anchorRow = v.anchorRow;
+    this.anchorCol = v.anchorCol;
+
+    let failed = 0;
+    for (const entry of this.dataCellEls.values()) {
+      try {
+        const sig = this.computeInputSig(entry.r, entry.c);
+        let same = sig.length === entry.sig.length;
+        if (same) for (let i = 0; i < sig.length; i++) if (sig[i] !== entry.sig[i]) { same = false; break; }
+        if (same) continue;
+        const spec = this.cellSpec(entry.r, entry.c);
+        const node = entry.node;
+        node.className = spec.cls;
+        // Clear-then-assign — props absent from the new dict (cursor/flex/
+        // justifyContent on real→hole) must not linger.
+        node.style.cssText = "";
+        Object.assign(node.style, spec.styles);
+        node.textContent = spec.text;
+        node.title = spec.title;
+        if (entry.tri && !spec.markHard) { entry.tri.remove(); entry.tri = null; }
+        else if (!entry.tri && spec.markHard) {
+          entry.tri = el("div", { style: {
+            position: "absolute", top: "0", right: "0", width: "0", height: "0",
+            borderTop: `6px solid ${COLORS.hardnumberTri}`,
+            borderLeft: "6px solid transparent",
+          } }, []) as HTMLElement;
+          node.appendChild(entry.tri);
+        }
+        entry.sig = sig;
+      } catch (e) {
+        // One corrupt DTO must not abort the scan mid-way and starve the
+        // remaining nodes — count and report once.
+        failed++;
+      }
+    }
+    if (failed) console.debug(`[updateDataCells] ${failed} cell(s) failed to repaint`);
   }
 
   private visibleCellRange(): [number, number, number, number] {
@@ -2059,7 +2222,7 @@ export class MultilevelGrid {
     this.anchorRow = v.anchorRow;
     this.anchorCol = v.anchorCol;
 
-    for (const { r, c, node } of this.selPaintCells.values()) {
+    for (const { r, c, node } of this.dataCellEls.values()) {
       const want = this.isCellSelected(r, c);
       if (node.classList.contains("selected") === want) continue;
       node.classList.toggle("selected", want);
@@ -2067,12 +2230,10 @@ export class MultilevelGrid {
         node.style.background = COLORS.selBg;
         node.style.color = COLORS.selFg;
       } else {
-        const cr = this.cellRowMap[r], cc = this.cellColMap[c];
-        const cell = cr >= 0 && cc >= 0 ? this.cells?.[cr * this.colKeys.length + cc] : undefined;
-        const markHard = this.store.state.options.markHardvalues && cell?.explain?.source === "override";
-        const paint = cell ? paintCell(cell, this.paintCtx(), this.paintScratch) : null;
-        node.style.background = paint?.background ?? (markHard ? COLORS.hardnumberBg : COLORS.cellBg);
-        node.style.color = paint?.color ?? (cell?.kind === "error" ? COLORS.error : COLORS.cellFg);
+        const spec = this.cellSpec(r, c);
+        node.className = spec.cls;
+        node.style.background = spec.styles.background;
+        node.style.color = spec.styles.color;
       }
     }
     for (const [r, node] of this.selPaintRowHeaders) {

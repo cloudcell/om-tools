@@ -279,9 +279,11 @@ export class Store {
   isRestoring() { return this.restoring; }
   /** Why the in-flight notify() is running — a subscriber whose rebuild is expensive,
    *  or whose DOM may be the target of a press in progress, can skip a reason that
-   *  cannot change what it renders. "focus" = only focusedGroup moved. Rebuilding
-   *  the press target mid-gesture makes browsers retarget the rest of the gesture
-   *  (mousedown/click) to a live ancestor, losing the cell/header hit. */
+   *  cannot change what it renders. "focus" = only focusedGroup moved. "cells" =
+   *  ONLY v.cells.cells contents mutated — structure (rowKeys/colKeys/cellRowMap),
+   *  formatTable, view identity and all non-cell viewState fields are unchanged.
+   *  Rebuilding the press target mid-gesture makes browsers retarget the rest of
+   *  the gesture (mousedown/click) to a live ancestor, losing the cell/header hit. */
   notifyReason: string | null = null;
   dimCache = new Map<string, DimDetail>();
   cubeCache = new Map<string, any>();
@@ -313,10 +315,18 @@ export class Store {
       // Suspended — heavy (full-render) notifies are recorded and coalesce
       // into one emit at resume; a held transaction also re-arms the quiet
       // timer so the suspension outlives the trailing engine-echo burst.
-      // Surgical reasons pass through: a click's selection paint must stay
-      // instant even mid-hold.
+      // Disjoint reasons can't merge — a mismatch escalates to generic (a
+      // superset repaint covering every pending surface), so a later
+      // "cells" never downgrades a held structural repaint. Surgical
+      // reasons pass through: a click's selection paint must stay instant
+      // even mid-hold.
       const soft = reason === "selection" || reason === "focus" || reason === "stats";
-      if (!soft) { this.pendingHeavy = { reason }; this.bumpQuiet(); return; }
+      if (!soft) {
+        if (!this.pendingHeavy) this.pendingHeavy = { reason };
+        else if (this.pendingHeavy.reason !== reason) this.pendingHeavy = { reason: undefined };
+        this.bumpQuiet();
+        return;
+      }
     }
     this.notifyReason = reason ?? null;
     // A throwing subscriber must not starve the rest — or unwind into a caller
@@ -336,6 +346,8 @@ export class Store {
    *  recalc → reloadOpenViews) arrives while still suspended and collapses
    *  into one deferred emit once notifies go quiet. */
   private notifyDepth = 0;
+  /** Per-view load coalescing — see loadView's head comment. */
+  private loadCtl = new Map<string, { inFlight: boolean; pending: boolean }>();
   private pendingHeavy: { reason?: string } | null = null;
   private quietTimer: ReturnType<typeof setTimeout> | null = null;
   private quietCapTimer: ReturnType<typeof setTimeout> | null = null;
@@ -649,7 +661,7 @@ export class Store {
       }
     }
     for (const id of Object.keys(this.state.viewStates)) {
-      if (!this.groupForView(id)) { delete this.state.viewStates[id]; this.bandCache.evictView(id); changed = true; }
+      if (!this.groupForView(id)) { delete this.state.viewStates[id]; this.bandCache.evictView(id); this.loadCtl.delete(id); changed = true; }
     }
     if (!changed) return;
     this.syncViewMirror();
@@ -674,7 +686,13 @@ export class Store {
   async refreshUndoState() {
     try {
       const s = await this.api.undoState();
-      this.set({ canUndo: s.can_undo, canRedo: s.can_redo, undoDesc: s.undo_description || "", redoDesc: s.redo_description || "" });
+      const next = { canUndo: s.can_undo, canRedo: s.can_redo, undoDesc: s.undo_description || "", redoDesc: s.redo_description || "" };
+      const cur = this.state;
+      // Every activity burst ends here — skip set() (and its notify) when the
+      // engine reports byte-identical undo state, or poll tails repaint forever.
+      if (next.canUndo === cur.canUndo && next.canRedo === cur.canRedo
+        && next.undoDesc === cur.undoDesc && next.redoDesc === cur.redoDesc) return;
+      this.set(next);
     } catch {}
   }
 
@@ -693,6 +711,17 @@ export class Store {
 
   async loadView(viewId: string) {
     const cur = this.state.viewStates[viewId];
+    // Coalesce re-entrant loads while one is in flight (await-chain, skeleton,
+    // or the banded fill it launched): each interleaving load replaces
+    // viewStates, orphans the in-flight fetch via the staleness check, and
+    // re-pays skeleton+backfill+fetch — measured as the residual zf-0058
+    // rebuild storm. Mark and run ONE deferred load at the end instead. The
+    // ctl record lives off viewStates so it survives vs replacement.
+    const ctl = this.loadCtl.get(viewId) ?? { inFlight: false, pending: false };
+    this.loadCtl.set(viewId, ctl);
+    if (ctl.inFlight) { ctl.pending = true; return; }
+    ctl.inFlight = true;
+    let fillOwnsCtl = false;
     // plan-22 F2: re-activating an already-painted view (cells != null — e.g.
     // a tab switch inside the apply window) runs the whole chain quiet so it
     // never re-arms the "Rendering views…" overlay. cells == null is the
@@ -843,6 +872,27 @@ export class Store {
           row_end: rk.length, col_end: ck.length, cells: bandEntry.cells.slice() as CellDTO[],
           row_keys: rk, col_keys: ck };
       const prev = this.state.viewStates[viewId];
+      // Echo-deferred reloads mostly change nothing user-visible: identical
+      // cube + keys + page selection ⇒ the live cell array can be REFILLED
+      // in place — the fill writes bands into the mounted array and the
+      // "cells" notifies repaint diffs, no skeleton swap at all. (Revisions
+      // deliberately NOT compared: undo can reset the publication counter —
+      // equal tags can't certify equal data, so the fill always verifies.)
+      const samePageSel = (a: Record<string, string>, b: Record<string, string> | undefined) =>
+        !!b && Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([k, v]) => b[k] === v);
+      const sameShape = !!(prev?.cells && prev.cubeId === detail.cube_id
+        && sameKeys(rk, prev.rowKeys) && sameKeys(ck, prev.colKeys)
+        && samePageSel(pageSel, prev.pageSelections));
+      if (sameShape) {
+        cells = prev!.cells;
+        // bandCache hit on a live-array reload: splice the cached matrix into
+        // the mounted array instead of installing it — the identity-guarded
+        // preserve survives, diffs repaint via the "cells" notify.
+        if (bandEntry) {
+          const arr = cells!.cells as any[], src = bandEntry.cells as any[];
+          for (let i = 0; i < src.length; i++) arr[i] = src[i];
+        }
+      }
       // Visual->data maps survive a reload only while the key space is identical;
       // a regrouped/reordered axis rebuilds them on the grid's next render.
       const keepMaps = !!(prev && prev.viewId === viewId && sameKeys(rk, prev.rowKeys) && sameKeys(ck, prev.colKeys));
@@ -894,6 +944,7 @@ export class Store {
       if (cells && !bandEntry) (async () => {
         const w = window as any;
         w.__omBandedFill = (w.__omBandedFill ?? 0) + 1;
+        fillOwnsCtl = true;
         try {
           const arr = cells.cells as any[];
           const bandRows = Math.max(1, Math.floor(VIEWPORT_LIMITS.bandCells / ck.length));
@@ -922,7 +973,7 @@ export class Store {
             if (this.state.viewStates[viewId]?.cells !== cells) return false;
             this.mergeChannelPaints(cells, rk.slice(winLo, winHi), ck, snapWin,
               { dstRowOff: winLo, recRowOff: winLo, rec: fmtRec ?? undefined });
-            this.notify();
+            this.notify("cells");
             return true;
           };
           if (!this.packing && !(await windowedSnapshot())) return;
@@ -997,7 +1048,7 @@ export class Store {
             const anchor = anchorRow();
             const now = performance.now();
             if ((r0 < anchor + VIEWPORT_LIMITS.anchorNearBelow && r0 + n > anchor - VIEWPORT_LIMITS.anchorNearAbove) || now - lastNotify >= VIEWPORT_LIMITS.bandNotifyMs) {
-              this.notify();
+              this.notify("cells");
               lastNotify = now;
             }
           }
@@ -1053,6 +1104,10 @@ export class Store {
           this.notify();
         } finally {
           w.__omBandedFill = Math.max(0, (w.__omBandedFill ?? 1) - 1);
+          // The fill owns the load's in-flight slot until now — release it
+          // and run the one deferred reload if anything asked mid-flight.
+          ctl.inFlight = false;
+          if (ctl.pending) { ctl.pending = false; void this.loadView(viewId); }
         }
       })().catch((e) => {
         // Band fill failed after the windowed render succeeded — the view
@@ -1069,6 +1124,14 @@ export class Store {
       this.syncViewMirror();
       this.notify();
       console.error("[state] loadView failed", e);
+    } finally {
+      // No banded fill launched (cache hit, empty view, or a failure above) —
+      // the slot clears here; when a fill did launch it owns the slot through
+      // its own finally.
+      if (!fillOwnsCtl) {
+        ctl.inFlight = false;
+        if (ctl.pending) { ctl.pending = false; void this.loadView(viewId); }
+      }
     }
   }
 
@@ -1156,7 +1219,7 @@ export class Store {
     if (idx < 0) return;
     g.tabs.splice(idx, 1);
     if (g.activeTab === viewId) { g.activeTab = g.tabs[Math.max(0, idx - 1)]?.viewId ?? null; this.clearRuleSelection(g); }
-    if (!this.groupForView(viewId)) { delete this.state.viewStates[viewId]; this.bandCache.evictView(viewId); }
+    if (!this.groupForView(viewId)) { delete this.state.viewStates[viewId]; this.bandCache.evictView(viewId); this.loadCtl.delete(viewId); }
     const emptied = g.tabs.length === 0 && this.state.viewGroups.length > 1;
     if (emptied) this.removeGroup(gid);
     this.syncViewMirror();
