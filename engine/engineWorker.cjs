@@ -708,6 +708,7 @@ function createEngineSession(om, hooks) {
   };
   let prewarmGen = 0;
   let inflightUserRpc = 0;
+  let hydrateDerivedAvail = true;
   const firstRender = { inflight: 0, lastAt: 0 };
   const PREWARM = {
     perViewCells: 3e4,
@@ -724,8 +725,12 @@ function createEngineSession(om, hooks) {
     // page-dim combinations warmed per view (P4)
     renderIdleMs: 400,
     // idle gap after the last render-path evaluate_cells
-    renderWaitMaxMs: 6e4
+    renderWaitMaxMs: 6e4,
     // gate cap — a view-less model must still warm
+    drainMs: 80,
+    // plan-31 P4: engine-time budget per hydrate_derived poll
+    drainMaxPolls: 200
+    // ~12s of quiet polling — a wedged pending state can't starve the remaining views
   };
   function schedulePrewarm() {
     const gen = ++prewarmGen;
@@ -759,6 +764,7 @@ function createEngineSession(om, hooks) {
     for (const v of listed) if (!ordered.includes(v.id)) ordered.push(v.id);
     const ws = await getWs(false, true);
     let warmed = 0;
+    const drainedCubes = /* @__PURE__ */ new Map();
     globalThis.__omPrewarm = { warmed, done: false };
     const activeTabOf = () => {
       const s2 = hooks.sessionViewOrder?.() ?? null;
@@ -771,6 +777,29 @@ function createEngineSession(om, hooks) {
         if (gen !== prewarmGen || warmed >= PREWARM.totalCells) break;
         const vd = await rpcResult("require_view", { view_id: vid }, null, true).catch(() => null);
         if (!vd?.cube_id) continue;
+        if (hydrateDerivedAvail && !drainedCubes.has(vd.cube_id)) {
+          for (let polls = 0; gen === prewarmGen && polls < PREWARM.drainMaxPolls; polls++) {
+            if (inflightUserRpc > 0) {
+              await new Promise((r) => setTimeout(r, 60));
+              continue;
+            }
+            const d = await zrpc("hydrate_derived", {}, [vd.cube_id, PREWARM.drainMs], true).catch(() => null);
+            if (!d || d.error) {
+              hydrateDerivedAvail = false;
+              break;
+            }
+            const res = d.result ?? {};
+            if (!(res.pending_cubes ?? []).includes(vd.cube_id)) {
+              drainedCubes.set(vd.cube_id, Number(res.cells_done ?? 0));
+              break;
+            }
+          }
+        }
+        if ((drainedCubes.get(vd.cube_id) ?? 0) > 0) {
+          warmed += drainedCubes.get(vd.cube_id) ?? 0;
+          globalThis.__omPrewarm.warmed = warmed;
+          continue;
+        }
         const [rk, ck] = await Promise.all([
           rpcResult("view_row_keys", { view_id: vid }, null, true).catch(() => null),
           rpcResult("view_col_keys", { view_id: vid }, null, true).catch(() => null)
