@@ -653,6 +653,7 @@ function createEngineSession(om, hooks) {
   let wsTicket = 0;
   let wsInflight = null;
   let reqSeq = 0;
+  let userTxDepth = 0;
   async function zrpc(method, kwargs = {}, args = null, quiet = false) {
     const req = { id: `w${reqSeq++}`, method, kwargs };
     if (args) req.args = args;
@@ -1577,6 +1578,7 @@ function createEngineSession(om, hooks) {
     }
     if (command_id === "load_workspace") {
       prewarmGen++;
+      userTxDepth = 0;
       const buf = await hooks.loadWorkspaceBytes(params?.path ?? "");
       let bytes = buf;
       try {
@@ -1624,7 +1626,20 @@ function createEngineSession(om, hooks) {
       await afterMutation();
       return { data: { affected: 1, property: "dimension_outline", dim_id: params?.dim_id }, _events: r2.result?.events };
     }
-    if (command_id === "create_new_workspace") prewarmGen++;
+    if (command_id === "create_new_workspace") {
+      prewarmGen++;
+      userTxDepth = 0;
+    }
+    if (command_id.startsWith("tx_")) {
+      const r2 = await zrpc(command_id);
+      if (r2.error) throw new Error(typeof r2.error === "string" ? r2.error : JSON.stringify(r2.error));
+      if (command_id === "tx_begin") userTxDepth = 1;
+      else if (command_id === "tx_commit" || command_id === "tx_rollback") {
+        userTxDepth = 0;
+        await afterMutation();
+      }
+      return { data: true };
+    }
     let method = command_id === "run_recalculation" ? params?.scope === "all" ? "recalculate_all" : "recompute_dirty" : RENAME[command_id] ?? (PASSTHRU.has(command_id) ? command_id : null);
     if (!method) throw new Error(`unsupported command: ${command_id}`);
     const kw = { ...params ?? {} };
@@ -1681,7 +1696,7 @@ function createEngineSession(om, hooks) {
     }
     const r = await zrpc(method, kw);
     if (r.error) throw new Error(typeof r.error === "string" ? r.error : JSON.stringify(r.error));
-    await afterMutation();
+    if (userTxDepth === 0) await afterMutation();
     const res = r.result;
     const data = res && typeof res === "object" && "data" in res ? res.data : res;
     return { data, _events: res?.events };
@@ -1799,8 +1814,10 @@ function createEngineSession(om, hooks) {
       inflightUserRpc++;
       try {
         const r = await handleCommand(commandId, params || {});
-        hooks.onEvent(`command.${commandId}.succeeded`, { command_id: commandId });
-        for (const t of eventTopicsFor(commandId)) hooks.onEvent(t, { command_id: commandId });
+        if (!commandId.startsWith("tx_")) {
+          hooks.onEvent(`command.${commandId}.succeeded`, { command_id: commandId });
+          for (const t of eventTopicsFor(commandId)) hooks.onEvent(t, { command_id: commandId });
+        }
         const engineEvents = r?._events;
         if (Array.isArray(engineEvents) && engineEvents.length)
           log2(`engine events[${engineEvents.length}]: ${engineEvents.map((e) => e?.event_id).join(",")}`);
