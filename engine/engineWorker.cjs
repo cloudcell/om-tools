@@ -866,7 +866,7 @@ function createEngineSession(om, hooks) {
       const quiet = p?.quiet === true;
       const vd = p.view_detail ?? await QUERIES.view_detail(p).catch(() => ({}));
       const ws = await getWs(false, quiet);
-      const pageSel = p.page_selections ?? await pageSelMap(p.view_id, vd.page_dim_ids ?? [], quiet);
+      const pageSel = { ...await pageSelMap(p.view_id, vd.page_dim_ids ?? [], quiet), ...p.page_selections ?? {} };
       const addrFor = (rowKey, colKey) => viewAddrKey(ws, vd, rowKey, colKey, null, pageSel);
       const addrKeys = [];
       for (let r = 0; r < rows.length; r++)
@@ -1091,6 +1091,7 @@ function createEngineSession(om, hooks) {
       const wantRle = p.channels_rle === true && Array.isArray(p.channels) && p.channels.length > 0;
       const vd = await QUERIES.view_detail(p).catch(() => ({}));
       const ws = await getWs(false, quiet);
+      const sel = { ...await pageSelMap(p.view_id, vd.page_dim_ids ?? [], quiet), ...p.page_selections ?? {} };
       const nCells = rows.length * cols.length;
       const channels = {};
       const channelsRle = {};
@@ -1098,7 +1099,7 @@ function createEngineSession(om, hooks) {
         const atItem = ch.startsWith("at_") ? ch : `at_${ch}`;
         const keys = [];
         for (const r of rows) for (const c of cols)
-          keys.push(viewAddrKey(ws, vd, r, c, atItem, p.page_selections));
+          keys.push(viewAddrKey(ws, vd, r, c, atItem, sel));
         const ev = await zrpc("evaluate_cells", {}, [vd.cube_id, keys], quiet);
         if (wantRle) {
           channelsRle[ch] = encodeChannelRuns(ev?.result ?? [], 0, nCells);
@@ -1153,10 +1154,11 @@ function createEngineSession(om, hooks) {
     async cell_channel_values(p) {
       const vd = await QUERIES.view_detail(p).catch(() => ({}));
       const ws = await getWs();
+      const sel = { ...await pageSelMap(p.view_id, vd.page_dim_ids ?? []), ...p.page_selections ?? {} };
       const chData = {};
       for (const ch of p.channels ?? []) {
         const atItem = ch.startsWith("at_") ? ch : `at_${ch}`;
-        const key = viewAddrKey(ws, vd, p.row_key ?? [], p.col_key ?? [], atItem, p.page_selections);
+        const key = viewAddrKey(ws, vd, p.row_key ?? [], p.col_key ?? [], atItem, sel);
         const ev = await zrpc("evaluate_cells", {}, [vd.cube_id, [key]]);
         const res = (ev?.result ?? [])[0];
         const v = res && typeof res === "object" ? res.value ?? null : res;
