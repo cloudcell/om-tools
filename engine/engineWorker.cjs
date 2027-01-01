@@ -1442,7 +1442,7 @@ function createEngineSession(om, hooks) {
     const pullVerified = async (refs, epoch) => {
       const out = {};
       for (const cube of Object.keys(refs ?? {})) {
-        const r = await rpcResult("get_workspace_snapshot", { chunks_filter: [cube] }).catch(() => null);
+        const r = await rpcResult("get_workspace_snapshot", { chunks_filter: [cube], workspace: false }).catch(() => null);
         const c = r?.derived_chunks?.[cube];
         const ref = refs[cube] ?? {};
         const pe = snapEpoch(r);
@@ -1455,13 +1455,13 @@ function createEngineSession(om, hooks) {
     };
     if (pinned?.chunk_refs)
       return { derived_chunks: await pullVerified(pinned.chunk_refs, pinned.epoch ?? null), epoch: pinned.epoch ?? null };
-    const snap = await rpcResult("get_workspace_snapshot");
+    const snap = await rpcResult("get_workspace_snapshot", { workspace: false });
     if (snap?.derived_chunks) return { derived_chunks: chunksToB64(snap.derived_chunks), epoch: snapEpoch(snap) };
     if (!snap?.chunk_refs) return { epoch: snapEpoch(snap) };
     const first = await pullVerified(snap.chunk_refs, snapEpoch(snap)).catch((e) => e);
     if (!(first instanceof Error))
       return { derived_chunks: Object.keys(first).length ? first : void 0, epoch: snapEpoch(snap) };
-    const re = await rpcResult("get_workspace_snapshot");
+    const re = await rpcResult("get_workspace_snapshot", { workspace: false });
     if (re?.derived_chunks) return { derived_chunks: chunksToB64(re.derived_chunks), epoch: snapEpoch(re) };
     if (!re?.chunk_refs) return { epoch: snapEpoch(re) };
     const second = await pullVerified(re.chunk_refs, snapEpoch(re));
