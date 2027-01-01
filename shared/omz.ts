@@ -35,10 +35,15 @@ const CRC_TABLE = (() => {
   }
   return t;
 })();
-function crc32(u8: Uint8Array): number {
-  let c = 0xffffffff;
+/** Running crc32 — `crc32Acc(0xffffffff, …)` per slice, finalize with
+ *  `acc ^ 0xffffffff`. The streaming writer needs it: a member's crc is only
+ *  known after its last byte passes through. */
+function crc32Acc(c: number, u8: Uint8Array): number {
   for (let i = 0; i < u8.length; i++) c = CRC_TABLE[(c ^ u8[i]) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
+  return c;
+}
+function crc32(u8: Uint8Array): number {
+  return (crc32Acc(0xffffffff, u8) ^ 0xffffffff) >>> 0;
 }
 
 async function pump(u8: Uint8Array, ts: CompressionStream | DecompressionStream): Promise<Uint8Array> {
@@ -48,6 +53,45 @@ async function pump(u8: Uint8Array, ts: CompressionStream | DecompressionStream)
 const inflateRaw = (u8: Uint8Array) => pump(u8, new DecompressionStream("deflate-raw"));
 const deflateRaw = (u8: Uint8Array) => pump(u8, new CompressionStream("deflate-raw"));
 const hasDeflate = () => typeof CompressionStream === "function" && typeof DecompressionStream === "function";
+
+/** Byte slices → byte slices through CompressionStream("deflate-raw"). No
+ *  mid-stream flush — output bytes are identical to `deflateRaw(concat(src))`
+ *  (the parity requirement that lets streamed and monolithic bundles carry
+ *  the same compressed member data). */
+async function* deflateSlices(src: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {
+  const ts = new CompressionStream("deflate-raw");
+  const writer = ts.writable.getWriter();
+  const reader = ts.readable.getReader();
+  const feed = (async () => {
+    try {
+      for await (const c of src) await writer.write(c as BufferSource);
+      await writer.close();
+    } catch (e) {
+      try { await writer.abort(e); } catch { /* reader reports it */ }
+      throw e;
+    }
+  })();
+  try {
+    for (;;) {
+      const r = await reader.read();
+      if (r.done) break;
+      if (r.value && r.value.length) yield r.value;
+    }
+  } finally {
+    // Propagate a source-side failure (generator throw) to the consumer.
+    await feed;
+  }
+}
+
+/** Uniform consumption for members that arrive either materialized
+ *  (Iterable — a one-element array) or streamed (AsyncIterable). */
+async function* asAsync(it: Iterable<Uint8Array> | AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {
+  if (Symbol.asyncIterator in (it as AsyncIterable<Uint8Array>)) {
+    for await (const c of it as AsyncIterable<Uint8Array>) yield c;
+  } else {
+    for (const c of it as Iterable<Uint8Array>) yield c;
+  }
+}
 
 // ── read ──
 interface CentralEntry { name: string; method: number; csize: number; usize: number; lho: number }
@@ -167,6 +211,90 @@ export async function makeZip(entries: [string, Uint8Array][]): Promise<Uint8Arr
   return out;
 }
 
+/** Streaming variant of `makeZip` — members arrive as byte-slice iterables
+ *  and the archive is yielded out piecewise, so neither the model member nor
+ *  the whole zip ever materializes in one buffer (plan-26 S1: the monolithic
+ *  path triple-materializes a multi-GB model).
+ *
+ *  Because a member's crc + sizes are known only after its last slice, local
+ *  headers carry bit-3 ("data descriptor follows", flag 0x0808) and a
+ *  `PK\x07\x08` descriptor after the member data; the central directory —
+ *  still fully in memory — holds the real values, so `unzip` (which reads
+ *  csize/usize from central) needs no changes. Member set, order, names,
+ *  methods and compressed bytes are identical to `makeZip`'s for the same
+ *  input (parity-pinned by tools/omzstream-check.ts).
+ *
+ *  Bound enforcement mirrors makeZip but lands where the data is: the
+ *  per-member and archive totals trip mid-stream and abort the write — the
+ *  chunked-write host then discards its temp file, so an over-cap member can
+ *  never leave a partial archive behind. */
+export async function* makeZipStream(members: [string, Iterable<Uint8Array> | AsyncIterable<Uint8Array>][]): AsyncGenerator<Uint8Array> {
+  if (members.length > ZIP_MAX_ENTRIES) throw new Error(`zip: too many entries (${members.length} > ${ZIP_MAX_ENTRIES})`);
+  const te = new TextEncoder();
+  const method = hasDeflate() ? 8 : 0;
+  const central: Uint8Array[] = [];
+  let offset = 0;
+  let totalRaw = 0;
+  const le16 = (n: number) => new Uint8Array([n & 0xff, (n >>> 8) & 0xff]);
+  const le32 = (n: number) => new Uint8Array([n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, (n >>> 24) & 0xff]);
+  for (const [name, src] of members) {
+    const nameBytes = te.encode(name);
+    if (nameBytes.length > 0xffff) throw new Error(`zip: member name too long: ${name}`);
+    const localOff = offset;
+    const head: Uint8Array[] = [
+      new Uint8Array([0x50, 0x4b, 0x03, 0x04]),            // local header sig
+      le16(20),                                            // version needed
+      le16(0x0808),                                        // flags: UTF-8 names + bit-3 data descriptor
+      le16(method),
+      le16(0), le16(0),                                    // mod time/date
+      le32(0), le32(0), le32(0),                           // crc/csize/usize — in the descriptor after the data
+      le16(nameBytes.length), le16(0),                     // name, extra len
+      nameBytes,
+    ];
+    for (const h of head) { yield h; offset += h.length; }
+    let crc = 0xffffffff;
+    let csize = 0, usize = 0;
+    // crc + uncompressed size accumulate over RAW slices (counted here so the
+    // compressor's chunking can't skew them); csize counts emitted bytes.
+    const counted = (async function* () {
+      for await (const c of asAsync(src)) {
+        crc = crc32Acc(crc, c);
+        usize += c.length;
+        totalRaw += c.length;
+        if (usize > ZIP_MAX_MEMBER_BYTES) throw new Error(`zip: member too large (${name}: >${ZIP_MAX_MEMBER_BYTES} bytes)`);
+        if (totalRaw > ZIP_MAX_TOTAL_BYTES) throw new Error(`zip: archive too large (>${ZIP_MAX_TOTAL_BYTES} bytes uncompressed)`);
+        yield c;
+      }
+    })();
+    const data = method === 8 ? deflateSlices(counted) : counted;
+    for await (const piece of data) { csize += piece.length; offset += piece.length; yield piece; }
+    crc = (crc ^ 0xffffffff) >>> 0;
+    // Data descriptor: signature + crc + csize + usize.
+    const desc: Uint8Array[] = [
+      new Uint8Array([0x50, 0x4b, 0x07, 0x08]),
+      le32(crc), le32(csize), le32(usize),
+    ];
+    for (const d of desc) { yield d; offset += d.length; }
+    central.push(
+      new Uint8Array([0x50, 0x4b, 0x01, 0x02]),            // central sig
+      le16(20), le16(20),                                  // version made by / needed
+      le16(0x0808), le16(method), le16(0), le16(0),
+      le32(crc), le32(csize), le32(usize),
+      le16(nameBytes.length), le16(0), le16(0), le16(0), le16(0),
+      le32(0), le32(localOff), nameBytes,
+    );
+  }
+  const cdOff = offset;
+  let cdLen = 0;
+  for (const c of central) { yield c; offset += c.length; cdLen += c.length; }
+  const eocd: Uint8Array[] = [
+    new Uint8Array([0x50, 0x4b, 0x05, 0x06]),              // EOCD sig
+    le16(0), le16(0), le16(members.length), le16(members.length),
+    le32(cdLen), le32(cdOff), le16(0),
+  ];
+  for (const t of eocd) yield t;
+}
+
 // ── bundle ──
 export interface BundleContents {
   manifest: { schema?: string; model?: string; session?: string; viewprefs?: string; tombstones?: string } | null;
@@ -222,9 +350,15 @@ export async function readBundle(u8: Uint8Array): Promise<BundleContents> {
   return { manifest, modelBytes: pickModel(), sessionText: pickSession(), viewprefsText: pickViewPrefs(), tombstonesText: pickTombstones(), derivedChunks, members: [...files.keys()] };
 }
 
-/** Wrap model bytes + a session descriptor into a single .omz. The session's
- *  `model` field should be `{bundle: "model.json"}` — the caller sets it. */
-export async function makeBundle(modelBytes: Uint8Array, sessionJson: string, viewprefsJson?: string | null, tombstonesJson?: string | null, derivedChunks?: Record<string, Uint8Array> | null): Promise<Uint8Array> {
+/** Shared bundle member planning — manifest contents and the sorted
+ *  derived-chunk admit list, computed identically for `makeBundle` and
+ *  `makeBundleStream` so both produce the same member set and order.
+ *
+ *  `modelByteLength` feeds only the derived-chunk admission bound: for a
+ *  streamed model whose length isn't known upfront pass 0 — the cap is a
+ *  zip-bomb guard, not an integrity check (the streamed save's model member
+ *  is bounded separately as it flows). */
+function bundleMemberPlan(modelByteLength: number, sessionJson: string, viewprefsJson?: string | null, tombstonesJson?: string | null, derivedChunks?: Record<string, Uint8Array> | null) {
   const te = new TextEncoder();
   const manifestObj: Record<string, any> = { schema: BUNDLE_SCHEMA, model: BUNDLE_MODEL_MEMBER, session: BUNDLE_SESSION_MEMBER };
   if (viewprefsJson) manifestObj.viewprefs = BUNDLE_VIEWPREFS_MEMBER;
@@ -234,7 +368,7 @@ export async function makeBundle(modelBytes: Uint8Array, sessionJson: string, vi
   // failure and never an unreadable bundle. Same for the archive-total
   // bound: accept chunks until hard members + accepted chunks approach
   // the cap.
-  const hardBytes = modelBytes.length + te.encode(sessionJson).length
+  const hardBytes = modelByteLength + te.encode(sessionJson).length
     + (viewprefsJson ? te.encode(viewprefsJson).length : 0)
     + (tombstonesJson ? te.encode(tombstonesJson).length : 0)
     + 256; // manifest headroom
@@ -250,8 +384,16 @@ export async function makeBundle(modelBytes: Uint8Array, sessionJson: string, vi
     })
     .sort();
   if (cubes.length) manifestObj.derived_values = cubes.map((c) => `${BUNDLE_DERIVED_PREFIX}${c}.bin`);
+  return { manifestBytes: te.encode(JSON.stringify(manifestObj)), cubes };
+}
+
+/** Wrap model bytes + a session descriptor into a single .omz. The session's
+ *  `model` field should be `{bundle: "model.json"}` — the caller sets it. */
+export async function makeBundle(modelBytes: Uint8Array, sessionJson: string, viewprefsJson?: string | null, tombstonesJson?: string | null, derivedChunks?: Record<string, Uint8Array> | null): Promise<Uint8Array> {
+  const te = new TextEncoder();
+  const { manifestBytes, cubes } = bundleMemberPlan(modelBytes.length, sessionJson, viewprefsJson, tombstonesJson, derivedChunks);
   const members: [string, Uint8Array][] = [
-    [BUNDLE_MANIFEST_MEMBER, te.encode(JSON.stringify(manifestObj))],
+    [BUNDLE_MANIFEST_MEMBER, manifestBytes],
     [BUNDLE_MODEL_MEMBER, modelBytes],
     [BUNDLE_SESSION_MEMBER, te.encode(sessionJson)],
   ];
@@ -259,4 +401,31 @@ export async function makeBundle(modelBytes: Uint8Array, sessionJson: string, vi
   if (tombstonesJson) members.push([BUNDLE_TOMBSTONES_MEMBER, te.encode(tombstonesJson)]);
   for (const c of cubes) members.push([`${BUNDLE_DERIVED_PREFIX}${c}.bin`, derivedChunks![c]]);
   return makeZip(members);
+}
+
+/** Streamed `makeBundle`: same member set and order, but the model member
+ *  arrives as slices (the worker-side encode's output) and the archive is
+ *  yielded piecewise — multi-GB bundles never materialize in one buffer.
+ *  Archive bytes differ structurally (bit-3 data descriptors); member names,
+ *  order, and contents are identical — unzip(stream) == unzip(monolith),
+ *  parity-pinned by tools/omzstream-check.ts.
+ *
+ *  `modelSlices` as an Array also reports its total length upfront (for the
+ *  derived-chunk admission bound); a bare generator counts as 0 there — see
+ *  bundleMemberPlan. */
+export async function* makeBundleStream(modelSlices: Iterable<Uint8Array> | AsyncIterable<Uint8Array>, sessionJson: string, viewprefsJson?: string | null, tombstonesJson?: string | null, derivedChunks?: Record<string, Uint8Array> | null): AsyncGenerator<Uint8Array> {
+  const te = new TextEncoder();
+  const modelLen = Array.isArray(modelSlices)
+    ? (modelSlices as Uint8Array[]).reduce((n, s) => n + s.length, 0)
+    : 0;
+  const { manifestBytes, cubes } = bundleMemberPlan(modelLen, sessionJson, viewprefsJson, tombstonesJson, derivedChunks);
+  const members: [string, Iterable<Uint8Array> | AsyncIterable<Uint8Array>][] = [
+    [BUNDLE_MANIFEST_MEMBER, [manifestBytes]],
+    [BUNDLE_MODEL_MEMBER, modelSlices],
+    [BUNDLE_SESSION_MEMBER, [te.encode(sessionJson)]],
+  ];
+  if (viewprefsJson) members.push([BUNDLE_VIEWPREFS_MEMBER, [te.encode(viewprefsJson)]]);
+  if (tombstonesJson) members.push([BUNDLE_TOMBSTONES_MEMBER, [te.encode(tombstonesJson)]]);
+  for (const c of cubes) members.push([`${BUNDLE_DERIVED_PREFIX}${c}.bin`, [derivedChunks![c]]]);
+  yield* makeZipStream(members);
 }

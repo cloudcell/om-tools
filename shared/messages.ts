@@ -2,7 +2,7 @@
  *  Kept transport-agnostic so the same webview bundle can run in a browser
  *  later (the browser transport would be a WebSocket instead of postMessage). */
 
-export type HostRequestMethod = "ping" | "openSession" | "command" | "query" | "subscribe" | "unsubscribe" | "getConfig" | "startRuntime" | "stopRuntime" | "reconnect" | "pickFile" | "fsList" | "setTitle" | "saveUiState" | "openFeedback" | "openExternal" | "readTextFile" | "saveTextFile" | "getDiagnosticsReport" | "openPrivacySettings";
+export type HostRequestMethod = "ping" | "openSession" | "command" | "query" | "subscribe" | "unsubscribe" | "getConfig" | "startRuntime" | "stopRuntime" | "reconnect" | "pickFile" | "fsList" | "setTitle" | "saveUiState" | "openFeedback" | "openExternal" | "readTextFile" | "saveTextFile" | "openWrite" | "writeChunk" | "closeWrite" | "abortWrite" | "getDiagnosticsReport" | "openPrivacySettings";
 
 /** `getDiagnosticsReport` params — the host cannot know the vendored webview
  *  build, so the GUI sends its own version for the report header.
@@ -33,6 +33,39 @@ export interface ReadTextFileParams { path: string }
  *  `filters` overrides the default dialog filter (label → extensions) so a payload
  *  is never offered under a misdescribing file type. */
 export interface SaveTextFileParams { suggestedName?: string; text?: string; bytesB64?: string; filters?: Record<string, string[]> }
+
+/** Chunked write protocol (plan-26 S1/S5): the webview streams a file to the
+ *  host in bounded chunks instead of one base64 monolith — a multi-GB bundle
+ *  as a single JSON envelope would hit V8's string cap before it ever reached
+ *  the dialog. Flow: `openWrite` (host picks the destination once, opens a
+ *  temp sibling) → `writeChunk` × N → `closeWrite` (fsync + rename commits
+ *  atomically) or `abortWrite` (temp discarded, target never touched).
+ *  Hosts that predate the protocol answer `openWrite` with "unknown method" —
+ *  callers detect that once and keep using `saveTextFile`. */
+export interface OpenWriteParams {
+  /** File name the save dialog suggests when a picker is needed. */
+  suggestedName?: string;
+  /** Dialog filters (label → extensions) — validated like saveTextFile's. */
+  filters?: Record<string, string[]>;
+  /** true = binary payload (chunks carry raw bytes); false = utf-8 text. */
+  binary?: boolean;
+  /** Handle-retention key (plan-26 S3): repeat saves with the same key reuse
+   *  the host-remembered destination WITHOUT re-opening the picker; a write
+   *  failure clears the memory so the next save re-picks (the file may have
+   *  moved). Short `[\\w.-]` identifier, e.g. "workspace-bundle". */
+  saveKey?: string;
+  /** Force the picker even when `saveKey` has a remembered target. */
+  repick?: boolean;
+}
+/** `writeId`/`path` are null together = the user cancelled the picker. */
+export interface OpenWriteResult { writeId: string | null; path: string | null }
+/** `chunk` carries the payload: base64 string at JSON-only seams (both
+ *  shipped transports serialize params), raw bytes (array / Uint8Array)
+ *  where the transport can move them. Hosts accept either. */
+export interface WriteChunkParams { writeId: string; chunk?: string | number[] | Uint8Array }
+export interface CloseWriteParams { writeId: string }
+export interface CloseWriteResult { path: string | null; bytesWritten: number }
+export interface AbortWriteParams { writeId: string }
 
 export interface HostRequest {
   type: "request";

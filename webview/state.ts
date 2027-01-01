@@ -145,6 +145,20 @@ export interface AppState {
   statsMetrics: Set<"selcount" | "count" | "counta" | "sum" | "avg" | "min" | "max">;
   statsSci: boolean;
   dirty: boolean;
+  /** plan-26 S2: engine-emitted monotonic workspace epoch (u64) — bumped on
+   *  every mutation/undo/redo/load, never reset in-process. null on engines
+   *  predating the field: the no-op save gate and epoch-driven dirty ● stay
+   *  disabled and the legacy `dirty` flag keeps working. */
+  workspaceEpoch: number | null;
+  /** plan-26 S2: epoch whose bytes were last persisted (or the loaded
+   *  baseline — a freshly loaded workspace IS the saved state).
+   *  `workspaceEpoch === lastSavedEpoch` ⇒ nothing to save. */
+  lastSavedEpoch: number | null;
+  /** plan-26 S3: a save is in flight — the status bar shows "Saving…". */
+  saving: boolean;
+  /** plan-26 r4-J1: Date.now() of the last completed save — the status
+   *  bar's "saved HH:MM". null = never saved (or just loaded). */
+  lastSavedAt: number | null;
   filePath: string | null;
   /** From the host config: native Open/Save dialogs (VS Code) or a text field (browser). */
   nativeFileDialogs: boolean;
@@ -237,6 +251,10 @@ export class Store {
     statsMetrics: new Set(["avg", "sum"]),   // Qt default: Average and Sum enabled
     statsSci: false,
     dirty: false,
+    workspaceEpoch: null,
+    lastSavedEpoch: null,
+    saving: false,
+    lastSavedAt: null,
     filePath: null,
     nativeFileDialogs: false,
     serverFileBrowse: false,
@@ -476,6 +494,73 @@ export class Store {
 
   markDirty(d = true) { this.state.dirty = d; this.notify(); }
 
+  // ── plan-26 S2/S3: save epoch tracking + serial save queue ──
+
+  /** Merge an engine-emitted `workspace_epoch` (workspace_summary /
+   *  dependency_metrics / save replies). The FIRST sighting after a load or
+   *  fresh runtime is adopted as the saved baseline — a freshly loaded
+   *  workspace is the persisted state — UNLESS edits already landed
+   *  (dirty flag set): absorbing a post-edit epoch as "saved" would
+   *  falsely un-light the ●. null/absent values are ignored: never gate
+   *  against an absent counter. */
+  noteWorkspaceEpoch(raw: any) {
+    const e = typeof raw === "number" && Number.isFinite(raw) ? raw : null;
+    if (e === null) return;
+    this.state.workspaceEpoch = e;
+    if (this.state.lastSavedEpoch === null && !this.state.dirty) this.state.lastSavedEpoch = e;
+  }
+
+  /** plan-26 r4-J1: the dirty ● — epoch drift when the engine reports it
+   *  (catches MCP/second-client edits the local flag can't see), else the
+   *  legacy flag. */
+  get dirtyNow(): boolean {
+    const s = this.state;
+    if (s.workspaceEpoch !== null && s.lastSavedEpoch !== null)
+      return s.workspaceEpoch !== s.lastSavedEpoch;
+    return s.dirty;
+  }
+
+  /** plan-26 S2 no-op gate: the workspace provably hasn't moved since the
+   *  last successful save AND the destination is unchanged → a repeat save
+   *  completes without re-serializing. `sameTarget` is the caller's claim
+   *  that it would write the same file (same path / retained handle).
+   *  Disabled — never true — on engines without workspace_epoch. */
+  epochGateHit(sameTarget: boolean): boolean {
+    const s = this.state;
+    return sameTarget && s.workspaceEpoch !== null && s.lastSavedEpoch !== null
+      && s.workspaceEpoch === s.lastSavedEpoch;
+  }
+
+  /** Record a completed save: epoch E's bytes are persisted → dirty clears,
+   *  "saved HH:MM" stamps. `epoch` is the capture-time epoch the serialize
+   *  carried (absent → the latest observed workspaceEpoch; still absent →
+   *  the gate simply stays off). */
+  noteSaved(epoch?: number | null) {
+    if (typeof epoch === "number" && Number.isFinite(epoch)) this.state.lastSavedEpoch = epoch;
+    else if (this.state.workspaceEpoch !== null) this.state.lastSavedEpoch = this.state.workspaceEpoch;
+    this.state.lastSavedAt = Date.now();
+    this.state.dirty = false;
+    this.state.saving = false;
+    this.notify();
+  }
+
+  /** plan-26 S5: one serial save queue — pending saves coalesce, never
+   *  interleave (the VS Code save/backup race class: two streaming writes
+   *  to overlapping targets must not interleave temp+rename sequences). */
+  private saveTail: Promise<unknown> = Promise.resolve();
+  private saveActive = 0;
+  /** A save is running or queued — callers coalesce a duplicate trigger. */
+  get saveBusy(): boolean { return this.saveActive > 0; }
+  enqueueSave<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.saveTail.then(async () => {
+      this.saveActive++;
+      try { return await fn(); }
+      finally { this.saveActive--; }
+    });
+    this.saveTail = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
   /** File name for the title and the status bar; `New_Model.json` while the workspace has no file. */
   fileName(): string { return this.state.filePath ? this.state.filePath.split(/[\\/]/).pop() || this.state.filePath : "New_Model.json"; }
 
@@ -601,6 +686,9 @@ export class Store {
       this.api.calculationModeState().catch(() => null),
     ]);
     this.set({ dimensions: dims.dimensions, cubes: cubes.cubes, views: views.views, workspaceSummary: ws });
+    // plan-26 S2: workspace_epoch piggybacks on workspace_summary — every
+    // refreshModel keeps the save gate and the dirty ● current.
+    this.noteWorkspaceEpoch(ws?.workspace_epoch);
     if (dep !== null) this.applyDepTracking(dep);
     if (cm !== null) {
       if (!this.state.calcModeAvailable) this.set({ calcModeAvailable: true });
@@ -2369,14 +2457,29 @@ export class Store {
   }
   /** Returns true when saved. `filePath` becomes the path the runtime reports (absolute in VS Code and the bridge). */
   async saveWorkspace(path: string): Promise<boolean> {
-    try {
-      const r: any = await this.api.saveWorkspace(path);
-      this.state.filePath = (r && typeof r.path === "string" && r.path) || path;
-      this.markDirty(false);
-      if (r?.downloaded) await alertDialog("Saved to Downloads",
-        "Your browser doesn't support choosing a save location — the workspace was downloaded to your default Downloads folder.");
-      return true;
-    } catch (e: any) { await alertDialog("Save failed", e?.message || String(e)); return false; }
+    // plan-26 S2: epoch equality + same target ⇒ the file already holds this
+    // exact workspace — a repeat save completes instantly (SolidWorks lesson:
+    // no-op saves must be free). Never true on engines without the field.
+    if (this.epochGateHit(path === this.state.filePath)) { this.noteSaved(this.state.lastSavedEpoch); return true; }
+    // S5: serialize through the single save queue — an in-flight bundle
+    // stream finishes before an engine-side save starts.
+    return this.enqueueSave(async () => {
+      this.state.saving = true; this.notify();
+      try {
+        const r: any = await this.api.saveWorkspace(path);
+        this.state.filePath = (r && typeof r.path === "string" && r.path) || path;
+        this.noteWorkspaceEpoch(r?.workspace_epoch);
+        this.noteSaved(r?.workspace_epoch ?? null);
+        if (r?.downloaded) await alertDialog("Saved to Downloads",
+          "Your browser doesn't support choosing a save location — the workspace was downloaded to your default Downloads folder.");
+        return true;
+      } catch (e: any) {
+        await alertDialog("Save failed", e?.message || String(e));
+        return false;
+      } finally {
+        this.state.saving = false; this.notify();
+      }
+    });
   }
   /** File → Open. On failure the runtime keeps the current workspace (cmd_load fails before replacing it),
    *  so the UI is left as it was. */
@@ -2419,6 +2522,10 @@ export class Store {
     this.degradedProblemViews.clear();
     Object.assign(this.state, {
       selectionStats: {}, filePath, dirty: false, pendingEditsWhileUntracked: 0,
+      // plan-26: the loaded workspace is the saved state — both epochs clear
+      // and the next sighting (refreshModel's workspace_epoch) becomes the
+      // new baseline.
+      workspaceEpoch: null, lastSavedEpoch: null, saving: false, lastSavedAt: null,
       viewGroups: [{ id: "g0", tabs: [], activeTab: null, rulesOpen: true, rulesCollapsed: false }],
       viewStates: {}, focusedGroup: "g0",
     });

@@ -10,6 +10,12 @@ import { guiVersion, guiVersionShort, guiGitSha, shortForm } from "../version";
 export class StatusBar {
   constructor(private store: Store, private onOpenOptions?: () => void) {}
 
+  /** `HH:MM` for the "saved HH:MM" span (plan-26 r4-J1). */
+  private hhmm(ts: number): string {
+    const d = new Date(ts);
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+
   /** Qt _render_stats_from_dto._fmt: None -> "0", ints bare, else %.6f trimmed,
    *  or %.6e with a two-digit exponent when scientific is on. */
   private fmt(v: any, sci: boolean): string {
@@ -226,9 +232,15 @@ export class StatusBar {
       }
       stats.textContent = this.statsText();
       this.refreshErrors(errPill, errSep);
-      file.textContent = this.store.fileName();
+      // plan-26 r4-J1: the file span carries the save state — "Saving…"
+      // while a save is in flight, then "saved HH:MM" once it lands; the ●
+      // tracks engine epoch drift when the field exists (else the dirty flag).
+      const name = this.store.fileName();
+      file.textContent = s.saving ? "Saving…"
+        : s.lastSavedAt ? `${name} · saved ${this.hhmm(s.lastSavedAt)}`
+        : name;
       file.title = s.filePath || "Not saved to a file yet";
-      dirty.textContent = s.dirty ? "● unsaved" : "";
+      dirty.textContent = this.store.dirtyNow ? "● unsaved" : "";
       showVersions();
     });
     showVersions();
