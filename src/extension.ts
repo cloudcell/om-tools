@@ -786,6 +786,32 @@ function postToWebview(msg: HostToWebview) {
   if (panel) panel.webview.postMessage(msg);
 }
 
+// plan-20 P3 / plan-26 r16: engine progress pushes → the native progress
+// surface for long RPCs (load/save). "stages"-unit pushes mark pipeline
+// boundaries; natural-unit pushes (cells/…) fill the current stage's
+// slice. Engines without pushes just get the indeterminate spinner.
+async function withEngineProgress<T>(conn: EngineClient | EmbeddedBackend, title: string, run: () => Promise<T>): Promise<T> {
+  return await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title, cancellable: false },
+    async (progress) => {
+      let stageIdx = 0, stageTotal = 0, localFrac = 0, lastReported = 0;
+      const onProgress = (env: any) => {
+        const p = env?.data;
+        const done = Number(p?.units_done), total = Number(p?.units_total);
+        if (!(total > 0)) return;
+        if (p.unit === "stages") { stageIdx = done; stageTotal = total; localFrac = 0; }
+        else localFrac = Math.min(1, done / total);
+        const frac = stageTotal > 0 ? Math.min(1, (stageIdx - 1 + localFrac) / stageTotal) : 0;
+        const increment = Math.max(0, (frac - lastReported) * 100);
+        lastReported = Math.max(lastReported, frac);
+        progress.report({ increment, message: `${p.stage ?? ""} ${done}/${total} ${p.unit ?? ""}`.trim() });
+      };
+      conn.subscribe("event.engine.progress", onProgress);
+      try { return await run(); }
+      finally { conn.unsubscribe("event.engine.progress", onProgress); }
+    });
+}
+
 async function handleRequest(req: HostRequest): Promise<HostToWebview> {
   try {
     const conn = activeConn();
@@ -847,33 +873,13 @@ async function handleRequest(req: HostRequest): Promise<HostToWebview> {
         // The python runtime's command spine rejects unknown kwargs.
         if (omzDerivedChunks && conn instanceof EmbeddedBackend)
           params = { ...params, derived_chunks: omzDerivedChunks };
-        // plan-20 P3: engine progress pushes → the native progress surface.
-        // "stages"-unit pushes mark pipeline boundaries; natural-unit pushes
-        // (cells/…) fill the current stage's slice. Engines without pushes
-        // just get the indeterminate spinner.
         const cid = req.params!.command_id;
         const PROGRESSABLE = new Set(["load_workspace", "save_workspace"]);
         let r: { ok: boolean; data?: any; error?: string };
         if (PROGRESSABLE.has(cid)) {
-          r = await vscode.window.withProgress(
-            { location: vscode.ProgressLocation.Notification, title: cid === "load_workspace" ? "Loading workspace" : "Saving workspace", cancellable: false },
-            async (progress) => {
-              let stageIdx = 0, stageTotal = 0, localFrac = 0, lastReported = 0;
-              const onProgress = (env: any) => {
-                const p = env?.data;
-                const done = Number(p?.units_done), total = Number(p?.units_total);
-                if (!(total > 0)) return;
-                if (p.unit === "stages") { stageIdx = done; stageTotal = total; localFrac = 0; }
-                else localFrac = Math.min(1, done / total);
-                const frac = stageTotal > 0 ? Math.min(1, (stageIdx - 1 + localFrac) / stageTotal) : 0;
-                const increment = Math.max(0, (frac - lastReported) * 100);
-                lastReported = Math.max(lastReported, frac);
-                progress.report({ increment, message: `${p.stage ?? ""} ${done}/${total} ${p.unit ?? ""}`.trim() });
-              };
-              conn!.subscribe("event.engine.progress", onProgress);
-              try { return await conn!.send(cid, params); }
-              finally { conn!.unsubscribe("event.engine.progress", onProgress); }
-            });
+          r = await withEngineProgress<{ ok: boolean; data?: any; error?: string }>(conn!,
+            cid === "load_workspace" ? "Loading workspace" : "Saving workspace",
+            () => conn!.send(cid, params));
         } else {
           r = await conn!.send(cid, params);
         }
@@ -891,7 +897,12 @@ async function handleRequest(req: HostRequest): Promise<HostToWebview> {
       }
       case "query": {
         try {
-          const data = await conn!.query(req.params!.query_id, req.params!.params || {});
+          const qid = req.params!.query_id;
+          // The omz save's snapshot encode is the same multi-second work
+          // save_workspace progress exists for — surface it identically.
+          const data = qid === "serialize_workspace_slices"
+            ? await withEngineProgress(conn!, "Saving workspace", () => conn!.query(qid, req.params!.params || {}))
+            : await conn!.query(qid, req.params!.params || {});
           return { type: "response", id: req.id, ok: true, data };
         } catch (e: any) {
           hostRing.push(`query ${req.params!.query_id} failed: ${String(e?.message || e)}`);
