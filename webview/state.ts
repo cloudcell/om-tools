@@ -908,8 +908,15 @@ export class Store {
       // tail bands are row-oriented and cover the rest).
       const visibleRows = st?.clientHeight ? Math.ceil(st.clientHeight / rowH) : VIEWPORT_LIMITS.firstRows;
       const visibleCols = st?.clientWidth ? Math.ceil(st.clientWidth / VIEWPORT_LIMITS.colWidthPx) : VIEWPORT_LIMITS.firstCols;
-      const vRows = Math.min(visibleRows, rk.length - anchor);
-      const vCols = Math.max(1, Math.min(Math.min(visibleCols, ck.length - colAnchor), Math.floor(VIEWPORT_LIMITS.bandCells / vRows)));
+      const paneCols = Math.max(1, Math.min(visibleCols, ck.length - colAnchor));
+      // The pane is the instant-paint rect — rows past it wait behind the
+      // serial full-width bands, so under-covering it (the firstRows
+      // estimate on a cold mount, a shallow clientHeight) leaves visible
+      // bottom rows painting ~100ms+ × nBands late. Cover as many rows as
+      // the cells budget affords at pane width; vRows stays ≤
+      // floor(bandCells/paneCols) so vCols = paneCols always holds.
+      const vRows = Math.min(Math.max(visibleRows, Math.floor(VIEWPORT_LIMITS.bandCells / paneCols)), rk.length - anchor);
+      const vCols = Math.max(1, Math.min(paneCols, Math.floor(VIEWPORT_LIMITS.bandCells / vRows)));
       // Resolve the piece-3 cache hit before the fill starts — a hit means
       // every fetch below goes values-only and formats replay from the
       // cached xfId map. The entry's xf length double-guards the key-space
