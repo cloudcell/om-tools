@@ -305,8 +305,12 @@ export class OmApi {
    *  Reply is cell_range-shaped ({rk, ck, cells}, row-major) covering the
    *  clamped range. null on engines without the query (they throw — the
    *  front is a pure no-op) or an empty/unrecognized payload. */
-  viewPaneSnapshot(viewId: string, rowLo: number, rowHi: number, colLo: number, colHi: number): Promise<{ rk: string[][]; ck: string[][]; cells: CellDTO[] } | null> {
-    return this.t.request("query", { query_id: "view_pane_snapshot", params: { view_id: viewId, row_lo: rowLo, row_hi: rowHi, col_lo: colLo, col_hi: colHi } })
+  viewPaneSnapshot(viewId: string, rowLo: number, rowHi: number, colLo: number, colHi: number,
+    opts?: { view_detail?: ViewDetail; page_selections?: Record<string, string> }): Promise<{ rk: string[][]; ck: string[][]; cells: CellDTO[] } | null> {
+    // view_detail/page_selections ride along so the backend builds DTOs with
+    // ZERO extra engine RPCs — without them its view_detail fetch queues
+    // behind the pane eval on the serial FIFO and the front lands late.
+    return this.t.request("query", { query_id: "view_pane_snapshot", params: { view_id: viewId, row_lo: rowLo, row_hi: rowHi, col_lo: colLo, col_hi: colHi, ...(opts ?? {}) } })
       .then((r: any) => (r && Array.isArray(r.rk) && Array.isArray(r.ck) && Array.isArray(r.cells) && r.cells.length ? r : null))
       .catch(() => null);
   }

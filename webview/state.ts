@@ -1088,7 +1088,8 @@ export class Store {
       // eval or the front can never paint first. (viewPaneSnapshot already
       // resolves null on old engines / empty payloads.)
       const frontP = !cur?.cells && rk.length && ck.length
-        ? this.api.viewPaneSnapshot(viewId, anchor, anchor + vRows, colAnchor, colAnchor + vCols)
+        ? this.api.viewPaneSnapshot(viewId, anchor, anchor + vRows, colAnchor, colAnchor + vCols,
+            { view_detail: detail, page_selections: pageSel })
           .catch(() => null)
         : Promise.resolve(null);
       // plan-34 B1 (F10): headers bound to the coverage window — ranged
