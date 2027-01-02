@@ -28,6 +28,13 @@ const VIEWPORT_LIMITS = {
   prefetchStopMs: 120,    // plan-34 B2: scroll-stop debounce — prefetch arms only after the scroll stream goes quiet
   prefetchMaxBands: 2,    // plan-34 B2 (F11): prefetch band budget — scheduled per stop AND in-flight cap
   prefetchMinScreensPerSec: 0.5, // plan-34 B2: sustained-velocity threshold for arming prefetch (screenfuls/s)
+  // ── plan-39 E9.2: the key-window + band-chunked-store bounds ──
+  keyWinCap: 8192,        // resolved leaf-key tuples kept per axis (bounded LRU — misses re-resolve)
+  cacheCellCap: 262144,   // flat-buffer product cap — mirrors BandCache.cellBudget: a bigger matrix can't be cached anyway, so its flat arrays are never allocated
+  hdrColScreens: 2,       // col-header window slack, in screenfuls of cols each side of the pane
+  // ── plan-39 E8.4: demand-side burst folding ──
+  demandFold: 4,          // under sustained velocity, demand chunks this many bandRows per request (bigger bands, fewer evaluate_cells calls)
+  demandFoldMinScreensPerSec: 1.0, // sustained-velocity threshold for the fold (screenfuls/s)
 };
 
 /** plan-34 B1: a sorted, disjoint, non-empty [lo,hi) interval set — the
@@ -89,19 +96,199 @@ function rangeIdx(lo: number, hi: number): number[] {
   for (let i = lo; i < hi; i++) out.push(i);
   return out;
 }
-/** plan-34 B1 (F10): install a headers reply into a full-length axis array
- *  indexed by global position. A reply at least as long as the axis came
- *  from an engine ignoring the range params — install it globally; anything
- *  shorter is the requested slice, landed at `off`. Returns the installed
- *  [lo,hi) coverage. */
-function installHeaders(dst: string[], headers: string[], off: number): [number, number] {
-  if (headers.length >= dst.length) {
-    for (let i = 0; i < dst.length; i++) dst[i] = headers[i] ?? "";
-    return [0, dst.length];
+/** plan-34 B1 (F10) — windowed variant (plan-39 E9.2): install a headers
+ *  reply into a sparse axis map indexed by global position. A reply at
+ *  least as long as the axis came from an engine ignoring the range params
+ *  — install it globally; anything shorter is the requested slice, landed
+ *  at `off`. Returns the installed [lo,hi) coverage. */
+function installHeaders(dst: Map<number, string>, headers: string[], off: number, total: number): [number, number] {
+  if (headers.length >= total) {
+    for (let i = 0; i < headers.length; i++) dst.set(i, headers[i] ?? "");
+    return [0, headers.length];
   }
-  const hi = Math.min(dst.length, off + headers.length);
-  for (let i = off; i < hi; i++) dst[i] = headers[i - off] ?? "";
+  const hi = Math.min(total, off + headers.length);
+  for (let i = off; i < hi; i++) dst.set(i, headers[i - off] ?? "");
   return [off, hi];
+}
+
+// ── plan-39 E9.2: band-chunked cell store + bounded key-window ────────────
+//
+// The view leaf space is `rowTotal × colTotal` — both fetched via the
+// ranged `view_*_keys` reply's `total` field, never materialized client-
+// side (a 1e9-leaf view must not allocate its product). CellDTOs land in
+// `CellStore.bands` — a Map of band-keyed fixed-size arrays — so a band
+// write patches O(band) memory; cells resolve positionally via `cellAt` /
+// `cellsInWindow`. Leaf-key tuples resolve on demand: a bounded Map window
+// of ranged-RPC replies, with a zero-wire mixed-radix fallback mirroring
+// the engine's `buildAxisKeys` (`axisItem`: `l[(index/stride) % l.len]`,
+// last-dim-fastest) when the effective-order item ids are known.
+
+/** One axis's key material. */
+export interface AxisKeys {
+  /** Leaf extent — also mirrored on the view as rowTotal/colTotal (the
+   *  pinned contract names); embedded here so axis-level helpers carry
+   *  the bound. */
+  total: number;
+  /** Effective-order item ids per axis dim (positional with the axis's
+   *  dim_ids) — the mixed-radix resolution base. null when the engine
+   *  can't report it: key-at-index then resolves only through `win`. */
+  itemIds: string[][] | null;
+  /** strides[d] = ∏ itemIds[d+1..].length — last-dim-fastest, Number-typed
+   *  (f64-exact to 2^53, matching the engine's u64 for every sane leaf
+   *  count). null with itemIds. */
+  strides: number[] | null;
+  /** Complete leaf-tuple list — only when the engine shipped it (legacy
+   *  unbounded reply, or an axis small enough to resolve eagerly). `win`
+   *  is bypassed while present. */
+  full: string[][] | null;
+  /** Resolved-tuple windows from ranged replies — bounded LRU keyed by
+   *  leaf index. */
+  win: Map<number, string[]>;
+}
+
+/** The mounted cell store — band-chunked, never denser than its bands. */
+export interface CellStore {
+  view_id: string;
+  cube_id: string;
+  rowTotal: number;
+  colTotal: number;
+  /** Band grid: each entry `bands.get(`${rowBand}:${colBand}`)` is a
+   *  row-major CellDTO[] sized (bandRows×bandCols, clamped at the axis
+   *  edge). bandRows ≈ the fill runner's band granularity; bandCols
+   *  ≈ the largest width a single fetch window carries. */
+  bandRows: number;
+  bandCols: number;
+  bands: Map<string, CellDTO[]>;
+  /** Cubes mid-hydration-storm for this view (r27/F1): absent slots on a
+   *  pending cube resolve to the PENDING_CELL sentinel instead of a hole
+   *  so the pane can mark them with the pending glyph until data lands. */
+  pendingCubeIds: Set<string>;
+}
+
+/** plan-39 E1/E5: the pending sentinel — one shared instance for slots a
+ *  band never wrote on a cube whose hydration storm is still in flight.
+ *  Frozen: writers never mutate it (provisional writes always stamp fresh
+ *  objects; channel merges only ever touch stored band slots). */
+export const PENDING_CELL: CellDTO = Object.freeze({
+  view_id: "", cube_id: "", row_key: [], col_key: [], addr: [],
+  value: null, display_value: "", kind: "pending",
+  explain: { source: "pending", rule_body: null, error: null, depends: [] },
+}) as CellDTO;
+
+/** Band write target — inserts or returns the band array for the band
+ *  containing global row `r`, col `c`. */
+function bandAt(store: CellStore, r: number, c: number): { band: CellDTO[]; base: number } | null {
+  if (r < 0 || c < 0 || r >= store.rowTotal || c >= store.colTotal) return null;
+  const rb = Math.floor(r / store.bandRows), cb = Math.floor(c / store.bandCols);
+  const bR0 = rb * store.bandRows, bC0 = cb * store.bandCols;
+  const bRows = Math.min(store.bandRows, store.rowTotal - bR0);
+  const bCols = Math.min(store.bandCols, store.colTotal - bC0);
+  if (bRows <= 0 || bCols <= 0) return null;
+  const key = `${rb}:${cb}`;
+  let band = store.bands.get(key);
+  if (!band) { band = new Array(bRows * bCols); store.bands.set(key, band); }
+  return { band, base: (r - bR0) * bCols + (c - bC0) };
+}
+
+/** Raw band slot — no sentinel synthesis. Writers/mergers read this (the
+ *  shared frozen PENDING_CELL must never reach a mutating path). */
+export function storeCellRaw(store: CellStore, r: number, c: number): CellDTO | undefined {
+  const hit = bandAt(store, r, c);
+  return hit ? hit.band[hit.base] : undefined;
+}
+
+/** Cell at global row `r`, col `c` — undefined for never-written slots,
+ *  the PENDING_CELL sentinel when the slot's cube is mid-storm. */
+export function storeCellAt(store: CellStore, r: number, c: number): CellDTO | undefined {
+  const cell = storeCellRaw(store, r, c);
+  if (cell === undefined && store.pendingCubeIds.size) return PENDING_CELL;
+  return cell;
+}
+
+/** Write a row-major `rows×cols` rect of cells into the store at [r0,c0).
+ *  Undefined src slots never write — a wire hole carries no data, and
+ *  erasing the old slot would regress coverage to blank. noClobber refuses
+ *  to overwrite an already-written slot (stored-read merge rule — slots
+ *  holding data are never clobbered by a re-snapshot); provisional stamps
+ *  `provisional: true` on written cells (fresh objects — never mutate the
+ *  wire DTO in place). Returns the written row range [lo,hi) for
+ *  markCellsDirty bookkeeping, or null when nothing landed. */
+export function writeCellsRect(store: CellStore, r0: number, c0: number, rows: number, cols: number,
+  src: (CellDTO | undefined)[],
+  opts?: { noClobber?: boolean; provisional?: boolean }): [number, number] | null {
+  const noClobber = opts?.noClobber === true;
+  const stampProv = opts?.provisional === true;
+  let lo = Infinity, hi = -1;
+  for (let r = r0; r < r0 + rows; r++) {
+    for (let c = c0; c < c0 + cols; c++) {
+      const s = src[(r - r0) * cols + (c - c0)];
+      if (s === undefined) continue;
+      const hit = bandAt(store, r, c);
+      if (!hit) continue;                                   // out of bounds — clipped
+      if (noClobber && hit.band[hit.base] != null && hit.band[hit.base]!.kind !== "pending") continue;
+      hit.band[hit.base] = stampProv ? { ...s, provisional: true } : s;
+      if (r < lo) lo = r;
+      if (r + 1 > hi) hi = r + 1;
+    }
+  }
+  return hi < 0 ? null : [lo, hi];
+}
+
+/** Iterate the store's written cells as [globalFlatIndex, cell] pairs —
+ *  globalFlatIndex = r × colTotal + c (the dense-space index selection,
+ *  calcFlow and jump maps operate on). */
+export function* iterStoreCells(store: CellStore): Generator<[number, CellDTO]> {
+  for (const [key, band] of store.bands) {
+    const ci = key.indexOf(":");
+    const rb = Number(key.slice(0, ci)), cb = Number(key.slice(ci + 1));
+    const bC0 = cb * store.bandCols;
+    const bCols = Math.min(store.bandCols, store.colTotal - bC0);
+    for (let i = 0; i < band.length; i++) {
+      const cell = band[i];
+      if (cell === undefined) continue;
+      const r = rb * store.bandRows + Math.floor(i / bCols);
+      const c = bC0 + (i % bCols);
+      yield [r * store.colTotal + c, cell];
+    }
+  }
+}
+
+/** Number-typed strides for mixed-radix key resolution — strides[d] =
+ *  ∏ itemIds[d+1..].length (last-dim-fastest, mirroring buildAxisKeys). */
+function axisStrides(itemIds: string[][]): number[] {
+  const strides = new Array<number>(itemIds.length);
+  let acc = 1;
+  for (let d = itemIds.length - 1; d >= 0; d--) { strides[d] = acc; acc *= Math.max(1, itemIds[d].length); }
+  return strides;
+}
+
+/** Zero-wire key-at-index over the axis's effective-order item ids —
+ *  mirrors the engine's axisItem mixed-radix: tuple[d] = ids[(index /
+ *  strides[d]) % ids.length], f64-exact to 2^53. */
+export function axisKeyAt(ax: AxisKeys, i: number): string[] | null {
+  if (i < 0) return null;
+  if (ax.full) return ax.full[i] ?? null;
+  const hit = ax.win.get(i);
+  if (hit) return hit;
+  if (!ax.itemIds || !ax.strides) return null;
+  const tuple = new Array<string>(ax.itemIds.length);
+  for (let d = 0; d < ax.itemIds.length; d++) {
+    const l = ax.itemIds[d];
+    if (!l.length) return null;
+    const it = l[Math.floor(i / ax.strides[d]) % l.length];
+    if (it === undefined) return null;
+    tuple[d] = it;
+  }
+  return tuple;
+}
+
+/** LRU-insert a resolved tuple into the bounded window. */
+function winInsert(ax: AxisKeys, i: number, tuple: string[]): void {
+  if (ax.win.size >= VIEWPORT_LIMITS.keyWinCap) {
+    const oldest = ax.win.keys().next();
+    if (!oldest.done) ax.win.delete(oldest.value);
+  }
+  ax.win.set(i, tuple);
 }
 
 /** plan-34 B1 — one resumable fill run per view, keyed on the mounted cells
@@ -112,10 +299,12 @@ function installHeaders(dst: string[], headers: string[], off: number): [number,
  *  the same band machinery (queue → in-flight → coverage → merge → notify). */
 interface FillCtx {
   viewId: string;
-  /** The mounted matrix — `cells.cells` is the band write target and the
-   *  staleness key: the run dies when viewStates[viewId].cells moves on. */
-  cells: CellRangeDTO;
-  rk: string[][]; ck: string[][];
+  /** The mounted band store — the band write target AND the staleness key:
+   *  the run dies when viewStates[viewId].cells moves on. */
+  cells: CellStore;
+  /** Axis leaf extents — replace the full rk/ck arrays (plan-39 E9.2):
+   *  key tuples resolve window-sized from the view's key machinery. */
+  rowTotal: number; colTotal: number;
   detail: ViewDetail;
   pageSel: Record<string, string>;
   pageSelKey: string;
@@ -184,21 +373,37 @@ export interface ViewState {
   colDimIds: string[];
   pageDimIds: string[];
   pageSelections: Record<string, string>;
-  rowKeys: string[][];
-  colKeys: string[][];
-  rowHeaders: string[];
-  colHeaders: string[];
-  cells: CellRangeDTO | null;
+  /** plan-39 E9.2: axis leaf extents — the product rowTotal×colTotal is
+   *  never materialized (replaces the full rowKeys/colKeys arrays). */
+  rowTotal: number;
+  colTotal: number;
+  /** Per-axis key material — key-at-index resolves via `rowKeyAt` /
+   *  `colKeyAt` / `rowKeyRange` / `colKeyRange`. */
+  rowAxis: AxisKeys;
+  colAxis: AxisKeys;
+  /** Sparse header labels indexed by global leaf position. */
+  rowHeaders: Map<number, string>;
+  colHeaders: Map<number, string>;
+  cells: CellStore | null;
+  /** Cubes mid-hydration-storm for this view (plan-39 r27/F1) — written by
+   *  the cells.hydrated wiring via `setCubePending`, read by the grid's
+   *  pending-marker paint. Absent band slots on a pending cube resolve to
+   *  the PENDING_CELL sentinel (cellAt). */
+  pendingCubeIds: Set<string>;
   /** Visual grid row/col index -> cell-data index, published by MultilevelGrid.buildGrid.
    *  -1 = group/placeholder entry with no cell data. Selection state below is in VISUAL
-   *  grid coordinates; translate through these maps before indexing cells/rowKeys/colKeys
+   *  grid coordinates; translate through these maps before indexing cells/keys
    *  (Qt does the same via _leaf_row_index). Absent on flat grids -> identity map. */
   cellRowMap?: number[];
   cellColMap?: number[];
   selectedRow: number;
   selectedCol: number;
   selMode: SelMode;
-  selIndices: Set<any>;
+  /** plan-39 E6 (F4): mode-shapes the contents — row/col modes hold leaf
+   *  indices (Set<number>); cell mode holds "r,c" string keys (Set<string>)
+   *  in VISUAL grid coordinates (multilevelGrid's cellKey convention), so
+   *  persistence survives the session round-trip unchanged. */
+  selIndices: Set<number> | Set<string>;
   anchorRow: number;
   anchorCol: number;
   /** Per-view column pixel widths (col_index → px), persisted by the engine. */
@@ -450,7 +655,7 @@ export class Store {
   /** Why the in-flight notify() is running — a subscriber whose rebuild is expensive,
    *  or whose DOM may be the target of a press in progress, can skip a reason that
    *  cannot change what it renders. "focus" = only focusedGroup moved. "cells" =
-   *  ONLY v.cells.cells contents mutated — structure (rowKeys/colKeys/cellRowMap),
+   *  ONLY the cell store's contents mutated — structure (axes/cellRowMap),
    *  formatTable, view identity and all non-cell viewState fields are unchanged.
    *  Rebuilding the press target mid-gesture makes browsers retarget the rest of
    *  the gesture (mousedown/click) to a live ancestor, losing the cell/header hit. */
@@ -982,7 +1187,7 @@ export class Store {
     const quiet = cur?.cells != null;
     if (!cur) {
       const prefs = this.viewPrefsByView[viewId];
-      this.state.viewStates[viewId] = { viewId, viewName: "", cubeId: "", rowDimIds: [], colDimIds: [], pageDimIds: [], pageSelections: {}, rowKeys: [], colKeys: [], rowHeaders: [], colHeaders: [], cells: null, selectedRow: -1, selectedCol: -1, selMode: "cell", selIndices: new Set(), anchorRow: 0, anchorCol: 0, colWidths: {}, rowHeaderWidths: {}, presentation: prefs?.presentation, levelIndent: prefs?.levelIndent ? { ...prefs.levelIndent } : undefined, loading: true };
+      this.state.viewStates[viewId] = { viewId, viewName: "", cubeId: "", rowDimIds: [], colDimIds: [], pageDimIds: [], pageSelections: {}, rowTotal: 0, colTotal: 0, rowAxis: { total: 0, itemIds: null, strides: null, full: null, win: new Map() }, colAxis: { total: 0, itemIds: null, strides: null, full: null, win: new Map() }, rowHeaders: new Map(), colHeaders: new Map(), cells: null, pendingCubeIds: new Set(), selectedRow: -1, selectedCol: -1, selMode: "cell", selIndices: new Set<number>(), anchorRow: 0, anchorCol: 0, colWidths: {}, rowHeaderWidths: {}, presentation: prefs?.presentation, levelIndent: prefs?.levelIndent ? { ...prefs.levelIndent } : undefined, loading: true };
     } else {
       cur.loading = true;
     }
@@ -1003,13 +1208,36 @@ export class Store {
           console.error(`[state] page_selection failed for dim ${dimId}`, e);
         }
       }));
-      const rk = (await this.api.viewRowKeys(viewId)).keys;
-      const ck = (await this.api.viewColKeys(viewId)).keys;
-      // Visual->data key equality — also the bandCache hit guard (r2-M1:
+      // plan-39 E9.2: axes load via the ranged probe — a `total` reply
+      // ships only the extent (key tuples resolve on demand); a legacy
+      // unbounded reply ships the whole list (compat). Both paths carry
+      // only `total` + resolution material — never a product of them.
+      const rowAx = await this.loadAxisKeys(viewId, "row", detail.row_dim_ids);
+      const colAx = await this.loadAxisKeys(viewId, "col", detail.col_dim_ids);
+      const rowTotal = rowAx.total, colTotal = colAx.total;
+      // Axis equality — sameKeys' job under the key-window store (r2-M1:
       // same shape/different membership under an unchanged revision would
-      // silently serve wrong values).
-      const sameKeys = (a: string[][] | undefined, b: string[][] | undefined) =>
-        !!a && !!b && a.length === b.length && a.every((k, i) => k.length === b[i].length && k.every((p, j) => p === b[i][j]));
+      // silently serve wrong values). Only same-kind material can certify:
+      // identical mixed-radix bases, identical full lists, or (both
+      // unresolvable) identical totals + every cached window tuple equal.
+      const sameKeys = (a: string[] | undefined, b: string[] | undefined) =>
+        !!a && !!b && a.length === b.length && a.every((p, j) => p === b[j]);
+      const sameAxis = (a: AxisKeys, b: AxisKeys | undefined): boolean => {
+        if (!b || a.total !== b.total) return false;
+        if (a.itemIds && b.itemIds) {
+          return a.itemIds.length === b.itemIds.length
+            && a.itemIds.every((l, d) => l.length === b.itemIds![d].length
+              && l.every((id, i) => id === b.itemIds![d][i]));
+        }
+        if (a.full && b.full) {
+          return a.full.length === b.full.length
+            && a.full.every((k, i) => sameKeys(k, b.full![i]));
+        }
+        if (a.itemIds || b.itemIds || a.full || b.full) return false;   // mixed material — uncertifiable
+        if (a.win.size !== b.win.size) return false;
+        for (const [i, k] of a.win) if (!sameKeys(k, b.win.get(i))) return false;
+        return true;
+      };
       // plan-25 D4 piece 3: a cached resolution map for this (viewId, page
       // selection) lets the whole fill run values-only when the workspace
       // revision still matches. The cache peek decides whether the extra
@@ -1044,23 +1272,23 @@ export class Store {
       const visRow = Math.max(0, Math.floor((st?.top ?? 0) / rowH));
       const visCol = Math.max(0, Math.floor((st?.left ?? 0) / VIEWPORT_LIMITS.colWidthPx));
       const dr = cur ? this.dataRowIndex(cur, visRow) : visRow;
-      const anchor = Math.max(0, Math.min(rk.length - 1, dr >= 0 ? dr : visRow));
+      const anchor = Math.max(0, Math.min(rowTotal - 1, dr >= 0 ? dr : visRow));
       const dc = cur ? this.dataColIndex(cur, visCol) : visCol;
-      const colAnchor = Math.max(0, Math.min(ck.length - 1, dc >= 0 ? dc : visCol));
+      const colAnchor = Math.max(0, Math.min(colTotal - 1, dc >= 0 ? dc : visCol));
       // Extent: the scroll element's client size when mounted, else the
       // firstRows/firstCols estimate. Cells bound the request — shrink
       // cols before rows (vertical staging was the reported symptom; the
       // tail bands are row-oriented and cover the rest).
       const visibleRows = st?.clientHeight ? Math.ceil(st.clientHeight / rowH) : VIEWPORT_LIMITS.firstRows;
       const visibleCols = st?.clientWidth ? Math.ceil(st.clientWidth / VIEWPORT_LIMITS.colWidthPx) : VIEWPORT_LIMITS.firstCols;
-      const paneCols = Math.max(1, Math.min(visibleCols, ck.length - colAnchor));
+      const paneCols = Math.max(1, Math.min(visibleCols, colTotal - colAnchor));
       // The pane is the instant-paint rect — rows past it wait behind the
       // serial full-width bands, so under-covering it (the firstRows
       // estimate on a cold mount, a shallow clientHeight) leaves visible
       // bottom rows painting ~100ms+ × nBands late. Cover as many rows as
       // the cells budget affords at pane width; vRows stays ≤
       // floor(bandCells/paneCols) so vCols = paneCols always holds.
-      const vRows = Math.min(Math.max(visibleRows, Math.floor(VIEWPORT_LIMITS.bandCells / paneCols)), rk.length - anchor);
+      const vRows = Math.min(Math.max(visibleRows, Math.floor(VIEWPORT_LIMITS.bandCells / paneCols)), rowTotal - anchor);
       const vCols = Math.max(1, Math.min(paneCols, Math.floor(VIEWPORT_LIMITS.bandCells / vRows)));
       // plan-34 B1: the fill horizon — a row window sized in SCREENFULS off
       // visibleRows (never band count: bandRows is a cell budget). Bands
@@ -1068,10 +1296,10 @@ export class Store {
       // until a scroll demand-fills them. fillStart keeps the partial-width
       // pane rule: a pane narrower than the col axis leaves its rows in the
       // band order so full-width bands cover the missed cols.
-      const fillStart = vCols === ck.length ? anchor + vRows : anchor;
+      const fillStart = vCols === colTotal ? anchor + vRows : anchor;
       const horRows = VIEWPORT_LIMITS.horizonScreens * visibleRows;
       const horLo = Math.max(0, anchor - horRows);
-      const horHi = Math.min(rk.length, fillStart + horRows);
+      const horHi = Math.min(rowTotal, fillStart + horRows);
       // plan-34 D: the warm-pane front — the pane rect's PERSISTED last-known
       // values. A stored read (no eval) issued ahead of the pane request in
       // the engine's FIFO, so last-known numbers paint while evaluate_cells
@@ -1087,20 +1315,23 @@ export class Store {
       // serial, so the stored read must reach the wire ahead of the pane
       // eval or the front can never paint first. (viewPaneSnapshot already
       // resolves null on old engines / empty payloads.)
-      const frontP = !cur?.cells && rk.length && ck.length
+      const frontP = !cur?.cells && rowTotal && colTotal && typeof this.api.viewPaneSnapshot === "function"
         ? this.api.viewPaneSnapshot(viewId, anchor, anchor + vRows, colAnchor, colAnchor + vCols,
             { view_detail: detail, page_selections: pageSel })
           .catch(() => null)
         : Promise.resolve(null);
-      // plan-34 B1 (F10): headers bound to the coverage window — ranged
-      // row_header/col_header params (old engines ignore them and answer
-      // full-length; the install below indexes globally either way). Col
-      // headers cover the always-full col axis. Both kicked off now so they
+      // plan-34 B1 (F10) + plan-39 E9.2: headers bound to a coverage
+      // window — ranged row_header/col_header params (old engines ignore
+      // them and answer full-length; the install below indexes globally
+      // either way). Col headers cover a pane-anchored window too — the
+      // col axis is no longer assumed small. Both kicked off now so they
       // overlap the revision probe + pane fetch; awaited at publish.
+      const hdrColLo = Math.max(0, colAnchor - VIEWPORT_LIMITS.hdrColScreens * visibleCols);
+      const hdrColHi = Math.min(colTotal, colAnchor + vCols + VIEWPORT_LIMITS.hdrColScreens * visibleCols);
       const rowHeadersP = this.api.viewRowHeaders(viewId, horLo, horHi).then((r) => r.headers).catch(() =>
         Promise.all(rangeIdx(horLo, horHi).map((i) => this.api.viewRowHeader(viewId, i).then((r) => r.header).catch(() => ""))));
-      const colHeadersP = this.api.viewColHeaders(viewId).then((r) => r.headers).catch(() =>
-        Promise.all(ck.map((_, i) => this.api.viewColHeader(viewId, i).then((r) => r.header).catch(() => ""))));
+      const colHeadersP = this.api.viewColHeaders(viewId, hdrColLo, hdrColHi).then((r) => r.headers).catch(() =>
+        Promise.all(rangeIdx(hdrColLo, hdrColHi).map((i) => this.api.viewColHeader(viewId, i).then((r) => r.header).catch(() => ""))));
       // Resolve the piece-3 cache hit before the fill starts — a hit means
       // every fetch below goes values-only and formats replay from the
       // cached xfId map. The entry's xf length double-guards the key-space
@@ -1112,12 +1343,12 @@ export class Store {
         const ws = await revP;
         liveRev = typeof ws?.eval_workspace_revision === "number" ? ws.eval_workspace_revision : null;
         fmtEntry = liveRev != null ? this.fmtResCache.get(viewId, pageSelKey, liveRev) : null;
-        if (fmtEntry && fmtEntry.xf.length !== rk.length * ck.length) fmtEntry = null;
+        if (fmtEntry && fmtEntry.xf.length !== rowTotal * colTotal) fmtEntry = null;
         // r3-M1: a failed/absent probe fails SOFT (entry survives) — never
         // feed null into get's eager-drop.
         bandEntry = liveRev != null ? this.bandCache.get(viewId, pageSelKey, liveRev) : null;
-        if (bandEntry && !(sameKeys(bandEntry.rk, rk) && sameKeys(bandEntry.ck, ck)
-          && bandEntry.cells.length === rk.length * ck.length)) bandEntry = null;
+        if (bandEntry && !(bandEntry.cells.length === rowTotal * colTotal
+          && this.axisListSame(bandEntry.rk, rowAx) && this.axisListSame(bandEntry.ck, colAx))) bandEntry = null;
       }
       let fmtHit = fmtEntry != null;
       // plan-34 B1 (r5-F6): the coverage stamp decides hit completeness —
@@ -1125,7 +1356,7 @@ export class Store {
       // installs its covered rows (the matrix seeds below) and the fill
       // demand-covers the rest; a horizon-truncated chain must NOT be
       // mistaken for a complete fill on reload.
-      const entryCov = bandEntry ? normRanges((bandEntry.coverage ?? [[0, rk.length]]) as [number, number][]) : ([] as [number, number][]);
+      const entryCov = bandEntry ? normRanges((bandEntry.coverage ?? [[0, rowTotal]]) as [number, number][]) : ([] as [number, number][]);
       // The pane request packs GRID_PAINT_CHANNELS too (the plan-22 preserved
       // option — ~+100ms first-touch for a formatted first paint). Without
       // it the pane painted raw, then a band's channels reformatted it —
@@ -1139,12 +1370,17 @@ export class Store {
       // plan-34 B1: the pane only fetches rows seeded coverage doesn't
       // already serve — a partial hit covering the pane pays zero
       // evaluate_cells for first paint, same as a complete hit.
-      const paneP = rk.length && ck.length && !covCovers(entryCov, anchor, anchor + vRows)
-        ? this.api.cellRange(viewId, rk.slice(anchor, anchor + vRows), ck.slice(colAnchor, colAnchor + vCols), {
-            channels: wantChannels,
-            channels_rle: wantChannels != null && FMT_PIPELINE.enabled,
-            quiet, view_detail: detail, page_selections: pageSel,
-          })
+      // plan-39 E9.2: window-sized key tuples — resolved through the key
+      // machinery (mixed-radix or ranged RPC), never sliced from a full array.
+      const paneRkP = this.axisKeyRange(viewId, rowAx, anchor, anchor + vRows, "row");
+      const paneCkP = this.axisKeyRange(viewId, colAx, colAnchor, colAnchor + vCols, "col");
+      const paneP = rowTotal && colTotal && !covCovers(entryCov, anchor, anchor + vRows)
+        ? Promise.all([paneRkP, paneCkP]).then(([paneRk, paneCk]) =>
+            this.api.cellRange(viewId, paneRk, paneCk, {
+              channels: wantChannels,
+              channels_rle: wantChannels != null && FMT_PIPELINE.enabled,
+              quiet, view_detail: detail, page_selections: pageSel,
+            }))
         : Promise.resolve(null);
       // plan-34 D: paneP is issued above but awaited only AFTER the viewState
       // publishes — the skeleton (headers + warm front) paints while the eval
@@ -1161,84 +1397,89 @@ export class Store {
       // paneCells and each band (FMT_PIPELINE-independent; a lower tag can
       // only make a future get miss, never hit stale).
       let fillRev = -1;
-      // Sparse full-size matrix — index r*colKeys+c over the whole key
-      // space. Allocated even when the pane request didn't fire so the
-      // banded tail has a matrix to write into (the pane rect merges below,
-      // AFTER the sameShape cells-identity resolution).
-      let cells: CellRangeDTO | null = rk.length && ck.length
-        ? { view_id: viewId, cube_id: detail.cube_id, row_start: 0, col_start: 0,
-            row_end: rk.length, col_end: ck.length, cells: new Array(rk.length * ck.length) as CellDTO[],
-            row_keys: rk, col_keys: ck }
+      // plan-39 E9.2: the band-chunked cell store — NEVER an
+      // Array(rowTotal*colTotal). bandRows mirrors the fill runner's
+      // granularity; bandCols is at most the widest fetch window. Bands
+      // allocate per band (bandRows×bandCols) on first write — the pane's
+      // band writes land in a few arrays, not a billion-slot hole.
+      const bandCols = Math.max(1, Math.min(colTotal, VIEWPORT_LIMITS.bandCells));
+      const bandRows = Math.max(1, Math.min(rowTotal, Math.floor(VIEWPORT_LIMITS.bandCells / bandCols)));
+      // ONE Set instance shared by the ViewState (the grid's contract
+      // surface) and the store (cellAt's sentinel gate) — r27/F1.
+      const pendingIds = this.state.viewStates[viewId]?.pendingCubeIds ?? new Set<string>();
+      let cells: CellStore | null = rowTotal && colTotal
+        ? { view_id: viewId, cube_id: detail.cube_id,
+            rowTotal, colTotal, bandRows, bandCols,
+            bands: new Map(), pendingCubeIds: pendingIds }
         : null;
       // updateDataCells scopes its sig scan to the cells-rows mutated
       // since the last repaint — merged across suppressed notifies.
       const markCellsDirty = (lo: number, hi: number) => this.markCellsDirtyRows(viewId, lo, hi);
-      // plan-27 S1 hit: install the cached matrix as the viewState's cells.
-      // The .slice() detaches the cache from live edits — post-install
-      // writes into viewStates[].cells must never reach the entry (r1-M1).
-      if (bandEntry)
-        cells = { view_id: viewId, cube_id: detail.cube_id, row_start: 0, col_start: 0,
-          row_end: rk.length, col_end: ck.length, cells: bandEntry.cells.slice() as CellDTO[],
-          row_keys: rk, col_keys: ck };
+      // plan-27 S1 hit: seed the cached matrix into the store — cells copy
+      // through writeCellsRect so live edits never reach the entry (r1-M1:
+      // the store owns fresh band arrays; entry cells move by reference —
+      // CellDTOs are never written in place post-install).
+      if (bandEntry && cells)
+        writeCellsRect(cells, 0, 0, rowTotal, colTotal, bandEntry.cells as (CellDTO | undefined)[]);
       const prev = this.state.viewStates[viewId];
       // Echo-deferred reloads mostly change nothing user-visible: identical
-      // cube + keys + page selection ⇒ the live cell array can be REFILLED
-      // in place — the fill writes bands into the mounted array and the
+      // cube + axes + page selection ⇒ the live cell store can be REFILLED
+      // in place — the fill writes bands into the mounted store and the
       // "cells" notifies repaint diffs, no skeleton swap at all. (Revisions
       // deliberately NOT compared: undo can reset the publication counter —
       // equal tags can't certify equal data, so the fill always verifies.)
       const samePageSel = (a: Record<string, string>, b: Record<string, string> | undefined) =>
         !!b && Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([k, v]) => b[k] === v);
       const sameShape = !!(prev?.cells && prev.cubeId === detail.cube_id
-        && sameKeys(rk, prev.rowKeys) && sameKeys(ck, prev.colKeys)
+        && sameAxis(rowAx, prev.rowAxis) && sameAxis(colAx, prev.colAxis)
         && samePageSel(pageSel, prev.pageSelections));
       if (sameShape) {
         cells = prev!.cells;
-        // bandCache hit on a live-array reload: splice the cached matrix into
-        // the mounted array instead of installing it — the identity-guarded
-        // preserve survives, diffs repaint via the "cells" notify.
+        // bandCache hit on a live-store reload: splice the cached matrix
+        // into the mounted store instead of reseeding it — the
+        // identity-guarded preserve survives, diffs repaint via the "cells"
+        // notify.
         // plan-34 B1: splice only the entry's COVERED rows — a partial
         // entry's uncovered slots are undefined and must not erase live
         // values the previous fill already landed.
         if (bandEntry) {
-          const arr = cells!.cells as any[], src = bandEntry.cells as any[];
           for (const [lo, hi] of entryCov) {
-            const to = Math.min(hi, rk.length);
-            for (let r = Math.max(0, lo); r < to; r++) {
-              const base = r * ck.length;
-              for (let c = 0; c < ck.length; c++) arr[base + c] = src[base + c];
-            }
+            const to = Math.min(hi, rowTotal);
+            for (let r = Math.max(0, lo); r < to; r++)
+              writeCellsRect(cells!, r, 0, 1, colTotal,
+                bandEntry.cells.slice(r * colTotal, (r + 1) * colTotal) as (CellDTO | undefined)[]);
           }
         }
       }
       // Visual->data maps survive a reload only while the key space is identical;
       // a regrouped/reordered axis rebuilds them on the grid's next render.
-      const keepMaps = !!(prev && prev.viewId === viewId && sameKeys(rk, prev.rowKeys) && sameKeys(ck, prev.colKeys));
-      const visRows = keepMaps ? (prev!.cellRowMap?.length ?? rk.length) : rk.length;
-      const visCols = keepMaps ? (prev!.cellColMap?.length ?? ck.length) : ck.length;
-      // plan-34 B1 (F10): headers install by global position — a ranged
-      // reply lands at its offset; a full-length reply (old engine ignoring
-      // the range params) installs over the whole axis. On a same-keys
-      // reload the previous labels survive outside the horizon window
-      // (demand fills refresh them on scroll); "" = the dimCache/iid label
-      // fallback until then.
-      const rowHeaders = keepMaps && prev!.rowHeaders?.length === rk.length
-        ? prev!.rowHeaders.slice() : new Array<string>(rk.length).fill("");
-      const hdrCov = installHeaders(rowHeaders, await rowHeadersP, horLo);
-      const colHeaders = new Array<string>(ck.length).fill("");
-      installHeaders(colHeaders, await colHeadersP, 0);
+      const keepMaps = !!(prev && prev.viewId === viewId && sameAxis(rowAx, prev.rowAxis) && sameAxis(colAx, prev.colAxis));
+      const visRows = keepMaps ? (prev!.cellRowMap?.length ?? rowTotal) : rowTotal;
+      const visCols = keepMaps ? (prev!.cellColMap?.length ?? colTotal) : colTotal;
+      // plan-34 B1 (F10) + plan-39 E9.2: headers install by global position
+      // into a sparse map — a ranged reply lands at its offset; a
+      // full-length reply (old engine ignoring the range params) installs
+      // over the whole axis. On a same-axis reload the previous labels
+      // survive outside the horizon window (demand fills refresh them on
+      // scroll); "" = the dimCache/iid label fallback until then.
+      const rowHeaders = keepMaps && prev!.rowHeaders
+        ? new Map(prev!.rowHeaders) : new Map<number, string>();
+      const hdrCov = installHeaders(rowHeaders, await rowHeadersP, horLo, rowTotal);
+      const colHeaders = keepMaps && prev!.colHeaders
+        ? new Map(prev!.colHeaders) : new Map<number, string>();
+      installHeaders(colHeaders, await colHeadersP, hdrColLo, colTotal);
       this.state.viewStates[viewId] = {
         viewId, viewName: detail.name, cubeId: detail.cube_id,
         rowDimIds: detail.row_dim_ids, colDimIds: detail.col_dim_ids, pageDimIds: detail.page_dim_ids,
         pageSelections: pageSel,
-        rowKeys: rk, colKeys: ck, rowHeaders, colHeaders,
-        cells,
+        rowTotal, colTotal, rowAxis: rowAx, colAxis: colAx, rowHeaders, colHeaders,
+        cells, pendingCubeIds: pendingIds,
         cellRowMap: keepMaps ? prev!.cellRowMap : undefined,
         cellColMap: keepMaps ? prev!.cellColMap : undefined,
-        selectedRow: prev && prev.viewId === viewId && prev.selectedRow >= 0 && prev.selectedRow < visRows ? prev.selectedRow : (rk.length ? 0 : -1),
-        selectedCol: prev && prev.viewId === viewId && prev.selectedCol >= 0 && prev.selectedCol < visCols ? prev.selectedCol : (ck.length ? 0 : -1),
+        selectedRow: prev && prev.viewId === viewId && prev.selectedRow >= 0 && prev.selectedRow < visRows ? prev.selectedRow : (rowTotal ? 0 : -1),
+        selectedCol: prev && prev.viewId === viewId && prev.selectedCol >= 0 && prev.selectedCol < visCols ? prev.selectedCol : (colTotal ? 0 : -1),
         selMode: prev && prev.viewId === viewId ? prev.selMode : "cell",
-        selIndices: prev && prev.viewId === viewId ? prev.selIndices : new Set(),
+        selIndices: prev && prev.viewId === viewId ? prev.selIndices : new Set<number>(),
         anchorRow: prev && prev.viewId === viewId ? prev.anchorRow : 0,
         anchorCol: prev && prev.viewId === viewId ? prev.anchorCol : 0,
         // Native: engine-emitted col_widths/row_header_widths use string keys.
@@ -1275,28 +1516,35 @@ export class Store {
       fillRev = typeof paneCells?.eval_workspace_revision === "number"
         ? paneCells.eval_workspace_revision : -1;
       if (!fmtHit && FMT_PIPELINE.enabled && !this.formatTable.saturated
-        && typeof paneCells?.eval_workspace_revision === "number") {
+        && typeof paneCells?.eval_workspace_revision === "number"
+        // plan-39 E9.2 (r28): the resolution map is a flat product array —
+        // allocate it only when the product stays inside the flat-buffer
+        // cap (a 1e9-leaf view skips the fmt-path entirely; the format
+        // pipeline never reached it anyway).
+        && rowTotal * colTotal <= VIEWPORT_LIMITS.cacheCellCap) {
         fmtRev = paneCells.eval_workspace_revision;
-        fmtRec = { xf: new Uint32Array(rk.length * ck.length).fill(FMT_NO_XF), stride: ck.length };
+        fmtRec = { xf: new Uint32Array(rowTotal * colTotal).fill(FMT_NO_XF), stride: colTotal };
       }
+      // Merge onto the REPLY cells, not the store — writeCellsRect below
+      // stores these same objects by reference, so the paint rides along
+      // (a storeCellRaw accessor would read still-empty slots and skip
+      // every merge — the write only lands after this).
       if (paneCells?.channels || paneCells?.channels_rle)
-        this.mergeChannelPaints(paneCells, rk.slice(anchor, anchor + vRows), ck.slice(colAnchor, colAnchor + vCols), paneCells,
+        this.mergeChannelPaints((i) => paneCells.cells[i] as CellDTO | undefined,
+          await paneRkP, await paneCkP, paneCells,
           { recRowOff: anchor, recColOff: colAnchor, rec: fmtRec ?? undefined });
       else if (fmtHit && paneCells)
-        this.replayCachedFormats(paneCells.cells, vCols, fmtEntry!, anchor, ck.length, colAnchor);
-      // Write the pane rect into whichever cell array the identity
-      // resolution picked — merging BEFORE it built a fresh `arr` that the
-      // sameShape branch then discarded, leaving stale prev values in the
-      // pane (the tail bands skip pane-covered rows now — r4-U3). src
-      // stride is vCols; dst is the full key space at (anchor, colAnchor).
-      // The merge lands AFTER publish now (provisional front cells in the
-      // rect are overwritten), so the dirty-mark + "cells" repaint is
-      // unconditional — the grid is already mounted either way.
+        this.replayCachedFormats(paneCells.cells, vCols, fmtEntry!, anchor, colTotal, colAnchor);
+      // Write the pane rect into whichever store the identity resolution
+      // picked — merging BEFORE it built a fresh store that the sameShape
+      // branch then discarded, leaving stale prev values in the pane (the
+      // tail bands skip pane-covered rows now — r4-U3). src stride is
+      // vCols; dst is the full key space at (anchor, colAnchor). The merge
+      // lands AFTER publish now (provisional front cells in the rect are
+      // overwritten), so the dirty-mark + "cells" repaint is unconditional
+      // — the grid is already mounted either way.
       if (paneCells && cells && this.state.viewStates[viewId]?.cells === cells) {
-        const arr = cells.cells as any[];
-        for (let i = 0; i < vRows; i++)
-          for (let j = 0; j < vCols; j++)
-            arr[(anchor + i) * ck.length + colAnchor + j] = paneCells.cells[i * vCols + j];
+        writeCellsRect(cells, anchor, colAnchor, vRows, vCols, paneCells.cells as (CellDTO | undefined)[]);
         markCellsDirty(anchor, anchor + vRows);
         this.notify("cells");
       }
@@ -1325,9 +1573,9 @@ export class Store {
       // machinery. A partial bandCache entry seeds the matrix; the runner
       // covers the window's remainder.
       if (cells) {
-        const ctx = this.beginFillRun(viewId, cells, rk, ck, detail, pageSel, pageSelKey, pageSelComplete,
+        const ctx = this.beginFillRun(viewId, cells, detail, pageSel, pageSelKey, pageSelComplete,
           { anchor, fillStart, vRows, winLo: horLo, winHi: horHi },
-          { entryCov, paneCov: paneCells && vCols === ck.length ? [anchor, anchor + vRows] : null, hdrCov },
+          { entryCov, paneCov: paneCells && vCols === colTotal ? [anchor, anchor + vRows] : null, hdrCov },
           { fmtRec, fmtRev, fillRev, fmtHit, fmtEntry, liveRev });
         if (ctx.queue.length || ctx.demand.length) {
           fillOwnsCtl = true;
@@ -1343,7 +1591,7 @@ export class Store {
             ctl.inFlight = false;
             if (ctl.pending) { ctl.pending = false; void this.loadView(viewId); }
           });
-        } else if (!(bandEntry && covCovers(entryCov, 0, rk.length))) {
+        } else if (!(bandEntry && covCovers(entryCov, 0, rowTotal))) {
           // No bands to pump — the pane (or seeded coverage) already filled
           // the window — but the tail still owes its formats snapshot and
           // the coverage-stamped cache put: small views must cache too.
@@ -1399,14 +1647,15 @@ export class Store {
    *  mounted matrix, so the run RESUMES on the same record — its in-flight
    *  demand pump keeps draining and coverage carries over; a new matrix
    *  orphans the old record (its pump dies on the stale check). */
-  private beginFillRun(viewId: string, cells: CellRangeDTO, rk: string[][], ck: string[][],
+  private beginFillRun(viewId: string, cells: CellStore,
     detail: ViewDetail, pageSel: Record<string, string>, pageSelKey: string, pageSelComplete: boolean,
     geom: { anchor: number; fillStart: number; vRows: number; winLo: number; winHi: number },
     seed: { entryCov: [number, number][]; paneCov: [number, number] | null; hdrCov: [number, number] },
     fmt: { fmtRec: FillCtx["fmtRec"]; fmtRev: number; fillRev: number; fmtHit: boolean; fmtEntry: ResolutionEntry | null; liveRev: number | null }): FillCtx {
     const prev = this.fillCtx.get(viewId);
     const ctx: FillCtx = prev && prev.cells === cells ? prev : {
-      viewId, cells, rk, ck, detail, pageSel, pageSelKey, pageSelComplete,
+      viewId, cells, rowTotal: cells.rowTotal, colTotal: cells.colTotal,
+      detail, pageSel, pageSelKey, pageSelComplete,
       bandRows: 1, anchor: 0, fillStart: 0, vRows: 0, winLo: 0, winHi: 0,
       coverage: [], inFlight: [], hdrCoverage: [], queue: [], demand: [],
       prefetch: [], prefetchInFlight: [], prefetchCov: [], vel: 0, prefetchTimer: null,
@@ -1415,9 +1664,9 @@ export class Store {
       fmtEntry: null, fmtFlipped: false, fillRev: -1, liveRev: null, lastNotify: 0,
     };
     if (ctx !== prev) this.fillCtx.set(viewId, ctx);
-    ctx.rk = rk; ctx.ck = ck; ctx.detail = detail;
+    ctx.rowTotal = cells.rowTotal; ctx.colTotal = cells.colTotal; ctx.detail = detail;
     ctx.pageSel = pageSel; ctx.pageSelKey = pageSelKey; ctx.pageSelComplete = pageSelComplete;
-    ctx.bandRows = Math.max(1, Math.floor(VIEWPORT_LIMITS.bandCells / ck.length));
+    ctx.bandRows = Math.max(1, Math.floor(VIEWPORT_LIMITS.bandCells / cells.colTotal));
     ctx.anchor = geom.anchor; ctx.fillStart = geom.fillStart; ctx.vRows = geom.vRows;
     ctx.winLo = geom.winLo; ctx.winHi = geom.winHi;
     ctx.fmtRec = fmt.fmtRec; ctx.fmtRev = fmt.fmtRev;
@@ -1569,15 +1818,20 @@ export class Store {
    *  packing-loss detection, channel merge / cached-format replay, cells
    *  write + coverage stamp + scoped repaint. Returns false on abort. */
   private async fillBand(ctx: FillCtx, r0: number, n: number): Promise<boolean> {
-    const { viewId, rk, ck } = ctx;
-    const arr = ctx.cells.cells as any[];
-    const bandRk = rk.slice(r0, r0 + n);
+    const { viewId } = ctx;
+    const vs = this.state.viewStates[viewId];
+    // Window-sized key tuples — resolved through the key machinery (never
+    // sliced from a full-axis array — plan-39 E9.2). The col list spans the
+    // full axis: bands are full-width row ranges, same as before.
+    const bandRk = await this.axisKeyRange(viewId, vs?.rowAxis ?? null, r0, r0 + n, "row");
+    const bandCk = await this.axisKeyRange(viewId, vs?.colAxis ?? null, 0, ctx.colTotal, "col");
+    if (this.fillStale(ctx)) return false;
     // fmtHit bands go values-only + replay — UNLESS the cached xf map has
     // unrecorded slots in this range (NO_XF = never fetched, e.g. a
     // horizon-truncated region), which takes real channels instead.
-    const xfMissing = !!(ctx.fmtHit && ctx.fmtEntry && this.fmtEntryHasHole(ctx.fmtEntry, r0, n, ck.length));
+    const xfMissing = !!(ctx.fmtHit && ctx.fmtEntry && this.fmtEntryHasHole(ctx.fmtEntry, r0, n, ctx.colTotal));
     const bandChannels = this.packing && (!ctx.fmtHit || xfMissing) ? GRID_PAINT_CHANNELS : null;
-    const req = () => this.api.cellRange(viewId, bandRk, ck, {
+    const req = () => this.api.cellRange(viewId, bandRk, bandCk, {
       channels: bandChannels,
       channels_rle: bandChannels != null && FMT_PIPELINE.enabled,
       quiet: true, view_detail: ctx.detail, page_selections: ctx.pageSel,
@@ -1612,21 +1866,21 @@ export class Store {
     if (lostPacking) this.packing = false;
     // fmtRec lazy init — a pane-skipping load (covered partial hit) or a
     // demand fill starts the recording buffer at its first contributing band.
+    // plan-39 E9.2 (r28): only under the flat-buffer product cap.
     if (!ctx.fmtHit && FMT_PIPELINE.enabled && !this.formatTable.saturated && !ctx.fmtRec
-      && typeof band.eval_workspace_revision === "number") {
+      && typeof band.eval_workspace_revision === "number"
+      && ctx.rowTotal * ctx.colTotal <= VIEWPORT_LIMITS.cacheCellCap) {
       ctx.fmtRev = band.eval_workspace_revision;
-      ctx.fmtRec = { xf: new Uint32Array(rk.length * ck.length).fill(FMT_NO_XF), stride: ck.length };
+      ctx.fmtRec = { xf: new Uint32Array(ctx.rowTotal * ctx.colTotal).fill(FMT_NO_XF), stride: ctx.colTotal };
     }
     // Merge the band's own channel paints before the grid copy — the band
     // paints formatted exactly once.
     if (band.channels || band.channels_rle)
-      this.mergeChannelPaints(band, bandRk, ck, band,
+      this.mergeChannelPaints((i) => band.cells[i] as CellDTO | undefined, bandRk, bandCk, band,
         { recRowOff: r0, rec: ctx.fmtRec ?? undefined });
     else if (ctx.fmtHit && ctx.fmtEntry)
-      this.replayCachedFormats(band.cells, ck.length, ctx.fmtEntry, r0, ck.length);
-    for (let i = 0; i < n; i++)
-      for (let j = 0; j < ck.length; j++)
-        arr[(r0 + i) * ck.length + j] = band.cells[i * ck.length + j];
+      this.replayCachedFormats(band.cells, bandCk.length, ctx.fmtEntry, r0, ctx.colTotal);
+    writeCellsRect(ctx.cells, r0, 0, n, bandCk.length, band.cells as (CellDTO | undefined)[]);
     covInsert(ctx.coverage, r0, r0 + n);
     this.markCellsDirtyRows(viewId, r0, r0 + n);
     // On the flip, paint the anchor window now that its band cells are in
@@ -1662,15 +1916,19 @@ export class Store {
    *  Under packing the pane's own channels cover the window, so it doesn't
    *  run. False only on staleness (a failed RPC merges nothing). */
   private async fillWindowedSnapshot(ctx: FillCtx): Promise<boolean> {
-    const { viewId, rk, ck } = ctx;
+    const { viewId } = ctx;
+    const vs = this.state.viewStates[viewId];
     const winLo = Math.max(0, ctx.anchor - ctx.bandRows);
-    const winHi = Math.min(rk.length, Math.max(winLo + VIEWPORT_LIMITS.windowBandSpan * ctx.bandRows, ctx.anchor + ctx.vRows));
+    const winHi = Math.min(ctx.rowTotal, Math.max(winLo + VIEWPORT_LIMITS.windowBandSpan * ctx.bandRows, ctx.anchor + ctx.vRows));
+    const winRk = await this.axisKeyRange(viewId, vs?.rowAxis ?? null, winLo, winHi, "row");
+    const winCk = await this.axisKeyRange(viewId, vs?.colAxis ?? null, 0, ctx.colTotal, "col");
     const snapWin = await this.api
-      .gridViewportSnapshot(viewId, rk.slice(winLo, winHi), ck, ctx.pageSel, GRID_PAINT_CHANNELS, true)
+      .gridViewportSnapshot(viewId, winRk, winCk, ctx.pageSel, GRID_PAINT_CHANNELS, true)
       .catch(() => null);
     if (this.fillStale(ctx)) return false;
-    this.mergeChannelPaints(ctx.cells, rk.slice(winLo, winHi), ck, snapWin,
-      { dstRowOff: winLo, recRowOff: winLo, rec: ctx.fmtRec ?? undefined });
+    const w = winCk.length;
+    this.mergeChannelPaints((i) => storeCellRaw(ctx.cells, winLo + Math.floor(i / w), i % w), winRk, winCk, snapWin,
+      { recRowOff: winLo, rec: ctx.fmtRec ?? undefined });
     this.markCellsDirtyRows(viewId, winLo, winHi);
     this.notify("cells");
     return true;
@@ -1701,16 +1959,21 @@ export class Store {
    *  put under the fill's minimum-contributor tag with the coverage stamp;
    *  fillError and the all-blank diagnostic update as before. */
   private async fillTail(ctx: FillCtx): Promise<void> {
-    const { viewId, rk, ck } = ctx;
+    const { viewId } = ctx;
+    const vs0 = this.state.viewStates[viewId];
+    const tailCk = vs0 ? await this.axisKeyRange(viewId, vs0.colAxis, 0, ctx.colTotal, "col") : [];
     let fmtSnapOk = false;
     if (!this.packing || ctx.fmtFlipped) {
       let ok = true;
       for (const [lo, hi] of ctx.coverage) {
-        const snap = await this.api.gridViewportSnapshot(viewId, rk.slice(lo, hi), ck, ctx.pageSel, GRID_PAINT_CHANNELS, true).catch(() => null);
+        const vs = this.state.viewStates[viewId];
+        const rngRk = vs ? await this.axisKeyRange(viewId, vs.rowAxis, lo, hi, "row") : [];
+        const snap = await this.api.gridViewportSnapshot(viewId, rngRk, tailCk, ctx.pageSel, GRID_PAINT_CHANNELS, true).catch(() => null);
         if (this.fillStale(ctx)) return;
         ok = ok && snap != null;
-        this.mergeChannelPaints(ctx.cells, rk.slice(lo, hi), ck, snap,
-          { dstRowOff: lo, recRowOff: lo, rec: ctx.fmtRec ?? undefined });
+        const w = tailCk.length || 1;
+        this.mergeChannelPaints((i) => storeCellRaw(ctx.cells, lo + Math.floor(i / w), i % w), rngRk, tailCk, snap,
+          { recRowOff: lo, rec: ctx.fmtRec ?? undefined });
         this.markCellsDirtyRows(viewId, lo, hi);
       }
       fmtSnapOk = ok;
@@ -1734,24 +1997,37 @@ export class Store {
     // later load needs to tell complete from partial. Gate (r2-V5,
     // deliberately NOT fmtRec's): every band wrote in BOTH modes AND
     // channels landed AND no mid-fill flip AND a fully-specified selection
-    // key. The .slice() snapshot detaches the entry from the live array.
+    // key. plan-39 E9.2 (r28): the entry is a flat array — allocated only
+    // under the flat-buffer product cap (a larger matrix can't be cached
+    // anyway: the budget would refuse it).
     if (ctx.pageSelComplete && !ctx.fmtFlipped && ctx.fillRev >= 0
-      && ctx.failed.length === 0 && (this.packing || fmtSnapOk))
+      && ctx.failed.length === 0 && (this.packing || fmtSnapOk)
+      && ctx.rowTotal * ctx.colTotal <= VIEWPORT_LIMITS.cacheCellCap) {
+      const flat = new Array<CellDTO | undefined>(ctx.rowTotal * ctx.colTotal);
+      for (const [i, c] of iterStoreCells(ctx.cells)) flat[i] = c;
       this.bandCache.put(viewId, ctx.pageSelKey, {
-        revision: ctx.fillRev, cells: (ctx.cells.cells as any[]).slice(), rk, ck,
+        revision: ctx.fillRev, cells: flat as CellDTO[],
+        rk: this.axisKeyList(vs0?.rowAxis ?? null, ctx.rowTotal),
+        ck: this.axisKeyList(vs0?.colAxis ?? null, ctx.colTotal),
         coverage: ctx.coverage.map((r) => [r[0], r[1]] as [number, number]),
       });
+    }
     if (this.fillStale(ctx)) return;
     const vs = this.state.viewStates[viewId];
     if (vs) vs.fillError = ctx.failed.length > 0;
     // Diagnostic: a full grid of empty display_values fires no
     // renderDataCells warn — catch it once per blank episode (post-fmt).
-    const arr = ctx.cells.cells as any[];
-    if (arr.length) {
-      if (arr.every((c) => !c || !c.display_value)) {
+    // Band-chunked store: scan the written slots, not a dense array.
+    let written = 0, blank = true;
+    for (const [, c] of iterStoreCells(ctx.cells)) {
+      written++;
+      if (c.display_value) { blank = false; break; }
+    }
+    if (written) {
+      if (blank) {
         if (!this.blankWarned.has(viewId)) {
           this.blankWarned.add(viewId);
-          console.warn("[loadView] all-blank cell_range", { viewId, rk: rk.length, ck: ck.length, pageSel: ctx.pageSel });
+          console.warn("[loadView] all-blank cell_range", { viewId, rows: ctx.rowTotal, cols: ctx.colTotal, pageSel: ctx.pageSel });
         }
       } else this.blankWarned.delete(viewId);
     }
@@ -1767,7 +2043,7 @@ export class Store {
     const vis = Math.max(0, Math.floor((st?.top ?? 0) / VIEWPORT_LIMITS.rowHeightPx));
     const vs = this.state.viewStates[ctx.viewId];
     const d = vs ? this.dataRowIndex(vs, vis) : vis;
-    return Math.max(0, Math.min(ctx.rk.length - 1, d >= 0 ? d : vis));
+    return Math.max(0, Math.min(ctx.rowTotal - 1, d >= 0 ? d : vis));
   }
 
   /** Visible viewport → data-row span [lo,hi) via the grid's published
@@ -1778,12 +2054,12 @@ export class Store {
     if (!vs || vs.cells !== ctx.cells || !st.clientHeight) return null;
     const rowH = VIEWPORT_LIMITS.rowHeightPx;
     const vis0 = Math.max(0, Math.floor(st.top / rowH));
-    const visEnd = Math.min(vs.cellRowMap?.length ?? ctx.rk.length,
+    const visEnd = Math.min(vs.cellRowMap?.length ?? ctx.rowTotal,
       vis0 + Math.ceil(st.clientHeight / rowH) + 1);
     let lo = -1, hi = -1;
     for (let i = vis0; i < visEnd; i++) {
       const d = this.dataRowIndex(vs, i);
-      if (d >= 0 && d < ctx.rk.length) { if (lo < 0 || d < lo) lo = d; if (d + 1 > hi) hi = d + 1; }
+      if (d >= 0 && d < ctx.rowTotal) { if (lo < 0 || d < lo) lo = d; if (d + 1 > hi) hi = d + 1; }
     }
     return lo < 0 ? null : [lo, hi];
   }
@@ -1859,8 +2135,8 @@ export class Store {
     // Target bands are [lo,hi) ranges — the prefetch queue holds [r0,n,dir].
     const targets: [number, number][] = [];
     if (dir > 0) {
-      for (let r = hi; r < Math.min(ctx.rk.length, hi + VIEWPORT_LIMITS.prefetchMaxBands * n); r += n)
-        targets.push([r, Math.min(r + n, ctx.rk.length)]);
+      for (let r = hi; r < Math.min(ctx.rowTotal, hi + VIEWPORT_LIMITS.prefetchMaxBands * n); r += n)
+        targets.push([r, Math.min(r + n, ctx.rowTotal)]);
     } else {
       for (let e = lo; e > Math.max(0, lo - VIEWPORT_LIMITS.prefetchMaxBands * n);) {
         const r0 = Math.max(0, e - n);
@@ -1900,32 +2176,22 @@ export class Store {
    *  the request issued — a wrong-data front is worse than a spinner. On
    *  engines that report neither counter the gate degrades to the identity
    *  check (those engines also lack the RPC, so the front no-ops anyway). */
-  private seedFrontCells(viewId: string, cells: CellRangeDTO,
+  private seedFrontCells(viewId: string, cells: CellStore,
     snap: { rk: string[][]; ck: string[][]; cells: (CellDTO | null)[] },
     gate: { epoch: number | null; rev: number | null }, rowLo: number, colLo: number): void {
     const vs = this.state.viewStates[viewId];
     if (!vs || vs.cells !== cells) return;
     if (gate.epoch !== null && this.state.workspaceEpoch !== gate.epoch) return;
     if (gate.rev !== null && this.state.workspaceSummary?.eval_workspace_revision !== gate.rev) return;
-    const arr = cells.cells as any[];
-    const stride = cells.col_keys.length;
-    const rows = Math.min(snap.rk.length, cells.row_keys.length - rowLo);
-    const cols = Math.min(snap.ck.length, stride - colLo);
+    const rows = Math.min(snap.rk.length, cells.rowTotal - rowLo);
+    const cols = Math.min(snap.ck.length, cells.colTotal - colLo);
     if (rows <= 0 || cols <= 0) return;
-    let lo = -1, hi = -1;
-    for (let i = 0; i < rows; i++) {
-      for (let j = 0; j < cols; j++) {
-        const idx = (rowLo + i) * stride + colLo + j;
-        if (arr[idx] != null) continue;
-        const dto = snap.cells[i * snap.ck.length + j];
-        if (dto == null) continue;
-        arr[idx] = { ...dto, provisional: true };
-        if (lo < 0) lo = rowLo + i;
-        hi = rowLo + i + 1;
-      }
-    }
-    if (lo < 0) return;
-    this.markCellsDirtyRows(viewId, lo, hi);
+    // noClobber: slots holding data (the pane or a band landed first) are
+    // never clobbered — provisional marks only ever write empty slots.
+    const wrote = writeCellsRect(cells, rowLo, colLo, rows, cols,
+      snap.cells as (CellDTO | undefined)[], { noClobber: true, provisional: true });
+    if (!wrote) return;
+    this.markCellsDirtyRows(viewId, wrote[0], wrote[1]);
     this.notify("cells");
   }
 
@@ -1946,10 +2212,18 @@ export class Store {
       const [r0, n] = ctx.prefetch[i];
       if (r0 < hi && r0 + n > lo) { ctx.prefetch.splice(i--, 1); ctx.demand.push([r0, n]); }
     }
-    const taken = normRanges([...ctx.coverage, ...ctx.inFlight, ...ctx.demand]);
+    // plan-39 E8.4: demand-side burst folding — under sustained velocity
+    // the uncovered hole chunks at a multiple of bandRows (bigger bands,
+    // fewer evaluate_cells calls); at rest it stays at bandRows.
+    const st0 = this.scrollProbe?.(ctx.viewId) ?? this.pendingScrollByView.get(ctx.viewId) ?? null;
+    const screenPx = st0?.clientHeight || VIEWPORT_LIMITS.rowHeightPx * VIEWPORT_LIMITS.firstRows;
+    const folding = Math.abs(ctx.vel) * 1000 >= VIEWPORT_LIMITS.demandFoldMinScreensPerSec * screenPx;
+    const chunk = folding ? ctx.bandRows * VIEWPORT_LIMITS.demandFold : ctx.bandRows;
+    const taken = normRanges([...ctx.coverage, ...ctx.inFlight,
+      ...ctx.demand.map(([a, b]) => [a, a + b] as [number, number])]);
     for (const [hlo, hhi] of rangesSubtract(taken, lo, hi)) {
-      for (let r = hlo; r < hhi; r += ctx.bandRows)
-        ctx.demand.push([r, Math.min(ctx.bandRows, hhi - r)]);
+      for (let r = hlo; r < hhi; r += chunk)
+        ctx.demand.push([r, Math.min(chunk, hhi - r)]);
     }
     // prefetchHit: the checked region overlaps rows a landed prefetch
     // already covered — demand need that never became a request.
@@ -1988,11 +2262,177 @@ export class Store {
       if (!v || v.cells !== ctx.cells) return;
       for (const p of parts) {
         if (!p) continue;
-        if (p.headers) installHeaders(v.rowHeaders, p.headers, p.mlo);
+        if (p.headers) installHeaders(v.rowHeaders, p.headers, p.mlo, v.rowTotal);
         else rangeRemove(ctx.hdrCoverage, p.mlo, p.mhi);
       }
       this.notify();
     });
+  }
+
+  // ── plan-39 E9.2: key machinery + cell accessors ─────────────────────
+
+  /** One axis's leaf material: probe the ranged key RPC; a `total` reply
+   *  ships only the extent (tuples resolve on demand through `itemIds` —
+   *  the effective-order mixed-radix base — or the bounded `win` of ranged
+   *  replies); an engine that ignores lo/hi answers the full list (compat).
+   *  The leaf PRODUCT is never materialized on either path. */
+  private async loadAxisKeys(viewId: string, axis: "row" | "col", dimIds: string[]): Promise<AxisKeys> {
+    const fetch = axis === "row" ? this.api.viewRowKeys : this.api.viewColKeys;
+    const probe = await fetch.call(this.api, viewId, 0, 0);
+    if (typeof probe?.total === "number" && (probe.keys?.length ?? 0) === 0) {
+      // Ranged engine — resolve tuples on demand. Mixed-radix needs the
+      // effective-order item ids (graph-flattened order, not dim order);
+      // without the RPC the axis is win-only (ranged replies fill it).
+      const itemIds = await this.axisItemIds(dimIds);
+      if (itemIds) {
+        // Sanity: the effective-order product must equal the key total —
+        // a disagreement means the ids can't compose this axis's tuples
+        // (drop to win-only rather than resolve wrong keys).
+        let product = 1;
+        for (const l of itemIds) product *= Math.max(1, l.length);
+        if (product !== probe.total) return { itemIds: null, strides: null, full: null, win: new Map(), total: probe.total };
+      }
+      return { itemIds, strides: itemIds ? axisStrides(itemIds) : null, full: null, win: new Map(), total: probe.total };
+    }
+    // Legacy engine — the unbounded reply IS the axis (bounded by the
+    // wire it already shipped; ranged engines never take this path).
+    const full = (probe?.keys ?? []) as string[][];
+    return { itemIds: null, strides: null, full, win: new Map(), total: full.length };
+  }
+
+  /** Effective-order item ids for an axis's dims — the mixed-radix base.
+   *  Only the dedicated RPC can certify the engine's enumeration order
+   *  (graph-flattened, then live-item append): a dimItems-order guess
+   *  would compose silently WRONG tuples on grouped axes, so a missing
+   *  RPC means "unresolvable" (win-only), never a guess. */
+  private async axisItemIds(dimIds: string[]): Promise<string[][] | null> {
+    try {
+      const lists = await Promise.all(dimIds.map(async (d) => {
+        const r = await this.api.dimensionEffectiveOrder(d);
+        return Array.isArray(r?.item_ids) ? r.item_ids as string[] : null;
+      }));
+      return lists.every((l): l is string[] => Array.isArray(l)) ? lists as string[][] : null;
+    } catch { return null; }
+  }
+
+  /** Key tuples for [lo,hi): mixed-radix + window first; unresolvable
+   *  indices fetch a ranged reply (bounded — callers ask for window-sized
+   *  spans: a pane, a band). Never materializes the whole axis. */
+  private async axisKeyRange(viewId: string, ax: AxisKeys | null, lo: number, hi: number, axis?: "row" | "col"): Promise<string[][]> {
+    if (!ax) return [];
+    if (axis === undefined) axis = this.state.viewStates[viewId]?.colAxis === ax ? "col" : "row";
+    lo = Math.max(0, lo); hi = Math.min(ax.total, hi);
+    if (hi <= lo) return [];
+    const out = new Array<string[]>(hi - lo);
+    const missing: number[] = [];
+    for (let i = lo; i < hi; i++) {
+      const k = axisKeyAt(ax, i);
+      if (k) out[i - lo] = k;
+      else missing.push(i);
+    }
+    if (!missing.length) return out;
+    // Fill the holes contiguously — one ranged fetch spanning the misses
+    // (misses cluster at the window's unfetched edge in practice).
+    const mLo = missing[0], mHi = missing[missing.length - 1] + 1;
+    const r = await (axis === "row" ? this.api.viewRowKeys(viewId, mLo, mHi)
+      : this.api.viewColKeys(viewId, mLo, mHi)).catch(() => null);
+    const keys = (r?.keys ?? []) as string[][];
+    for (let i = 0; i < keys.length; i++) {
+      const idx = mLo + i;
+      if (idx >= mHi) break;
+      winInsert(ax, idx, keys[i]);
+      if (idx >= lo && idx < hi && !out[idx - lo]) out[idx - lo] = keys[i];
+    }
+    // Still-unresolvable slots (older engine, truncated reply): fabricate
+    // placeholder tuples — a cell_range carrying them just answers nothing
+    // for those rows, matching a sparse hole.
+    for (let i = 0; i < out.length; i++) if (!out[i]) out[i] = [`__unresolved_${lo + i}`];
+    return out;
+  }
+
+  /** A dense tuple list over [0,total) — bounded callers only (bandCache
+   *  entries, band RPC payloads); the product-cap gate upstream keeps this
+   *  inside the flat-buffer cap. */
+  private axisKeyList(ax: AxisKeys | null, total: number): string[][] {
+    const out = new Array<string[]>(Math.max(0, total));
+    if (!ax) return out;
+    for (let i = 0; i < total; i++) out[i] = axisKeyAt(ax, i) ?? [];
+    return out;
+  }
+
+  /** bandEntry key-content guard — a cached full tuple list vs a loaded
+   *  axis. Legacy axes compare list-wise; ranged axes compare the
+   *  mixed-radix base derived from the entry's first-column tuples… —
+   *  cheapest honest check: resolve every entry index through the axis
+   *  (bounded — entries only exist under the cacheCellCap product cap). */
+  private axisListSame(list: string[][], ax: AxisKeys): boolean {
+    if (!list || list.length !== ax.total) return false;
+    if (ax.full) {
+      if (ax.full.length !== list.length) return false;
+      for (let i = 0; i < list.length; i++) {
+        const a = list[i], b = ax.full[i];
+        if (!a || !b || a.length !== b.length || a.some((p, j) => p !== b[j])) return false;
+      }
+      return true;
+    }
+    for (let i = 0; i < list.length; i++) {
+      const k = axisKeyAt(ax, i);
+      const a = list[i];
+      if (!k || !a || k.length !== a.length || k.some((p, j) => p !== a[j])) return false;
+    }
+    return true;
+  }
+
+  // ── cell + key accessors (multilevelGrid's pinned contract) ──────────
+
+  /** Cell at DATA row r, col c — undefined for never-written slots, the
+   *  PENDING_CELL sentinel when the slot's cube is mid-hydration-storm. */
+  cellAt(v: ViewState, r: number, c: number): CellDTO | undefined {
+    return v.cells ? storeCellAt(v.cells, r, c) : undefined;
+  }
+
+  /** Row-major window read [rlo,rhi)×[clo,chi) — sparse like the old dense
+   *  array (never-written slots stay undefined). */
+  cellsInWindow(v: ViewState, rlo: number, rhi: number, clo: number, chi: number): (CellDTO | undefined)[] {
+    const out = new Array<CellDTO | undefined>(Math.max(0, rhi - rlo) * Math.max(0, chi - clo));
+    const store = v.cells;
+    if (!store) return out;
+    const cols = chi - clo;
+    for (let r = Math.max(0, rlo); r < Math.min(rhi, store.rowTotal); r++)
+      for (let c = Math.max(0, clo); c < Math.min(chi, store.colTotal); c++)
+        out[(r - rlo) * cols + (c - clo)] = storeCellAt(store, r, c);
+    return out;
+  }
+
+  /** Key tuple at DATA leaf index — synchronous: mixed-radix, full list,
+   *  or the resolved window; null when unresolved (fetch via
+   *  rowKeyRange/colKeyRange). */
+  rowKeyAt(v: ViewState, i: number): string[] | null { return axisKeyAt(v.rowAxis, i); }
+  colKeyAt(v: ViewState, i: number): string[] | null { return axisKeyAt(v.colAxis, i); }
+
+  /** Key tuples for [lo,hi) — resolves through the key machinery incl. the
+   *  ranged-RPC fallback. */
+  rowKeyRange(v: ViewState, lo: number, hi: number): Promise<string[][]> {
+    return this.axisKeyRange(v.viewId, v.rowAxis, lo, hi, "row");
+  }
+  colKeyRange(v: ViewState, lo: number, hi: number): Promise<string[][]> {
+    return this.axisKeyRange(v.viewId, v.colAxis, lo, hi, "col");
+  }
+
+  /** Header label at DATA leaf index — "" until the window covering it
+   *  lands (the dimCache/iid fallback paints in the meantime). */
+  rowHeaderAt(v: ViewState, i: number): string { return v.rowHeaders.get(i) ?? ""; }
+  colHeaderAt(v: ViewState, i: number): string { return v.colHeaders.get(i) ?? ""; }
+
+  /** plan-39 r27: a cube's hydration-storm flag — the cells.hydrated
+   *  wiring (app.ts) toggles it; absent band slots resolve to the pending
+   *  sentinel while the flag holds. */
+  setCubePending(viewId: string, cubeId: string, pending: boolean): void {
+    const vs = this.state.viewStates[viewId];
+    if (!vs) return;
+    const changed = pending ? !vs.pendingCubeIds.has(cubeId) : vs.pendingCubeIds.delete(cubeId);
+    if (pending && changed) vs.pendingCubeIds.add(cubeId);
+    if (changed) this.notify("cells");
   }
 
   // ---- Aggregate panes (Quantrix editor groups) ----
@@ -2331,23 +2771,21 @@ export class Store {
    *
    *  rk/ck are THIS payload's row/col slices (a band's own key range, or the
    *  window slice for a windowed snapshot) — cell i sits at rk[floor(i/ck)],
-   *  ck[i%ck]. opts.dstRowOff/dstColOff shift dst indexing when `cells` is a
-   *  wider matrix (dst cell = (dstRowOff + r)*ck.length + dstColOff + c);
+   *  ck[i%ck]. plan-39 E9.2: `at` is an accessor — the band store's
+   *  positional read or a reply DTO's own array — so nothing here needs a
+   *  dense full matrix.
    *  opts.rec + opts.recRowOff/recColOff record resolved xfIds into the
    *  piece-3 fill buffer at the payload's absolute row/col
    *  (rec.stride = full col-key count). */
-  private mergeChannelPaints(cells: CellRangeDTO, rk: string[][], ck: string[][], snap: any,
-    opts?: { dstRowOff?: number; dstColOff?: number; recRowOff?: number; recColOff?: number; rec?: { xf: Uint32Array; stride: number } }) {
+  private mergeChannelPaints(at: (i: number) => CellDTO | undefined, rk: string[][], ck: string[][], snap: any,
+    opts?: { recRowOff?: number; recColOff?: number; rec?: { xf: Uint32Array; stride: number } }) {
     try {
       const fmtChannels = GRID_FORMAT_CHANNELS;
-      const dstRowOff = opts?.dstRowOff ?? 0;
-      const dstColOff = opts?.dstColOff ?? 0;
       const recRowOff = opts?.recRowOff ?? 0;
       const recColOff = opts?.recColOff ?? 0;
       const rec = opts?.rec;
       const bandCols = ck.length;
       const nCells = rk.length * bandCols;
-      const at = (i: number): CellDTO | undefined => cells.cells[dstRowOff * bandCols + dstColOff + i];
       const cellKeyAt = (i: number) =>
         makeViewportCellKey(rk[Math.floor(i / bandCols)] ?? [], ck[i % bandCols] ?? []);
       const record = () => {
@@ -2452,10 +2890,10 @@ export class Store {
   /** Visual grid index -> cell-data index, via the maps MultilevelGrid publishes
    *  (-1 for group/placeholder entries). Identity when no map exists (flat grids). */
   dataRowIndex(v: ViewState, visRow: number): number {
-    return v.cellRowMap ? v.cellRowMap[visRow] ?? -1 : (visRow < v.rowKeys.length ? visRow : -1);
+    return v.cellRowMap ? v.cellRowMap[visRow] ?? -1 : (visRow < v.rowTotal ? visRow : -1);
   }
   dataColIndex(v: ViewState, visCol: number): number {
-    return v.cellColMap ? v.cellColMap[visCol] ?? -1 : (visCol < v.colKeys.length ? visCol : -1);
+    return v.cellColMap ? v.cellColMap[visCol] ?? -1 : (visCol < v.colTotal ? visCol : -1);
   }
   /** plan-34 B1 (r5-F6): the renderer's unfetched mark — true while a fill
    *  run is mounted and the data row sits OUTSIDE its coverage set: pending,
@@ -2468,18 +2906,17 @@ export class Store {
   /** Cell-data index -> visual grid index (selection coordinates). -1 when the
    *  data row/col has no visible entry (shouldn't happen for leaf keys). */
   visualRowIndex(v: ViewState, dataRow: number): number {
-    return v.cellRowMap ? v.cellRowMap.indexOf(dataRow) : (dataRow < v.rowKeys.length ? dataRow : -1);
+    return v.cellRowMap ? v.cellRowMap.indexOf(dataRow) : (dataRow < v.rowTotal ? dataRow : -1);
   }
   visualColIndex(v: ViewState, dataCol: number): number {
-    return v.cellColMap ? v.cellColMap.indexOf(dataCol) : (dataCol < v.colKeys.length ? dataCol : -1);
+    return v.cellColMap ? v.cellColMap.indexOf(dataCol) : (dataCol < v.colTotal ? dataCol : -1);
   }
   /** Look up the cell under a VISUAL grid coordinate. Selection state is visual;
    *  v.cells is indexed by data coordinates. */
   cellAtVisual(v: ViewState, visRow: number, visCol: number): CellDTO | undefined {
-    if (!v.cells) return undefined;
     const dr = this.dataRowIndex(v, visRow);
     const dc = this.dataColIndex(v, visCol);
-    return dr >= 0 && dc >= 0 ? v.cells.cells[dr * v.colKeys.length + dc] : undefined;
+    return dr >= 0 && dc >= 0 ? this.cellAt(v, dr, dc) : undefined;
   }
 
   private statsTimer: any = null;
@@ -2511,27 +2948,29 @@ export class Store {
       return;
     }
     try {
-      // Engine wants key tuples, like Qt's _build_selection_stats_payload
-      // (which translates visual rows through _leaf_row_index the same way).
+      // plan-39 E6 (r20/F1): the session's selection_stats port takes DATA
+      // indices — the client must not enumerate key tuples on a key-window
+      // store (a row/col/all selection can span the whole 1e9-leaf axis).
+      // MAX_KEYS bounds the indices list the same way it bounded keys.
       const MAX_KEYS = 10_000;
       const params: any = { view_id: v.viewId, mode: v.selMode, page_selections: v.pageSelections };
       if (v.selMode === "cell") {
-        const keys: any[] = [];
+        const pairs: [number, number][] = [];
         for (const [r, c] of this.iterSelectedCells()) {
           const dr = this.dataRowIndex(v, r), dc = this.dataColIndex(v, c);
           if (dr < 0 || dc < 0) continue;
-          keys.push([v.rowKeys[dr], v.colKeys[dc]]);
-          if (keys.length >= MAX_KEYS) break;
+          pairs.push([dr, dc]);
+          if (pairs.length >= MAX_KEYS) break;
         }
-        params.cell_keys = keys;
+        params.cell_indices = pairs;
       } else if (v.selMode === "row") {
-        params.row_keys = [...(v.selIndices as Set<number>)]
-          .map((i) => this.dataRowIndex(v, i)).filter((i) => i >= 0 && i < v.rowKeys.length)
-          .slice(0, MAX_KEYS).map((i) => v.rowKeys[i]);
+        params.row_indices = [...(v.selIndices as Set<number>)]
+          .map((i) => this.dataRowIndex(v, i)).filter((i) => i >= 0 && i < v.rowTotal)
+          .slice(0, MAX_KEYS);
       } else if (v.selMode === "col") {
-        params.col_keys = [...(v.selIndices as Set<number>)]
-          .map((i) => this.dataColIndex(v, i)).filter((i) => i >= 0 && i < v.colKeys.length)
-          .slice(0, MAX_KEYS).map((i) => v.colKeys[i]);
+        params.col_indices = [...(v.selIndices as Set<number>)]
+          .map((i) => this.dataColIndex(v, i)).filter((i) => i >= 0 && i < v.colTotal)
+          .slice(0, MAX_KEYS);
       }
       const stats = await this.api.selectionStats(params);
       if (gen !== this.statsGen) return;
@@ -2583,8 +3022,8 @@ export class Store {
     const v = this.viewOf(gid);
     if (!v || !v.cells) return;
     // Yields VISUAL grid coordinates — translate via dataRowIndex/cellAtVisual at use.
-    const visRows = v.cellRowMap?.length ?? v.rowKeys.length;
-    const visCols = v.cellColMap?.length ?? v.colKeys.length;
+    const visRows = v.cellRowMap?.length ?? v.rowTotal;
+    const visCols = v.cellColMap?.length ?? v.colTotal;
     if (v.selMode === "all") {
       for (let r = 0; r < visRows; r++) for (let c = 0; c < visCols; c++) yield [r, c];
     } else if (v.selMode === "row") {
@@ -2649,15 +3088,15 @@ export class Store {
    *  without `error_count` — pass `countOnly` to skip selection math. */
   firstErrorCell(gid?: string): { row: number; col: number; count: number } | null {
     const v = this.viewOf(gid);
-    if (!v?.cells || !v.colKeys.length) return null;
-    const cols = v.colKeys.length;
+    if (!v?.cells || !v.colTotal) return null;
+    const cols = v.colTotal;
     let firstRow = -1, firstCol = -1, count = 0;
-    v.cells.cells.forEach((c, i) => {
+    for (const [i, c] of iterStoreCells(v.cells)) {
       if (c.kind === "error") {
         count++;
         if (firstRow < 0) { firstRow = Math.floor(i / cols); firstCol = i % cols; }
       }
-    });
+    }
     return count ? { row: firstRow, col: firstCol, count } : null;
   }
 
@@ -2861,12 +3300,12 @@ export class Store {
 
   private jumpInLoadedView(viewId: string): boolean {
     const v = this.state.viewStates[viewId];
-    if (!v?.cells || !v.colKeys.length) return false;
-    const cols = v.colKeys.length;
+    if (!v?.cells || !v.colTotal) return false;
+    const cols = v.colTotal;
     let row = -1, col = -1;
-    v.cells.cells.forEach((c, i) => {
+    for (const [i, c] of iterStoreCells(v.cells)) {
       if (c.kind === "error" && row < 0) { row = Math.floor(i / cols); col = i % cols; }
-    });
+    }
     if (row < 0) return false;
     const vr = this.visualRowIndex(v, row), vc = this.visualColIndex(v, col);
     if (vr < 0 || vc < 0) return false;
@@ -2890,7 +3329,7 @@ export class Store {
     this.updateSelectionStats();
   }
 
-  setSelectionFull(row: number, col: number, mode: SelMode, indices: Set<any>, anchorRow?: number, anchorCol?: number, gid?: string) {
+  setSelectionFull(row: number, col: number, mode: SelMode, indices: Set<number> | Set<string>, anchorRow?: number, anchorCol?: number, gid?: string) {
     const v = this.viewOf(gid);
     if (!v) return;
     rpcMark("sel");
@@ -3027,7 +3466,7 @@ export class Store {
     grid = grid.map((r) => (r.length < width ? [...r, ...Array(width - r.length).fill("")] : r));
     if (grid.length * width > 50000) { await alertDialog("Paste", "This paste is too large (over 50,000 cells)."); return; }
 
-    const leafRows = v.rowKeys.length, leafCols = v.colKeys.length;
+    const leafRows = v.rowTotal, leafCols = v.colTotal;
     const visRows = v.cellRowMap?.length ?? leafRows;
     const visCols = v.cellColMap?.length ?? leafCols;
 
@@ -3080,7 +3519,7 @@ export class Store {
     let overwriteHard = 0, overwriteRule = 0;
     for (let r = top; r <= Math.min(maxR, leafRows - 1); r++) {
       for (let c = left; c <= Math.min(maxC, leafCols - 1); c++) {
-        const cell = v.cells.cells[r * leafCols + c];
+        const cell = this.cellAt(v, r, c);
         if (!cell) continue;
         const tr = rowTsv.get(r), tc = colTsv.get(c);
         if (tr === undefined || tc === undefined) continue;
@@ -3686,13 +4125,17 @@ export class Store {
       const v = this.state.viewStates[t.viewId];
       if (!sv || !v || !v.cells) continue;
       const sel = sv.selection;
-      if (sel && v.rowKeys.length && v.colKeys.length) {
+      if (sel && v.rowTotal && v.colTotal) {
         if (sel.mode === "cell" || sel.mode === "row" || sel.mode === "col" || sel.mode === "all") v.selMode = sel.mode;
-        if (sel.row !== undefined) v.selectedRow = clamp(sel.row, v.rowKeys.length);
-        if (sel.col !== undefined) v.selectedCol = clamp(sel.col, v.colKeys.length);
-        if (sel.anchorRow !== undefined) v.anchorRow = clamp(sel.anchorRow, v.rowKeys.length);
-        if (sel.anchorCol !== undefined) v.anchorCol = clamp(sel.anchorCol, v.colKeys.length);
-        if (Array.isArray(sel.indices)) v.selIndices = new Set(sel.indices.filter((i): i is number => typeof i === "number"));
+        if (sel.row !== undefined) v.selectedRow = clamp(sel.row, v.rowTotal);
+        if (sel.col !== undefined) v.selectedCol = clamp(sel.col, v.colTotal);
+        if (sel.anchorRow !== undefined) v.anchorRow = clamp(sel.anchorRow, v.rowTotal);
+        if (sel.anchorCol !== undefined) v.anchorCol = clamp(sel.anchorCol, v.colTotal);
+        // plan-39 E6: mode-shaped indices — cell mode restores "r,c" string
+        // keys (the grids' cellKey convention), row/col restore numbers.
+        if (Array.isArray(sel.indices)) v.selIndices = v.selMode === "cell"
+          ? new Set<string>(sel.indices.filter((i): i is string => typeof i === "string" && /^\d+,\d+$/.test(i)))
+          : new Set<number>(sel.indices.filter((i): i is number => typeof i === "number"));
       }
       const sc = sv.scroll;
       if (sc && (typeof sc.left === "number" || typeof sc.top === "number"))
@@ -3728,7 +4171,7 @@ export class Store {
           selection: {
             mode: v.selMode, row: v.selectedRow, col: v.selectedCol,
             anchorRow: v.anchorRow, anchorCol: v.anchorCol,
-            indices: [...v.selIndices].filter((i): i is number => typeof i === "number"),
+            indices: [...v.selIndices],
           },
         } : {}),
         // The probe payload also carries clientHeight/clientWidth (pane

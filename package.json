@@ -428,6 +428,8 @@
     "test:bandcache": "esbuild ./tools/bandcache-check.ts --bundle --platform=node --format=cjs --outfile=dist/bandcache-check.js && node dist/bandcache-check.js",
     "test:fillrunner": "esbuild ./tools/fillrunner-check.ts --bundle --platform=node --format=cjs --outfile=dist/fillrunner-check.js && node dist/fillrunner-check.js",
     "test:cellpaint": "esbuild ./tools/cellpaint-check.ts --bundle --platform=node --format=cjs --outfile=dist/cellpaint-check.js && node dist/cellpaint-check.js",
+    "test:keywin": "esbuild ./tools/keywin-check.ts --bundle --platform=node --format=cjs --outfile=dist/keywin-check.js && node dist/keywin-check.js",
+    "test:selstats": "esbuild ./tools/selstats-check.ts --bundle --platform=node --format=cjs --outfile=dist/selstats-check.js && node dist/selstats-check.js",
     "test:pagesel": "esbuild ./tools/pagesel-check.ts --bundle --platform=node --format=cjs --alias:@om/engine-session=${OM_TS_RUNTIME_DIR:-../om-runtime-ts}/src/engineSession.ts --alias:@om/msgpack=${OM_TS_RUNTIME_DIR:-../om-runtime-ts}/src/msgpack.ts --outfile=dist/pagesel-check.js && node dist/pagesel-check.js",
     "bench:format": "esbuild ./webview/formatting.bench.ts --bundle --platform=node --format=cjs --outfile=dist/formatting.bench.js && node --expose-gc dist/formatting.bench.js"
   },

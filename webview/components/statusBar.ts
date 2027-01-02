@@ -222,8 +222,9 @@ export class StatusBar {
         // Selection indices are visual; header arrays are data-indexed.
         const dr = this.store.dataRowIndex(v, v.selectedRow);
         const dc = this.store.dataColIndex(v, v.selectedCol);
-        const rh = (dr >= 0 && v.rowHeaders[dr]) || `r${v.selectedRow}`;
-        const ch = (dc >= 0 && v.colHeaders[dc]) || `c${v.selectedCol}`;
+        // plan-39 E9.2: headers are sparse Maps keyed by global leaf index.
+        const rh = (dr >= 0 && v.rowHeaders.get(dr)) || `r${v.selectedRow}`;
+        const ch = (dc >= 0 && v.colHeaders.get(dc)) || `c${v.selectedCol}`;
         cellAddr.textContent = `${rh} / ${ch}`;
         navMode.textContent = `nav: ${v.selMode}`;
       } else {

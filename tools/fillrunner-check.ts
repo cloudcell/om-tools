@@ -227,9 +227,9 @@ async function main() {
   // Provisional phase: the pane eval is held → the front's stored values
   // must already be painted (provisional) once the matrix is published.
   let provisionalSeen = false;
+  const allCells = () => { const v = store2.state.viewStates.v1; return v?.cells ? store2.cellsInWindow(v, 0, v.rowTotal, 0, v.colTotal) : []; };
   for (let i = 0; i < 300 && !provisionalSeen; i++) {
-    const cs = store2.state.viewStates.v1?.cells?.cells;
-    if (cs?.some((c: any) => c?.provisional === true && c.display_value === "snap")) provisionalSeen = true;
+    if (allCells().some((c: any) => c?.provisional === true && c.display_value === "snap")) provisionalSeen = true;
     else await sleep(10);
   }
   ok(provisionalSeen, "front: provisional last-known cells painted before first eval");
@@ -238,7 +238,7 @@ async function main() {
   paneHeld!();
   await lp;
   await sleep(80);
-  const cPost = store2.state.viewStates.v1!.cells!.cells as any[];
+  const cPost = allCells();
   ok(cPost.every((c: any) => c && c.display_value === "live" && c.provisional === undefined),
     "front: real pane/fill overwrote every provisional cell");
 
@@ -255,7 +255,7 @@ async function main() {
   snapRelease!(); snapRelease = null;
   await lp2;
   await sleep(80);
-  const cGate = store2.state.viewStates.v1!.cells!.cells as any[];
+  const cGate = allCells();
   ok(cGate.every((c: any) => c?.provisional !== true),
     "front: epoch bump between issue and reply discards the front wholesale");
   ok(cGate.every((c: any) => c?.display_value === "live"),
@@ -267,7 +267,7 @@ async function main() {
   snapMode = "throw";
   await store2.loadView("v1");
   await sleep(80);
-  ok((store2.state.viewStates.v1!.cells!.cells as any[]).every((c: any) => c?.display_value === "live"),
+  ok(allCells().every((c: any) => c?.display_value === "live"),
     "front: throwing RPC is a clean no-op — normal fill path");
 
   console.log(`\n${pass} passed, ${fail} failed`);

@@ -103,10 +103,15 @@ const api: any = {
 const store = new Store(api);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// plan-39: cells live in the band store — materialize the full window.
+const viewCells = () => {
+  const v: any = store.state.viewStates.v1;
+  return v ? (store as any).cellsInWindow(v, 0, v.rowTotal, 0, v.colTotal) : undefined;
+};
 // Wait until the detached banded fill completes AND the piece-3 entry landed.
 const waitCached = async (): Promise<boolean> => {
   for (let i = 0; i < 400; i++) {
-    const cs = store.state.viewStates.v1?.cells?.cells;
+    const cs = viewCells();
     if (cs?.every((c: any) => c != null) && (store as any).fmtResCache.peek("v1", SEL_KEY)) {
       await sleep(30);
       return true;
@@ -117,7 +122,7 @@ const waitCached = async (): Promise<boolean> => {
 };
 const waitFilled = async () => {
   for (let i = 0; i < 400; i++) {
-    const cs = store.state.viewStates.v1?.cells?.cells;
+    const cs = viewCells();
     if (cs?.every((c: any) => c != null)) { await sleep(30); return true; }
     await sleep(10);
   }
@@ -132,7 +137,7 @@ async function main() {
   ok(rangeCalls.length > 0 && rangeCalls.every((c) => Array.isArray(c.channels) && c.channels.length === GRID_PAINT_CHANNELS.length),
     "fill 1: every cell_range requested channels");
   ok(rangeCalls.every((c) => c.rle === true), "fill 1: channels_rle negotiated (FMT_PIPELINE on)");
-  const dv1 = store.state.viewStates.v1!.cells!.cells.map((c: any) => c.display_value);
+  const dv1 = viewCells()!.map((c: any) => c.display_value);
   ok(dv1.every((d: string) => d.includes(".")), "fill 1: format_number painted display_values");
   const entry1 = (store as any).fmtResCache.peek("v1", SEL_KEY);
   ok(entry1?.revision === 5, "fill 1: cache entry tagged at revision 5");
@@ -148,9 +153,9 @@ async function main() {
   ok(summaryCalls === preSummary + 1, "fill 2: cache candidate → single revision probe");
   ok(rangeCalls.length > 0 && rangeCalls.every((c) => c.channels == null),
     "fill 2: every cell_range went values-only (channels: null) on cache hit");
-  const dv2 = store.state.viewStates.v1!.cells!.cells.map((c: any) => c.display_value);
+  const dv2 = viewCells()!.map((c: any) => c.display_value);
   ok(dv2.every((d: string, i: number) => d === dv1[i]), "fill 2: replayed formats — display_value identical to fill 1");
-  ok(store.state.viewStates.v1!.cells!.cells.every((c: any) => c.xfId != null), "fill 2: replay stamped xfIds");
+  ok(viewCells()!.every((c: any) => c.xfId != null), "fill 2: replay stamped xfIds");
 
   // ── fill 3: revision bump (a value edit) — stale entry must miss ───────
   rev = 6;

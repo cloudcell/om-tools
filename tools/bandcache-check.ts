@@ -86,6 +86,7 @@ const api: any = {
   recalc: async () => ({}),
   selectionStats: async () => ({}),
   gridViewportSnapshot: async () => ({ channels: {} }),
+  viewPaneSnapshot: async () => null,   // warm-front RPC absent — clean no-op
   cellRange: async (_v: string, rk: string[][], ck: string[][], opts: any) => {
     rangeCalls.push({ channels: opts?.channels });
     const n = rk.length * ck.length;
@@ -104,9 +105,12 @@ const store = new Store(api);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const bandPeek = () => (store as any).bandCache.peek("v1", SEL_KEY);
 
+// plan-39 E9.2: the mounted cell object is a band store — read it through
+// the store's window accessor (dense index r*colTotal+c).
+const viewCells = () => { const v = store.state.viewStates.v1; return v?.cells ? store.cellsInWindow(v, 0, v.rowTotal, 0, v.colTotal) : null; };
 const waitFilled = async (): Promise<boolean> => {
   for (let i = 0; i < 400; i++) {
-    const cs = store.state.viewStates.v1?.cells?.cells;
+    const cs = viewCells();
     if (cs?.every((c: any) => c != null)) { await sleep(30); return true; }
     await sleep(10);
   }
@@ -126,7 +130,7 @@ async function main() {
   ok(await waitCached(), "fill 1: fill completed + matrix cached");
   ok(rangeCalls.length > 0, "fill 1: cell_range issued");
   ok(bandPeek()?.revision === 5, "fill 1: entry tagged at revision 5");
-  const dv1 = store.state.viewStates.v1!.cells!.cells.map((c: any) => c.display_value);
+  const dv1 = viewCells()!.map((c: any) => c.display_value);
 
   // ── fill 2: warm re-open — ZERO cell_range, one probe, identical cells ─
   rangeCalls.length = 0;
@@ -135,7 +139,7 @@ async function main() {
   await sleep(30);
   ok(rangeCalls.length === 0, "fill 2: ZERO cell_range on warm hit (the bug's regression)");
   ok(summaryCalls === preSummary2 + 1, "fill 2: candidate → exactly one revision probe");
-  const dv2 = store.state.viewStates.v1!.cells!.cells.map((c: any) => c.display_value);
+  const dv2 = viewCells()!.map((c: any) => c.display_value);
   ok(dv2.every((d: string, i: number) => d === dv1[i]), "fill 2: installed matrix identical to fill 1");
 
   // ── fill 3: revision bump → miss → refetch → re-cache ─────────────────
@@ -173,12 +177,14 @@ async function main() {
   ok(rangeCalls.length === 0, "fill 5b: probe restored → the preserved entry hits");
 
   // ── fill 6: installed-array writes must not corrupt the entry ─────────
-  // .slice() is shallow BY DESIGN (r2-V1: CellDTOs are never written in
-  // place post-install) — the real vector is array-slot replacement.
-  (store.state.viewStates.v1!.cells!.cells as any[])[0] = { kind: "text", value: "CORRUPT", display_value: "CORRUPT" };
+  // The store's writeCellsRect copy detaches entries (r2-V1: CellDTOs are
+  // never written in place post-install) — the real vector is band-slot
+  // replacement, which the band store writes reach directly.
+  const liveStore = store.state.viewStates.v1!.cells!;
+  (liveStore.bands.get("0:0") as any[])[0] = { kind: "text", value: "CORRUPT", display_value: "CORRUPT" };
   await store.loadView("v1");
   await sleep(30);
-  ok((store.state.viewStates.v1!.cells!.cells[0] as any).display_value !== "CORRUPT",
+  ok((store.state.viewStates.v1!.cells!.bands.get("0:0")![0] as any).display_value !== "CORRUPT",
     "fill 6: hit installs a detached snapshot (live writes never reach the entry)");
 
   // ── undo/redo matrix (register the tab so stepHistory's refreshModel ──
@@ -211,7 +217,7 @@ async function main() {
   await (store as any).stepHistory("undo");           // clear must fire regardless of reloads
   store.state.viewGroups[0].activeTab = "v1";
   await store.loadView("v1");
-  ok((store.state.viewStates.v1!.cells!.cells[0] as any).display_value === "post-undo",
+  ok((store.state.viewStates.v1!.cells!.bands.get("0:0")![0] as any).display_value === "post-undo",
     "collision-stale: post-undo loadView serves post-undo data, never the rev-1-collision entry");
   ok(await waitCached(), "collision-stale: post-undo matrix re-cached");
 

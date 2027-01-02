@@ -1253,7 +1253,7 @@ export class AppShell {
         ? this.store.cellAtVisual(v, v.selectedRow, v.selectedCol) : undefined;
       const hr = v ? this.store.dataRowIndex(v, v.selectedRow) : -1;
       const hc = v ? this.store.dataColIndex(v, v.selectedCol) : -1;
-      nameBox.textContent = v && cell ? `${v.rowHeaders[hr] || ""} / ${v.colHeaders[hc] || ""}` : "—";
+      nameBox.textContent = v && cell ? `${v.rowHeaders.get(hr) || ""} / ${v.colHeaders.get(hc) || ""}` : "—";
       shown = ruleBarText(cell);
       if (document.activeElement !== input) input.value = shown;
     };
@@ -1659,18 +1659,18 @@ export class AppShell {
       dimId = v.rowDimIds[v.rowDimIds.length - 1];
       for (const i of [...(v.selIndices as Set<number>)].sort((a, b) => a - b)) {
         const dr = this.store.dataRowIndex(v, i);
-        if (dr < 0 || dr >= v.rowKeys.length) { dimId = null; break; }
-        const key = v.rowKeys[dr];
-        if (!key.length) { dimId = null; break; }
+        if (dr < 0 || dr >= v.rowTotal) { dimId = null; break; }
+        const key = this.store.rowKeyAt(v, dr);
+        if (!key?.length) { dimId = null; break; }
         itemIds.push(key[key.length - 1]);
       }
     } else if (v && v.selMode === "col" && v.colDimIds.length) {
       dimId = v.colDimIds[v.colDimIds.length - 1];
       for (const i of [...(v.selIndices as Set<number>)].sort((a, b) => a - b)) {
         const dc = this.store.dataColIndex(v, i);
-        if (dc < 0 || dc >= v.colKeys.length) { dimId = null; break; }
-        const key = v.colKeys[dc];
-        if (!key.length) { dimId = null; break; }
+        if (dc < 0 || dc >= v.colTotal) { dimId = null; break; }
+        const key = this.store.colKeyAt(v, dc);
+        if (!key?.length) { dimId = null; break; }
         itemIds.push(key[key.length - 1]);
       }
     }

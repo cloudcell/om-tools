@@ -269,8 +269,21 @@ export class OmApi {
   /** `quiet` keeps the backend's require_view off the loading bus (plan-22
    *  F2); ignored by engines that don't know the param (kwargs.get). */
   viewDetail(viewId: string, quiet = false): Promise<ViewDetail> { return this.t.request("query", { query_id: "view_detail", params: { view_id: viewId, quiet } }); }
-  viewRowKeys(viewId: string): Promise<{ keys: string[][] }> { return this.t.request("query", { query_id: "view_row_keys", params: { view_id: viewId } }); }
-  viewColKeys(viewId: string): Promise<{ keys: string[][] }> { return this.t.request("query", { query_id: "view_col_keys", params: { view_id: viewId } }); }
+  /** plan-39 E9.2: optional [lo,hi) leaf range — ranged engines answer
+   *  `{keys: <slice>, total}` (the client never materializes the product);
+   *  older engines ignore the params and answer the full list. */
+  viewRowKeys(viewId: string, lo?: number, hi?: number): Promise<{ keys: string[][]; total?: number }> {
+    const params: Record<string, unknown> = { view_id: viewId };
+    if (lo !== undefined) params.lo = lo;
+    if (hi !== undefined) params.hi = hi;
+    return this.t.request("query", { query_id: "view_row_keys", params });
+  }
+  viewColKeys(viewId: string, lo?: number, hi?: number): Promise<{ keys: string[][]; total?: number }> {
+    const params: Record<string, unknown> = { view_id: viewId };
+    if (lo !== undefined) params.lo = lo;
+    if (hi !== undefined) params.hi = hi;
+    return this.t.request("query", { query_id: "view_col_keys", params });
+  }
   viewRowHeader(viewId: string, section: number): Promise<{ header: string }> { return this.t.request("query", { query_id: "view_row_header", params: { view_id: viewId, section } }); }
   viewColHeader(viewId: string, section: number): Promise<{ header: string }> { return this.t.request("query", { query_id: "view_col_header", params: { view_id: viewId, section } }); }
   // Batched whole-axis variants — session layer resolves names client-side,

@@ -1,4 +1,4 @@
-import { Store } from "../state";
+import { Store, iterStoreCells, CellStore } from "../state";
 import { el } from "../dom";
 import { alertDialog } from "./dialogs";
 import { materialIconSvg } from "../menuIcons";
@@ -362,10 +362,11 @@ export class CalcFlowView {
     return line;
   }
 
-  /** addr ("a|b|c") → flat index into a view's cells. */
-  private cellIndexFor(v: { cells?: { cells?: ({ addr?: string[] } | null)[] | null } | null } | null): Map<string, number> {
+  /** addr ("a|b|c") → flat index into a view's cell space (r×colTotal+c —
+   *  the dense-space index the band store's iterStoreCells yields). */
+  private cellIndexFor(v: { cells?: CellStore | null } | null): Map<string, number> {
     const idx = new Map<string, number>();
-    v?.cells?.cells?.forEach((c, i) => { if (c?.addr) idx.set(c.addr.join("|"), i); });
+    if (v?.cells) for (const [i, c] of iterStoreCells(v.cells)) { if (c?.addr) idx.set(c.addr.join("|"), i); }
     return idx;
   }
 
@@ -453,12 +454,12 @@ export class CalcFlowView {
       if (changed) await this.store.loadView(viewId);
       v = this.store.state.viewStates[viewId];
     }
-    if (!v?.cells || !v.colKeys.length) { await alertDialog("Calculation Flow", "The cell's view could not be loaded."); return; }
+    if (!v?.cells || !v.colTotal) { await alertDialog("Calculation Flow", "The cell's view could not be loaded."); return; }
 
     // 3. Select: i is a cell-DATA index; selection takes VISUAL grid coordinates.
     const i = this.cellIndexFor(v).get(addr.join("|"));
-    const vr = i === undefined ? -1 : this.store.visualRowIndex(v, Math.floor(i / v.colKeys.length));
-    const vc = i === undefined ? -1 : this.store.visualColIndex(v, i % v.colKeys.length);
+    const vr = i === undefined ? -1 : this.store.visualRowIndex(v, Math.floor(i / v.colTotal));
+    const vc = i === undefined ? -1 : this.store.visualColIndex(v, i % v.colTotal);
     if (i === undefined || vr < 0 || vc < 0) {
       await alertDialog("Calculation Flow", `The cell is not visible in '${v.viewName || "the view"}' — the item may be filtered or hidden by the view's page selections.`);
       return;
