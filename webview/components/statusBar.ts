@@ -10,6 +10,12 @@ import { guiVersion, guiVersionShort, guiGitSha, shortForm } from "../version";
 export class StatusBar {
   constructor(private store: Store, private onOpenOptions?: () => void) {}
 
+  /** `HH:MM` for the "saved HH:MM" span (plan-26 r4-J1). */
+  private hhmm(ts: number): string {
+    const d = new Date(ts);
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+
   /** Qt _render_stats_from_dto._fmt: None -> "0", ints bare, else %.6f trimmed,
    *  or %.6e with a two-digit exponent when scientific is on. */
   private fmt(v: any, sci: boolean): string {
@@ -216,8 +222,9 @@ export class StatusBar {
         // Selection indices are visual; header arrays are data-indexed.
         const dr = this.store.dataRowIndex(v, v.selectedRow);
         const dc = this.store.dataColIndex(v, v.selectedCol);
-        const rh = (dr >= 0 && v.rowHeaders[dr]) || `r${v.selectedRow}`;
-        const ch = (dc >= 0 && v.colHeaders[dc]) || `c${v.selectedCol}`;
+        // plan-39 E9.2: headers are sparse Maps keyed by global leaf index.
+        const rh = (dr >= 0 && v.rowHeaders.get(dr)) || `r${v.selectedRow}`;
+        const ch = (dc >= 0 && v.colHeaders.get(dc)) || `c${v.selectedCol}`;
         cellAddr.textContent = `${rh} / ${ch}`;
         navMode.textContent = `nav: ${v.selMode}`;
       } else {
@@ -226,9 +233,15 @@ export class StatusBar {
       }
       stats.textContent = this.statsText();
       this.refreshErrors(errPill, errSep);
-      file.textContent = this.store.fileName();
+      // plan-26 r4-J1: the file span carries the save state — "Saving…"
+      // while a save is in flight, then "saved HH:MM" once it lands; the ●
+      // tracks engine epoch drift when the field exists (else the dirty flag).
+      const name = this.store.fileName();
+      file.textContent = s.saving ? "Saving…"
+        : s.lastSavedAt ? `${name} · saved ${this.hhmm(s.lastSavedAt)}`
+        : name;
       file.title = s.filePath || "Not saved to a file yet";
-      dirty.textContent = s.dirty ? "● unsaved" : "";
+      dirty.textContent = this.store.dirtyNow ? "● unsaved" : "";
       showVersions();
     });
     showVersions();
@@ -248,6 +261,10 @@ export class StatusBar {
    *  from flooding the engine without ever dropping the last refresh. */
   private refreshErrors(pill: HTMLElement, sep: HTMLElement, force = false) {
     const reason = this.store.notifyReason;
+    // Session restore notifies once per eager loadView — a census poll per
+    // pane is a full-workspace scan on the single engine thread; one poll
+    // at the end ("restore" notify) suffices.
+    if (this.store.isRestoring()) return;
     if (!force && (reason === "selection" || reason === "rule-selection" || reason === "focus" || reason === "stats" || reason === "scroll" || reason === "view-layout" || reason === "problems")) return;
     if (this.errInflight) { this.errAgain = true; return; }
     if (!force) {

@@ -31,7 +31,7 @@ export class ModelBrowser {
       // Cell navigation must not rebuild the tree: it re-opens collapsed branches
       // and resets scroll. "selection"/"stats" don't render here; "focus" only
       // moves the active-view highlight, done surgically.
-      if (r === "selection" || r === "stats") return;
+      if (r === "selection" || r === "stats" || r === "cells") return;
       if (r === "focus") { this.syncActiveRow(tree); return; }
       if (r === "problems") { this.syncProblemBadges(tree); return; }
       this.refresh(tree);

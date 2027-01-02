@@ -1,16 +1,20 @@
-import { Store, SelMode, SET_RULE_PLACEHOLDER } from "../state";
+import { Store, SelMode, SET_RULE_PLACEHOLDER, PENDING_CELL, axisKeyAt, storeCellAt, type AxisKeys, type CellStore } from "../state";
 import { newItemName } from "../itemNames";
 import { el, clear, NOT_IN_MVP_TITLE } from "../dom";
 import { CellDTO, DimDetail } from "../api";
 import { PivotBar } from "./pivotBar";
 import { inputDialog, confirmDialog, alertDialog, pickDialog } from "./dialogs";
 import { aggregateClassifier, classifyCellsForRule, type CellMark } from "../ruleMarks";
+import { paintCell, type CellPaint, type CellPaintCtx } from "../cellDecorators";
+import { GRID_PAINT_CHANNELS, type FormatTable } from "../formatPipeline";
+import { HydrateChip, hydrateProgressFor, onHydrateProgress } from "./hydrateChip";
 
 // ---- Types ----
 interface AxisEntry {
   is_leaf: boolean;
   item_id: string | null;
   key?: string[];            // the axis key tuple this entry maps to (e.g. [itemId], multi-dim tuple, or [] for empty axis)
+  keyIdx?: number;           // leaf index in data space (row/col axis position) — the cellRowMap/cellColMap target
   labels: string[];           // [group1, group2, ..., leafLabel]
   label_paths: (number[] | null)[];  // outline path per label level
   label_dims?: (number | null)[];    // dim index per label level (stacked mode)
@@ -47,6 +51,12 @@ interface GridMetrics {
 }
 
 const METRICS: GridMetrics = { rowHeaderW: 100, colHeaderH: 24, rowH: 22, colW: 90 };
+/** plan-34 B2 trajectory model (F12): scroll samples over this many events,
+ *  and a single-sample delta beyond this many screenfuls is a discontinuity
+ *  (scrollbar drags, PageUp/Down, Ctrl+Arrow, scrollToActiveCell) — the
+ *  model resets and the jump lands on demand, not prefetch. */
+const SCROLL_SAMPLE_MAX = 8;
+const SCROLL_JUMP_SCREENS = 2;
 /** --ml-indent-step token (styles.css) mirrored for px math — theme-independent. */
 const INDENT_STEP = 14;
 const COLORS = {
@@ -98,11 +108,12 @@ export class MultilevelGrid {
    *  view state); without it the grid follows the focused group — the legacy use. */
   constructor(private store: Store, private gid?: string) {}
 
-  /** Live scroll offsets of this grid's scroll element (null when not mounted) —
-   *  session capture reads these for the view the grid currently renders. */
-  scrollOffsets(): { left: number; top: number } | null {
+  /** Live scroll offsets + client size of this grid's scroll element (null when
+   *  not mounted) — session capture reads the offsets for the view the grid
+   *  currently renders; loadView's pane first request sizes off the client. */
+  scrollOffsets(): { left: number; top: number; clientHeight: number; clientWidth: number } | null {
     const el = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement | null;
-    return el ? { left: el.scrollLeft, top: el.scrollTop } : null;
+    return el ? { left: el.scrollLeft, top: el.scrollTop, clientHeight: el.clientHeight, clientWidth: el.clientWidth } : null;
   }
   root = el("div", { class: "center ml-grid", tabindex: "0" }) as HTMLElement;
   private pivot = new PivotBar(this.store, this.gid);
@@ -116,9 +127,22 @@ export class MultilevelGrid {
   private entriesViewId: string | null = null;
   private entriesRowDimIds: string[] = [];
   private entriesColDimIds: string[] = [];
-  private rowKeys: string[][] = [];
-  private colKeys: string[][] = [];
-  private cells: CellDTO[] = [];
+  /** plan-39 E9.2: per-axis key material — `AxisKeys` (full | itemIds+strides
+   *  | bounded `win`) resolving tuples on demand via `axisKeyAt`. The Raw
+   *  fields keep whatever object `ViewState` carries for identity-staleness
+   *  checks (a same-shape reload preserves the AxisKeys instance). */
+  private rowAxis: AxisKeys | null = null;
+  private colAxis: AxisKeys | null = null;
+  private rowAxisRaw: any = null;
+  private colAxisRaw: any = null;
+  /** The mounted cell surface — `CellStore` (band-chunked) under the new
+   *  contract; a legacy dense `CellDTO[]`/CellRangeDTO is wrapped in a
+   *  single-band store so all reads go through `storeCellAt`. */
+  private cells: CellStore | null = null;
+  private cellsRaw: any = null;           // v.cells identity (staleness key)
+  /** plan-39 E9: axis extents — the product is never materialized. */
+  private rowTotalN = 0;
+  private colTotalN = 0;
   private cellRowMap: number[] = [];  // grid row index -> cell data row index (-1 = placeholder)
   /** Rule-coverage marks parallel to `cells` (null = shading off / suppressed). */
   private cellMarks: CellMark[] | null = null;
@@ -133,7 +157,7 @@ export class MultilevelGrid {
    *  engines degrade, never break). */
   private ruleCoverageKey = "";
   private ruleCoverageStatuses: string[] | null = null;
-  private ruleCoverageCells: CellDTO[] | null = null;
+  private ruleCoverageCells: any = null;   // raw v.cells identity the statuses were computed for
   private ruleCoveragePending = "";
   private ruleCoverageUnsupported = false;
 
@@ -155,7 +179,13 @@ export class MultilevelGrid {
     const dimIds = this.store.cubeDimensionIds(v.cubeId);
     const atSlot = dimIds ? (dimIds.indexOf("@") >= 0 ? dimIds.indexOf("@") : null) : 0;
     const isAgg = aggregateClassifier(dimIds, (id) => this.store.dimCache.get(id)?.outline);
-    const marks = classifyCellsForRule(sorted, g.selectedRuleId, this.cells, atSlot, isAgg);
+    // plan-39: the classifier wants the row-major window view of the
+    // band-chunked store (sparse: unfetched slots must stay holes, .map
+    // skips them — a packed array of undefineds would crash winnerId;
+    // pending slots resolve to the PENDING_CELL sentinel, which classifies
+    // like any other cell-kind).
+    const cellsArr = this.dtosInWindow(v, 0, this.rowTotalN, 0, this.colTotalN);
+    const marks = classifyCellsForRule(sorted, g.selectedRuleId, cellsArr, atSlot, isAgg);
     const eng = this.engineCoverageMarks(v, g.selectedRuleId);
     if (eng && eng.length === marks.length) for (let i = 0; i < marks.length; i++) marks[i] = eng[i];
     return marks;
@@ -165,15 +195,21 @@ export class MultilevelGrid {
    *  Fires the RPC once per (view, rule, keys) fingerprint; until it lands the
    *  classifier renders alone and a refresh applies the statuses on arrival. */
   private engineCoverageMarks(v: any, ruleId: string): CellMark[] | null {
-    const key = `${v.viewId}|${ruleId}|${JSON.stringify(this.rowKeys)}|${JSON.stringify(this.colKeys)}`;
-    if (this.ruleCoverageKey === key && this.ruleCoverageStatuses && this.ruleCoverageCells === this.cells) {
+    // Resolve the wire tuples on demand (AxisKeys window/mixed-radix) — a
+    // null anywhere means the axis can't report that leaf; wrong-key
+    // statuses are worse than none, so the classifier stands alone then.
+    const rowKeys = this.axisTuples(this.rowAxis, this.rowTotalN);
+    const colKeys = this.axisTuples(this.colAxis, this.colTotalN);
+    if (!rowKeys || !colKeys) return null;
+    const key = `${v.viewId}|${ruleId}|${JSON.stringify(rowKeys)}|${JSON.stringify(colKeys)}`;
+    if (this.ruleCoverageKey === key && this.ruleCoverageStatuses && this.ruleCoverageCells === this.cellsRaw) {
       const s = this.ruleCoverageStatuses;
       return s.map((st) => st === "live" ? "live" : st === "overridden" ? "dormant" : "out");
     }
     if (this.ruleCoverageUnsupported || this.ruleCoveragePending === key) return null;
     this.ruleCoveragePending = key;
-    const cellsNow = this.cells;
-    this.store.api.ruleCoverage(v.viewId, ruleId, this.rowKeys, this.colKeys)
+    const cellsNow = this.cellsRaw;
+    this.store.api.ruleCoverage(v.viewId, ruleId, rowKeys, colKeys)
       .then((r) => { this.ruleCoverageKey = key; this.ruleCoverageStatuses = r.statuses; this.ruleCoverageCells = cellsNow; this.refresh(); })
       .catch(() => { this.ruleCoverageUnsupported = true; })
       .finally(() => { if (this.ruleCoveragePending === key) this.ruleCoveragePending = ""; });
@@ -199,6 +235,107 @@ export class MultilevelGrid {
 
   private colW(c: number) { return this.colWidths[c] ?? METRICS.colW; }
   private rowLevelW(l: number) { return this.rowLevelWidths[l] ?? METRICS.rowHeaderW; }
+
+  // ---- plan-39 cell-store contract accessors ----
+  // Cells resolve through `storeCellAt` on the band-chunked CellStore —
+  // never `v.cells.cells[r * ck.length + c]` positionally. Unwritten slots
+  // on a pending cube come back as the PENDING_CELL sentinel (kind:
+  // "pending" → .ml-cell.pending) straight from the accessor.
+  private dtoAt(v: any, cellR: number, cellC: number): CellDTO | undefined {
+    const s = v?.cells?.bands instanceof Map ? v.cells : this.cells;
+    if (!s) return undefined;
+    const cell = storeCellAt(s, cellR, cellC);
+    // Belt: the store's own pendingCubeIds already resolves the sentinel;
+    // fall back to the view-level flag for stores mounted before it syncs.
+    if (cell === undefined && this.cubePending(v)) return PENDING_CELL;
+    return cell;
+  }
+  /** Row-major window read (`[rlo,rhi) × [clo,chi)`), sparse like the old
+   *  dense array — unfetched slots stay holes so Array.map skips them. */
+  private dtosInWindow(v: any, rlo: number, rhi: number, clo: number, chi: number): CellDTO[] {
+    const s = v?.cells?.bands instanceof Map ? v.cells : this.cells;
+    const out: CellDTO[] = [];
+    if (!s) return out;
+    const cols = Math.max(0, chi - clo);
+    const pending = this.cubePending(v);
+    for (let r = rlo; r < rhi; r++) {
+      for (let c = clo; c < chi; c++) {
+        const dto = storeCellAt(s, r, c) ?? (pending ? PENDING_CELL : undefined);
+        if (dto !== undefined) out[(r - rlo) * cols + (c - clo)] = dto;
+      }
+    }
+    return out;
+  }
+  /** Normalize `v.rowAxis`/`v.colAxis` to AxisKeys — the field is `any` at
+   *  this seam so a legacy `rowKeys: string[][]` view still resolves. */
+  private axisOf(v: any, axis: "row" | "col"): AxisKeys {
+    const raw = axis === "row" ? (v?.rowAxis ?? null) : (v?.colAxis ?? null);
+    if (raw && (raw.full || raw.itemIds || raw.win instanceof Map)) return raw;
+    // Legacy bridge: full key array on the view (pre-E9.2 shape).
+    const full = axis === "row" ? ((v as any)?.rowKeys ?? null) : ((v as any)?.colKeys ?? null);
+    return {
+      total: full?.length ?? 0,
+      itemIds: null, strides: null,
+      full,
+      win: new Map(),
+    };
+  }
+  /** Normalize `v.cells` to CellStore — a band-map passes through; a legacy
+   *  dense cells array (or {cells} range DTO) wraps as one full-extent band
+   *  so storeCellAt reads it unchanged. */
+  private cellStoreOf(v: any): CellStore | null {
+    const c = v?.cells;
+    if (!c) return null;
+    if (c.bands instanceof Map) return c as CellStore;
+    const arr = Array.isArray(c) ? c : Array.isArray(c.cells) ? c.cells : null;
+    if (!arr) return null;
+    const rowTotal = Math.max(1, v?.rowTotal ?? v?.rowKeys?.length ?? 0);
+    const colTotal = Math.max(1, v?.colTotal ?? v?.colKeys?.length ?? 0);
+    return {
+      view_id: v?.viewId ?? "", cube_id: v?.cubeId ?? "",
+      rowTotal, colTotal, bandRows: rowTotal, bandCols: colTotal,
+      bands: new Map<string, CellDTO[]>([["0:0", arr]]),
+      pendingCubeIds: v?.pendingCubeIds instanceof Set ? v.pendingCubeIds : new Set(),
+    };
+  }
+  /** Header label at global leaf index — Map (new contract) or array
+   *  (legacy). */
+  private headerGet(headers: any, i: number): string {
+    if (!headers) return "";
+    if (typeof headers.get === "function") return headers.get(i) ?? "";
+    return headers[i] ?? "";
+  }
+  /** Resolve the full key-tuple list for an axis — null when any leaf is
+   *  unresolvable (callers that feed the wire bail rather than send wrong
+   *  tuples). */
+  private axisTuples(ax: AxisKeys | null, total: number): string[][] | null {
+    if (!ax) return null;
+    const out = new Array<string[]>(total);
+    for (let i = 0; i < total; i++) {
+      const t = axisKeyAt(ax, i);
+      if (!t) return null;
+      out[i] = t;
+    }
+    return out;
+  }
+  /** plan-39 r27/F1: cube still mid-hydration-storm? The pending flag
+   *  arrives as `v.pendingCubeIds` (view-level) or a store-level map —
+   *  both shapes tolerated (Set / array / record). */
+  private cubePending(v: any): boolean {
+    const cid = v?.cubeId;
+    if (!cid) return false;
+    const pend = v?.pendingCubeIds ?? (this.store as unknown as { pendingCubeIds?: unknown }).pendingCubeIds;
+    if (!pend) return false;
+    if (typeof (pend as Set<string>).has === "function") return (pend as Set<string>).has(cid);
+    if (Array.isArray(pend)) return pend.includes(cid);
+    return !!(pend as Record<string, unknown>)[cid];
+  }
+  /** Any bands materialized? The early-return "has data" test under the
+   *  band-chunked store (bands insert on first write — `size` counts
+   *  allocated bands, not slots, which is the right granularity here). */
+  private cellStoreSize(store: CellStore | null): number {
+    return store?.bands.size ?? 0;
+  }
 
   private isOutline(): boolean { return this.store.viewOf(this.gid)?.presentation === "outline"; }
 
@@ -384,14 +521,48 @@ export class MultilevelGrid {
   private anchorRow = 0;
   private anchorCol = 0;
 
-  // Elements carrying selection paint, registered during render so a
-  // notify("selection") can repaint in place instead of rebuilding the
-  // grid DOM (the ~500ms click latency on large views).
-  private selPaintCells = new Map<string, { r: number; c: number; node: HTMLElement }>();
+  // Elements for every real cell position — landed cells AND sparse-fill
+  // holes — registered during render so notify("selection") and
+  // notify("cells") can repaint in place instead of rebuilding the grid
+  // DOM (the ~500ms click latency on large views / the fill repaint storm).
+  // `sig` is the input tuple the node was painted from; `tri` the
+  // hardnumber triangle element (null when unmarked).
+  private dataCellEls = new Map<string, { r: number; c: number; node: HTMLElement; sig: unknown[]; tri: HTMLElement | null }>();
+  // The cells array + format table the registry was rendered against — a
+  // notify("cells") that finds either swapped (view switch, workspace
+  // load) falls back to a full refresh.
+  private renderedFor: any = null;   // raw v.cells identity token (CellStore or legacy range DTO)
+  private renderedTable: FormatTable | null = null;
   private selPaintRowHeaders = new Map<number, HTMLElement>();
   private selPaintColHeaders = new Map<number, HTMLElement>();
   private selDataLayer: HTMLElement | null = null;
   private selIndicatorEl: HTMLElement | null = null;
+  private dataLayerGen = 0;
+  /** plan-39 E8.5: header virtualization — leaf headers paint only inside
+   *  the scroll window (+overscan); the rest queue into headerQueue and
+   *  backfill over frames, re-armed on scroll (the data layer's own
+   *  pendingCellPaints pattern). */
+  private headerQueue: { axis: "row" | "col"; i: number }[] = [];
+  private headerQueued = new Set<string>();
+  private headerRowLayer: HTMLElement | null = null;
+  private headerColLayer: HTMLElement | null = null;
+  private headerFlushArmed = false;
+  /** plan-39 E4: the pane-edge "hydrating N cells" chip — reads the
+   *  hydrateChip.ts bus fed by cells.hydrated events in app.ts. */
+  private hydrateChip = new HydrateChip();
+  /** Geometry signature the mounted data layer was rendered with — cell
+   *  left/width are baked into each node, so a colWidths change must force a
+   *  real rebuild instead of preserving a stale-positioned layer. */
+  private renderedGeomSig = "";
+  private missCellWarned = false;
+  /** plan-25 D4: scratch for the decorator-registry paint path — the table
+   *  ref is read fresh per paint so a workspace reset can swap it. */
+  private paintCtxObj: CellPaintCtx = { table: null as any };
+  private paintScratch: CellPaint = {};
+  private paintCtx(): CellPaintCtx {
+    this.paintCtxObj.table = this.store.formatTable;
+    return this.paintCtxObj;
+  }
 
   // Editor
   private editor: HTMLInputElement | null = null;
@@ -426,6 +597,7 @@ export class MultilevelGrid {
       const reason = this.store.notifyReason;
       if (reason === "selection") this.updateSelectionPaint();
       else if (reason === "problems") this.syncProblemBadges();
+      else if (reason === "cells") this.updateDataCells();
       else if (reason !== "focus" && reason !== "stats") this.refresh();
     });
     // Collapse state is dimId-keyed — stale keys can't collide across
@@ -433,6 +605,9 @@ export class MultilevelGrid {
     this.store.onUiEvent((n) => {
       if (n === "workspace-reset") { this.rowCollapsed.clear(); this.colCollapsed.clear(); }
     });
+    // plan-39 E4: the hydrate chip tracks cells.hydrated progress for this
+    // pane's cube — in-place sync, never a rebuild (per-event cadence).
+    onHydrateProgress(() => this.syncHydrateChip());
     this.refresh();
     // Keydown is handled on the scroll element (inside renderGrid) to avoid
     // double-firing: root contains scroll, so a root-level listener would
@@ -483,13 +658,19 @@ export class MultilevelGrid {
     this.gridMount = gridMount;
     this.root.appendChild(container);
 
+    // plan-39 E4: the pane-edge chip renders on every path — a mid-storm
+    // "Loading view…" pane still wants the busy signal.
+    this.syncHydrateChip();
+
     // Stale-while-revalidate: a reload with cells already present keeps
     // painting the current grid until fresh data lands — the "Loading view…"
     // placeholder is only for the first load, otherwise every refresh
     // (drops schedule a deferred reload + recalc on top of their own) blanks
     // the pane twice.
     if (v.loading && !v.cells) { gridMount.appendChild(el("div", { class: "grid-loading" }, ["Loading view…"])); return; }
-    if (!v.cells || v.rowKeys.length === 0 || v.colKeys.length === 0) {
+    // plan-39 E9: extents come from v.rowTotal/v.colTotal — the product is
+    // never materialized (legacy `rowKeys`/`colKeys` fallback only).
+    if (!v.cells || (v.rowTotal ?? (v as any).rowKeys?.length ?? 0) === 0 || (v.colTotal ?? (v as any).colKeys?.length ?? 0) === 0) {
       gridMount.appendChild(el("div", { class: "grid-empty" }, ["This view has no rows or columns for the current page selection."]));
       return;
     }
@@ -503,6 +684,22 @@ export class MultilevelGrid {
     this.renderGrid(gridMount);
     const ns = gridMount.querySelector(".ml-grid-scroll") as HTMLElement | null;
     if (ns) { const p = this.store.takePendingScroll(v?.viewId); ns.scrollLeft = p?.left ?? sl; ns.scrollTop = p?.top ?? stp; }
+    // A band fill that exhausted its retries leaves sparse holes — offer a
+    // subtle, dismissible retry affordance instead of dead cells (plan-21 P1).
+    if (v.fillError) {
+      const chip = el("button", { class: "grid-fill-error", type: "button" },
+        ["تعذّر تحميل بعض الخلايا — إعادة المحاولة"]);
+      chip.addEventListener("click", () => { this.store.loadView(v.viewId); });
+      gridMount.appendChild(chip);
+    }
+  }
+
+  /** plan-39 E4: pane-edge "hydrating N cells" chip — keyed to this pane's
+   *  cube; progress arrives via the hydrateChip bus (cells.hydrated events
+   *  subscribed in app.ts). Removed automatically when nothing is in flight. */
+  private syncHydrateChip() {
+    const v = this.store.viewOf(this.gid);
+    this.hydrateChip.sync(this.gridMount, hydrateProgressFor(v?.cubeId));
   }
 
   // ---- Build grid entries from view data ----
@@ -525,9 +722,14 @@ export class MultilevelGrid {
       this.seededRowWidths = rSig;
       this.rowLevelWidths = { ...v.rowHeaderWidths };
     }
-    this.rowKeys = v.rowKeys;
-    this.colKeys = v.colKeys;
-    this.cells = v.cells.cells;
+    this.rowAxis = this.axisOf(v, "row");
+    this.colAxis = this.axisOf(v, "col");
+    this.rowAxisRaw = v.rowAxis ?? v.rowKeys ?? null;
+    this.colAxisRaw = v.colAxis ?? v.colKeys ?? null;
+    this.rowTotalN = v.rowTotal ?? v.rowKeys?.length ?? 0;
+    this.colTotalN = v.colTotal ?? v.colKeys?.length ?? 0;
+    this.cells = this.cellStoreOf(v);
+    this.cellsRaw = v.cells;
     this.cellMarks = this.computeRuleMarks(v);
     this.selRow = v.selectedRow;
     this.selCol = v.selectedCol;
@@ -545,8 +747,8 @@ export class MultilevelGrid {
     const prevCols = sameView ? this.cols : [];
     const prevRowDimIds = sameView ? this.entriesRowDimIds : null;
     const prevColDimIds = sameView ? this.entriesColDimIds : null;
-    this.rows = this.buildAxisEntries(v.rowDimIds, v.rowKeys, v.rowHeaders, "row");
-    this.cols = this.buildAxisEntries(v.colDimIds, v.colKeys, v.colHeaders, "col");
+    this.rows = this.buildAxisEntries(v.rowDimIds, this.rowAxis, v.rowHeaders, this.rowTotalN, "row");
+    this.cols = this.buildAxisEntries(v.colDimIds, this.colAxis, v.colHeaders, this.colTotalN, "col");
     this.entriesViewId = v.viewId;
     this.entriesRowDimIds = [...(v.rowDimIds ?? [])];
     this.entriesColDimIds = [...(v.colDimIds ?? [])];
@@ -563,12 +765,17 @@ export class MultilevelGrid {
 
     // Build cell index maps: grid row/col -> cell data row/col.
     // Empty group placeholders (is_leaf=false, item_id=null) have no cell data.
-    const keyIndex = (keys: string[][], key: string[] | undefined) =>
-      key ? keys.findIndex((k) => k.length === key.length && k.every((p, i) => p === key[i])) : -1;
-    this.cellRowMap = this.rows.map((e) =>
-      !e.is_leaf ? -1 : keyIndex(v.rowKeys, e.key ?? (e.item_id !== null ? [e.item_id] : [])));
-    this.cellColMap = this.cols.map((e) =>
-      !e.is_leaf ? -1 : keyIndex(v.colKeys, e.key ?? (e.item_id !== null ? [e.item_id] : [])));
+    // plan-39 E6 (residual): the -1 entries make RPC-side consumers
+    // (selection_stats key payloads) drop group/label/band rows — a
+    // selection spanning group bands undercounts. Key-translation
+    // correctness stays as-is per the plan; coverage is the band-row case
+    // in tools/selstats-check.ts.
+    // plan-39 E9.2: entries carry `keyIdx` — their data-space leaf index,
+    // stamped at emit time by buildAxisEntries — so the map is a direct
+    // read (the old keyIndex findIndex needed a materialized keys array AND
+    // was O(n²) on stacked axes).
+    this.cellRowMap = this.rows.map((e) => (!e.is_leaf ? -1 : (e.keyIdx ?? -1)));
+    this.cellColMap = this.cols.map((e) => (!e.is_leaf ? -1 : (e.keyIdx ?? -1)));
     // Publish so the store can translate visual selection indices -> cell data
     // (v.selectedRow & co. are grid coordinates; v.cells is data-coordinates).
     v.cellRowMap = this.cellRowMap;
@@ -580,13 +787,19 @@ export class MultilevelGrid {
     this.colBands = this.computeBands(this.cols, this.colBandLevels, "col");
   }
 
-  private buildAxisEntries(dimIds: string[], keys: string[][], headers: string[], axis: "row" | "col"): AxisEntry[] {
-    if (!keys.length) return [];
+  /** plan-39 E9.2: builds one AxisEntry per axis leaf — keys resolve lazily
+   *  via `axisKeyAt` (bounded win + mixed-radix fallback, never a
+   *  materialized rowTotal×colTotal product); headers are the sparse
+   *  Map<number,string> (legacy array tolerated). Every leaf entry carries
+   *  `keyIdx` — its data-space leaf index — which cellRowMap/cellColMap
+   *  read directly. */
+  private buildAxisEntries(dimIds: string[], ax: AxisKeys, headers: any, total: number, axis: "row" | "col"): AxisEntry[] {
+    if (!total) return [];
 
     // Empty axis: all dims stacked on other axes → engine returns one empty key
     // [()]; native still renders a single column/row of real cells.
     if (!dimIds.length) {
-      return [{ is_leaf: true, item_id: null, key: keys[0] ?? [], labels: [""], label_paths: [null], path: [0], is_aggregate: false }];
+      return [{ is_leaf: true, item_id: null, key: axisKeyAt(ax, 0) ?? [], keyIdx: 0, labels: [""], label_paths: [null], path: [0], is_aggregate: false }];
     }
 
     // Get dimension details from cache
@@ -601,7 +814,7 @@ export class MultilevelGrid {
     const outlineMode = axis === "row" && this.isOutline();
 
     if (dimIds.length === 1 && hasOutline) {
-      return this.buildOutlinedEntries(dimIds[0], dimDetails[0], keys, headers, axis, outlineMode);
+      return this.buildOutlinedEntries(dimIds[0], dimDetails[0], ax, headers, total, axis, outlineMode);
     }
 
     if (dimIds.length === 1) {
@@ -609,11 +822,15 @@ export class MultilevelGrid {
       const dim = dimDetails[0];
       const nameMap = new Map<string, string>();
       if (dim) for (const it of dim.items) nameMap.set(it.id, it.name);
-      return keys.map((k, i) => {
-        const iid = k[0];
-        const label = nameMap.get(iid) || headers[i] || iid.slice(0, 8);
-        return { is_leaf: true, item_id: iid, key: k, labels: [label], label_paths: [null], path: [i], is_aggregate: false };
-      });
+      const entries: AxisEntry[] = [];
+      for (let i = 0; i < total; i++) {
+        const k = axisKeyAt(ax, i);
+        const iid = k?.[0] ?? null;
+        const hdr = this.headerGet(headers, i);
+        const label = (iid ? nameMap.get(iid) : undefined) || hdr || (iid ? iid.slice(0, 8) : "");
+        entries.push({ is_leaf: true, item_id: iid, key: k ?? undefined, keyIdx: i, labels: [label], label_paths: [null], path: [i], is_aggregate: false });
+      }
+      return entries;
     }
 
     // Stacked dimensions: each dim contributes (max group depth + leaf) label
@@ -674,34 +891,42 @@ export class MultilevelGrid {
     });
     const dimMaxDepths = dimInfos.map((di) => Math.max(0, ...[...di.info.values()].map((x) => x.labels.length)));
 
-    // Drop keys containing items hidden inside collapsed groups
-    const visibleKeys = keys.filter((k) => !k.some((iid, d) => dimInfos[d].hidden.has(iid)));
+    // Drop keys containing items hidden inside collapsed groups. Tuples
+    // resolve on demand via axisKeyAt; an unresolvable leaf can't be
+    // hidden (no tuple → no hidden-item match) so it stays visible —
+    // better a mystery row than a missing cell rect.
+    const visibleKeys: { i: number; k: string[] | null }[] = [];
+    for (let i = 0; i < total; i++) {
+      const k = axisKeyAt(ax, i);
+      if (k && k.some((iid, d) => dimInfos[d].hidden.has(iid))) continue;
+      visibleKeys.push({ i, k });
+    }
 
-    const leafEntries = visibleKeys.map((k, i) => {
+    const leafEntries = visibleKeys.map(({ i, k }) => {
       const labels: string[] = [];
       const labelPaths: (number[] | null)[] = [];
       const labelDims: (number | null)[] = [];
       // view_*_header resolves leaf names server-side (" | "-joined per dim) —
       // covers items the (possibly stale) dimCache doesn't know yet.
-      const headerParts = (headers[i] || "").split(" | ");
+      const headerParts = (this.headerGet(headers, i) || "").split(" | ");
       for (let d = 0; d < dimIds.length; d++) {
-        const iid = k[d];
-        const g = dimInfos[d].info.get(iid);
+        const iid = k?.[d];
+        const g = iid != null ? dimInfos[d].info.get(iid) : undefined;
         const gl = g?.labels ?? [], gp = g?.paths ?? [];
         for (let lvl = 0; lvl < dimMaxDepths[d]; lvl++) {
           if (lvl < gl.length) { labels.push(gl[lvl]); labelPaths.push(gp[lvl]); }
           else { labels.push(""); labelPaths.push(null); }
           labelDims.push(d);
         }
-        labels.push(dimNameMaps[d].get(iid) || headerParts[d] || (typeof iid === "string" ? iid.slice(0, 8) : ""));
+        labels.push((iid != null && dimNameMaps[d].get(iid)) || headerParts[d] || (typeof iid === "string" ? iid.slice(0, 8) : ""));
         labelPaths.push(null);  // leaf level is not a group
         labelDims.push(d);
       }
       const aggDims: number[] = [];
-      k.forEach((iid, d) => { if (dimInfos[d].info.get(iid)?.isAggregate) aggDims.push(d); });
+      k?.forEach((iid, d) => { if (dimInfos[d].info.get(iid)?.isAggregate) aggDims.push(d); });
       const lastDim = dimIds.length - 1;
-      const leafPath = dimInfos[lastDim].info.get(k[lastDim])?.ownPath ?? [i];
-      return { is_leaf: true, item_id: k[k.length - 1], key: k, labels, label_paths: labelPaths, label_dims: labelDims, path: leafPath, dim: lastDim, is_aggregate: aggDims.length > 0, agg_dims: aggDims };
+      const leafPath = (k ? dimInfos[lastDim].info.get(k[lastDim])?.ownPath : undefined) ?? [i];
+      return { is_leaf: true, item_id: k?.[k.length - 1] ?? null, key: k ?? undefined, keyIdx: i, labels, label_paths: labelPaths, label_dims: labelDims, path: leafPath, dim: lastDim, is_aggregate: aggDims.length > 0, agg_dims: aggDims };
     });
     if (!outlineMode) return leafEntries;
     return this.interleaveLabelRows(leafEntries, dimIds, dimMaxDepths, dimInfos, dimDetails);
@@ -769,22 +994,32 @@ export class MultilevelGrid {
     return entries;
   }
 
-  private buildOutlinedEntries(dimId: string, dim: DimDetail, keys: string[][], headers: string[], axis: "row" | "col", outlineMode = false): AxisEntry[] {
+  private buildOutlinedEntries(dimId: string, dim: DimDetail, ax: AxisKeys, headers: any, total: number, axis: "row" | "col", outlineMode = false): AxisEntry[] {
     const outline = dim.outline || [];
     if (!outline.length) {
       const nameMap = new Map<string, string>();
       for (const it of dim.items) nameMap.set(it.id, it.name);
-      return keys.map((k, i) => {
-        const iid = k[0];
-        const label = nameMap.get(iid) || headers[i] || iid.slice(0, 8);
-        return { is_leaf: true, item_id: iid, key: k, labels: [label], label_paths: [null], path: [i], is_aggregate: false };
-      });
+      const entries: AxisEntry[] = [];
+      for (let i = 0; i < total; i++) {
+        const k = axisKeyAt(ax, i);
+        const iid = k?.[0] ?? null;
+        const hdr = this.headerGet(headers, i);
+        const label = (iid ? nameMap.get(iid) : undefined) || hdr || (iid ? iid.slice(0, 8) : "");
+        entries.push({ is_leaf: true, item_id: iid, key: k ?? undefined, keyIdx: i, labels: [label], label_paths: [null], path: [i], is_aggregate: false });
+      }
+      return entries;
     }
 
     const nameMap = new Map<string, string>();
     for (const it of dim.items) nameMap.set(it.id, it.name);
-    const keyMap = new Map<string, string[]>();
-    for (const k of keys) if (k.length === 1) keyMap.set(k[0], k);
+    // item_id → {tuple, data index}: the outline walk reorders entries, so
+    // each leaf carries keyIdx back to its data-space position.
+    const keyMap = new Map<string, { k: string[]; i: number }>();
+    const seenIdx = new Set<number>();
+    for (let i = 0; i < total; i++) {
+      const k = axisKeyAt(ax, i);
+      if (k && k.length === 1) keyMap.set(k[0], { k, i });
+    }
 
     const entries: AxisEntry[] = [];
     const collapsed = axis === "row" ? this.rowCollapsed : this.colCollapsed;
@@ -877,6 +1112,8 @@ export class MultilevelGrid {
         }
 
         if (typeof n.item_id === "string" && keyMap.has(n.item_id)) {
+          const hit = keyMap.get(n.item_id)!;
+          seenIdx.add(hit.i);   // consumed even when hidden (collapsed)
           if (!hidden) {
             const leafLabel = nameMap.get(n.item_id) || n.item_id.slice(0, 8);
             const finalLabels = [...labels, leafLabel];
@@ -884,7 +1121,8 @@ export class MultilevelGrid {
             entries.push({
               is_leaf: true,
               item_id: n.item_id,
-              key: keyMap.get(n.item_id),
+              key: hit.k,
+              keyIdx: hit.i,
               node_id: n.node_id,
               labels: finalLabels,
               label_paths: finalPaths,
@@ -902,11 +1140,31 @@ export class MultilevelGrid {
     const addedIds = new Set(entries.map((e) => e.item_id));
     for (const it of dim.items) {
       if (keyMap.has(it.id) && !addedIds.has(it.id) && !hiddenItemIds.has(it.id)) {
+        const hit = keyMap.get(it.id)!;
+        seenIdx.add(hit.i);
         entries.push({
-          is_leaf: true, item_id: it.id, key: keyMap.get(it.id), labels: [it.name], label_paths: [null],
+          is_leaf: true, item_id: it.id, key: hit.k, keyIdx: hit.i, labels: [it.name], label_paths: [null],
           path: [entries.length], is_aggregate: false,
         });
       }
+    }
+
+    // plan-39 E9.2: leaves the bounded key window couldn't resolve (or whose
+    // item the dimCache doesn't know yet) never joined keyMap — they still
+    // own cell rects, so they trail as flat label rows rather than
+    // silently dropping the column/row.
+    const hiddenIdx = new Set<number>();
+    for (const [iid, rec] of keyMap) if (hiddenItemIds.has(iid)) hiddenIdx.add(rec.i);
+    for (let i = 0; i < total; i++) {
+      if (seenIdx.has(i) || hiddenIdx.has(i)) continue;
+      const k = axisKeyAt(ax, i);
+      const hdr = this.headerGet(headers, i);
+      const iid = k?.[0] ?? null;
+      entries.push({
+        is_leaf: true, item_id: iid, key: k ?? undefined, keyIdx: i,
+        labels: [hdr || (iid ? iid.slice(0, 8) : "")], label_paths: [null],
+        path: [entries.length], is_aggregate: false,
+      });
     }
 
     // Compute band levels from max label depth
@@ -1002,9 +1260,27 @@ export class MultilevelGrid {
   // ---- Rendering ----
   private renderGrid(mount: HTMLElement) {
     const v = this.store.viewOf(this.gid)!;
-    this.selPaintCells.clear();
+    // plan-28: a chrome-only repaint (model/rules/dim echoes, tab sync) with an
+    // identical data surface reuses the mounted .ml-data node — thousands of
+    // cells + their listeners survive the rebuild instead of re-appending on
+    // every notify, and the rAF backfill keeps its generation. Mirrors the
+    // updateDataCells guard set (cells/table/key identity + populated
+    // registry); colWidths changes bake new cell geometry → real rebuild.
+    const keepData = !!this.selDataLayer
+      && this.dataCellEls.size > 0
+      && this.renderedFor === v.cells
+      && this.renderedTable === this.store.formatTable
+      && this.rowAxisRaw === (v.rowAxis ?? (v as any).rowKeys) && this.colAxisRaw === (v.colAxis ?? (v as any).colKeys)
+      && JSON.stringify(this.colWidths) === this.renderedGeomSig;
+    const oldDataLayer = keepData ? this.selDataLayer : null;
+    const oldIndicator = keepData ? this.selIndicatorEl : null;
+    if (!keepData) { this.dataCellEls.clear(); this.pendingCellPaints.clear(); }
     this.selPaintRowHeaders.clear();
     this.selPaintColHeaders.clear();
+    // Header virtualization: a rebuild retargets the layers — drop the
+    // queue; the isConnected guard kills any armed rAF flush.
+    this.headerQueue.length = 0;
+    this.headerQueued.clear();
     this.selDataLayer = null;
     this.selIndicatorEl = null;
     this.rebuildOffsets();
@@ -1017,6 +1293,21 @@ export class MultilevelGrid {
 
     // Scroll container
     const scroll = el("div", { class: "ml-grid-scroll", style: { position: "relative", width: "100%", height: "100%", overflow: "auto" } }) as HTMLElement;
+    // Newly-visible pending repaints land within a frame of the scroll, and
+    // the fill runner hears about viewport moves (plan-34 B1 demand fetch) —
+    // scroll events fire at display rate, so the store call is rAF-throttled;
+    // the store dedupes covered/in-flight rows itself.
+    scroll.addEventListener("scroll", () => {
+      this.armPendingPaintFlush();
+      this.armHeaderFlush();
+      if (this.demandScrollArmed) return;
+      this.demandScrollArmed = true;
+      requestAnimationFrame(() => {
+        this.demandScrollArmed = false;
+        const v = this.store.viewOf(this.gid);
+        if (v) this.store.onViewportScroll(v.viewId, this.scrollSample(scroll));
+      });
+    }, { passive: true });
 
     // Inner canvas (full content size — establishes scrollable area).
     // Elements draw only right+bottom borders; canvas supplies top+left so
@@ -1037,11 +1328,19 @@ export class MultilevelGrid {
     // width/height) cover only the header strips — no event shadowing.
 
     // 1. Data cells (scrolls freely in both directions)
-    const dataLayer = el("div", { class: "ml-data", style: {
+    const dataLayer = oldDataLayer ?? el("div", { class: "ml-data", style: {
       position: "relative", gridArea: "2 / 2",
       width: dataW + "px", height: dataH + "px", zIndex: "1",
     } }) as HTMLElement;
-    this.renderDataCells(dataLayer);
+    if (oldDataLayer) {
+      // Reused node: refresh the layer box (row/col spans may have shifted)
+      // and re-point the selection refs — content syncs post-mount below.
+      Object.assign(dataLayer.style, { width: dataW + "px", height: dataH + "px" });
+      this.selDataLayer = dataLayer;
+      this.selIndicatorEl = oldIndicator;
+    } else {
+      this.renderDataCells(dataLayer);
+    }
     canvas.appendChild(dataLayer);
 
     // 2. Column headers (pinned to top, scrolls horizontally with data)
@@ -1087,6 +1386,14 @@ export class MultilevelGrid {
 
     scroll.appendChild(canvas);
     mount.appendChild(scroll);
+
+    // Preserved data layer: nodes still carry their last-painted state — sync
+    // content + selection in place (guards all hold: mount is attached, so
+    // updateDataCells' isConnected check passes rather than re-entering here).
+    if (oldDataLayer && dataLayer.isConnected) {
+      this.updateDataCells();
+      this.updateSelectionPaint();
+    }
 
     // Catch-all drop listener — logs drops that don't reach bands/leaf headers
     scroll.addEventListener("dragover", (e) => {
@@ -1220,13 +1527,13 @@ export class MultilevelGrid {
         const w = this.colWidths[i];
         if (w == null) continue;
         v.colWidths[i] = w;
-        this.store.api.setViewColWidth(v.viewId, i, w).catch((e) => console.error("set_view_col_width failed", e));
+        this.store.api.setViewColWidth(v.viewId, i, w).catch((e) => console.error("[renderDataCells] set_view_col_width failed", e));
       }
     } else {
       const w = this.rowLevelWidths[st.index];
       if (w == null) return;
       v.rowHeaderWidths[st.index] = w;
-      this.store.api.setViewRowHeaderWidth(v.viewId, st.index, w).catch((e) => console.error("set_view_row_header_width failed", e));
+      this.store.api.setViewRowHeaderWidth(v.viewId, st.index, w).catch((e) => console.error("[renderDataCells] set_view_row_header_width failed", e));
     }
     this.store.markDirty();
   }
@@ -1290,9 +1597,15 @@ export class MultilevelGrid {
   // ---- Column headers (bands + leaf) ----
   private renderColHeaders(layer: HTMLElement, colHeaderH: number) {
     const v = this.store.viewOf(this.gid)!;
+    this.headerColLayer = layer;
+    // plan-39 E8.5: headers are per-leaf DOM — bound the paint to the
+    // scroll window (+overscan) and queue the rest into the rAF backfill.
+    // Bands outside the window are skipped outright; leaf headers queue.
+    const [, , hc0, hc1] = this.visibleCellRange();
 
     // Render bands (including empty placeholders so grid lines stay continuous)
     for (const band of this.colBands) {
+      if (band.end < hc0 || band.start > hc1) continue;
       const x = this.colOffsets[band.start] ?? 0;
       const w = (this.colOffsets[band.end + 1] ?? x) - x;
       const y = band.level * METRICS.colHeaderH;
@@ -1395,9 +1708,21 @@ export class MultilevelGrid {
       layer.appendChild(cell);
     }
 
-    // Render leaf headers (bottom row)
+    // Render leaf headers (bottom row) — virtualized: the visible window
+    // paints now, off-window cols queue into the rAF backfill.
     const yLeaf = this.colBandLevels * METRICS.colHeaderH;
     for (let c = 0; c < this.cols.length; c++) {
+      if (c < hc0 || c > hc1) { this.queueHeader("col", c); continue; }
+      this.appendColLeafHeader(layer, c, yLeaf);
+    }
+    this.armHeaderFlush();
+  }
+
+  /** One column leaf header — extracted so the rAF backfill can paint
+   *  queued headers scrolled into view (plan-39 E8.5). */
+  private appendColLeafHeader(layer: HTMLElement, c: number, yLeaf: number) {
+    const v = this.store.viewOf(this.gid)!;
+    {
       const col = this.cols[c];
       const label = col.labels[col.labels.length - 1] || "";
       const x = this.colOffsets[c] ?? 0;
@@ -1507,8 +1832,13 @@ export class MultilevelGrid {
 
   // ---- Row headers (bands + leaf) ----
   private renderRowHeaders(layer: HTMLElement, colHeaderH: number) {
+    this.headerRowLayer = layer;
+    // plan-39 E8.5: same window bound as the col side — bands outside the
+    // scroll window don't paint.
+    const [hr0, hr1] = this.visibleCellRange();
     // Render bands (including empty placeholders so grid lines stay continuous)
     for (const band of this.rowBands) {
+      if (band.end < hr0 || band.start > hr1) continue;
       const y = band.start * METRICS.rowH;
       const h = (band.end - band.start + 1) * METRICS.rowH;
       const x = this.rowLevelOffsets[band.level] ?? 0;
@@ -1631,11 +1961,23 @@ export class MultilevelGrid {
   }
 
   private renderRowLeafHeaders(layer: HTMLElement) {
-    // Render leaf headers (rightmost column)
+    // Render leaf headers (rightmost column) — virtualized like the col
+    // side: visible window paints now, the rest queue into the backfill.
     const xLeaf = this.rowLevelOffsets[this.rowBandLevels] ?? this.rowBandLevels * METRICS.rowHeaderW;
     // levelIndent shifts leaf text right inside the fixed column (S2 cap).
     const leafIndent = Math.min(this.indentSumPx(this.rowBandLevels), Math.max(0, this.rowLevelW(this.rowBandLevels) - 28));
+    const [hr0, hr1] = this.visibleCellRange();
     for (let r = 0; r < this.rows.length; r++) {
+      if (r < hr0 || r > hr1) { this.queueHeader("row", r); continue; }
+      this.appendRowLeafHeader(layer, r, xLeaf, leafIndent);
+    }
+    this.armHeaderFlush();
+  }
+
+  /** One row leaf header — extracted so the rAF backfill can paint queued
+   *  headers scrolled into view (plan-39 E8.5). */
+  private appendRowLeafHeader(layer: HTMLElement, r: number, xLeaf: number, leafIndent: number) {
+    {
       const row = this.rows[r];
       const label = row.labels[row.labels.length - 1] || "";
       const y = r * METRICS.rowH;
@@ -1756,8 +2098,21 @@ export class MultilevelGrid {
   /** Outline presentation — one header cell per row spanning the whole strip,
    *  text indented by depth + Σ levelIndent (single-column tree list). */
   private renderRowHeadersOutline(layer: HTMLElement) {
+    this.headerRowLayer = layer;
     const w = this.rowHeaderWTotal();
+    // plan-39 E8.5: same virtualization — one header cell per row, bounded
+    // to the scroll window; the rest backfill over frames.
+    const [hr0, hr1] = this.visibleCellRange();
     for (let r = 0; r < this.rows.length; r++) {
+      if (r < hr0 || r > hr1) { this.queueHeader("row", r); continue; }
+      this.appendRowOutlineLabel(layer, r, w);
+    }
+    this.armHeaderFlush();
+  }
+
+  /** One outline label row — extracted for the rAF backfill (E8.5). */
+  private appendRowOutlineLabel(layer: HTMLElement, r: number, w: number) {
+    {
       const row = this.rows[r];
       const depth = row.labels.length - 1;
       const label = row.labels[depth] || "";
@@ -1803,13 +2158,63 @@ export class MultilevelGrid {
   private renderDataCells(layer: HTMLElement) {
     const v = this.store.viewOf(this.gid)!;
     this.selDataLayer = layer;
-    if (!this.cells || !this.cells.length) {
-      console.warn("[renderDataCells] no cells data", { cells: this.cells, cellRowMap: this.cellRowMap, cellColMap: this.cellColMap });
+    this.renderedFor = this.cellsRaw;
+    this.renderedTable = this.store.formatTable;
+    this.renderedGeomSig = JSON.stringify(this.colWidths);
+    if (!this.cells || !this.cellStoreSize(this.cells)) {
+      console.debug("[renderDataCells] no cells data", { cells: this.cells, cellRowMap: this.cellRowMap, cellColMap: this.cellColMap });
     }
+    const gen = ++this.dataLayerGen;
+    this.missCellWarned = false;
+    // First paint only needs the visible window — cells are absolutely
+    // positioned, so off-window cells fill in over a few frames without
+    // disturbing layout. Generation-guarded: a re-render abandons the fill.
+    const [vr0, vr1, vc0, vc1] = this.visibleCellRange();
+    const pending: { r: number; c0: number; c1: number }[] = [];
+    const lastC = this.cols.length - 1;
     for (let r = 0; r < this.rows.length; r++) {
+      if (r >= vr0 && r <= vr1) {
+        for (let c = vc0; c <= Math.min(vc1, lastC); c++) this.appendDataCell(layer, r, c);
+        if (vc0 > 0) pending.push({ r, c0: 0, c1: vc0 - 1 });
+        if (vc1 < lastC) pending.push({ r, c0: vc1 + 1, c1: lastC });
+      } else {
+        pending.push({ r, c0: 0, c1: lastC });
+      }
+    }
+
+    // Current cell indicator (2px border)
+    if (this.selRow >= 0 && this.selCol >= 0 && this.selMode === "cell") {
+      const x = this.colOffsets[this.selCol] ?? 0;
+      const y = this.selRow * METRICS.rowH;
+      const indicator = el("div", { style: {
+        position: "absolute", left: (x - 1) + "px", top: (y - 1) + "px",
+        width: (this.colW(this.selCol) + 1) + "px", height: (METRICS.rowH + 1) + "px",
+        border: `2px solid ${COLORS.currentCell}`, pointerEvents: "none", zIndex: "1",
+      } }, []);
+      layer.appendChild(indicator);
+      this.selIndicatorEl = indicator;
+    }
+
+    // Backfill off-window cells over a few frames (~3K cells/frame).
+    if (pending.length) {
+      let ti = 0;
+      const fill = () => {
+        if (gen !== this.dataLayerGen || !layer.isConnected) return;
+        let budget = 3000;
+        while (budget > 0 && ti < pending.length) {
+          const t = pending[ti];
+          while (budget > 0 && t.c0 <= t.c1) { this.appendDataCell(layer, t.r, t.c0++); budget--; }
+          if (t.c0 > t.c1) ti++;
+        }
+        if (ti < pending.length) requestAnimationFrame(fill);
+      };
+      requestAnimationFrame(fill);
+    }
+  }
+
+  private appendDataCell(layer: HTMLElement, r: number, c: number) {
       const cellR = this.cellRowMap[r];
       const isPlaceholder = cellR < 0;
-      for (let c = 0; c < this.cols.length; c++) {
         const cellC = this.cellColMap[c];
         const isColPlaceholder = cellC < 0;
         const x = this.colOffsets[c] ?? 0;
@@ -1829,54 +2234,37 @@ export class MultilevelGrid {
             background: COLORS.headerBg,
           } }, []) as HTMLElement;
           layer.appendChild(cellEl);
-          continue;
+          return;
         }
 
-        const cell = this.cells[cellR * this.colKeys.length + cellC];
-        if (!cell) {
-          console.warn("[renderDataCells] no cell at", r, c, "cellR:", cellR, "cellC:", cellC, "total cells:", this.cells?.length);
-          continue;
+        const cell = this.dtoAt(this.store.viewOf(this.gid), cellR, cellC);
+        if (!cell && !this.missCellWarned) {
+          // Sparse cell matrix: windowed cell_range returns before the full
+          // range lands — holes render as empty cells (gridlines stay
+          // continuous) and fill in place on the next notify("cells").
+          this.missCellWarned = true;
+          console.debug("[renderDataCells] no cell at", r, c, "cellR:", cellR, "cellC:", cellC, "total cells:", this.cellStoreSize(this.cells));
         }
-        const isSel = this.isCellSelected(r, c);
-        const kind = cell.kind || "empty";
-        const disp = cell.display_value ?? "";
-        const markHard = this.store.state.options.markHardvalues && cell.explain?.source === "override";
-        const ruleMark = this.cellMarks?.[cellR * this.colKeys.length + cellC];
 
-        const cls = ["ml-cell", kind];
-        if (isSel) cls.push("selected");
-        if (kind === "error") cls.push("error");
-        if (markHard) cls.push("hardnumber");
-        if (ruleMark && ruleMark !== "out") cls.push(`rule-${ruleMark}`);
-
-        const cellEl = el("div", { class: cls.join(" "), style: {
-          position: "absolute", left: x + "px", top: y + "px",
-          width: this.colW(c) + "px", height: METRICS.rowH + "px",
-          borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
-          display: "flex", alignItems: "center", padding: "0 4px", fontSize: "11px",
-          // Accounting alignment: the formatter pads non-negatives with a
-          // trailing space standing in for ")", which HTML collapses — replace
-          // it with real ")"-wide padding so digits line up with negatives.
-          paddingRight: (4 + (kind === "number" && disp.endsWith(" ") ? parenPadPx() : 0)) + "px",
-          // Engine '@'-channel paint takes precedence over the hardcoded-cell
-          // style (same order as lib_gui_elements/matrix_grid.py: engine_fill > fmt).
-          background: isSel ? COLORS.selBg : (cell.fill ?? (markHard ? COLORS.hardnumberBg : COLORS.cellBg)),
-          color: isSel ? COLORS.selFg : (cell.font_color ?? (kind === "error" ? COLORS.error : COLORS.cellFg)),
-          overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis", cursor: "pointer",
-          justifyContent: kind === "text" || kind === "error" ? "flex-start" : "flex-end",
-        } }, [disp]) as HTMLElement;
+        // Listeners attach to holes too: a hole→real in-place update must be
+        // interactive immediately, not after the next rebuild. Verified safe —
+        // selectCell/startEdit/commitEdit degrade correctly on an unfetched
+        // position (commitEdit falls back to positional applyInput).
+        const spec = this.cellSpec(r, c);
+        const cellEl = el("div", { class: spec.cls, style: spec.styles }, spec.text ? [spec.text] : []) as HTMLElement;
 
         // Hardnumber triangle
-        if (markHard) {
-          const tri = el("div", { style: {
+        let tri: HTMLElement | null = null;
+        if (spec.markHard) {
+          tri = el("div", { style: {
             position: "absolute", top: "0", right: "0", width: "0", height: "0",
             borderTop: `6px solid ${COLORS.hardnumberTri}`,
             borderLeft: "6px solid transparent",
-          } }, []);
+          } }, []) as HTMLElement;
           cellEl.appendChild(tri);
         }
 
-        cellEl.title = this.cellTitle(cell);
+        cellEl.title = spec.title;
         cellEl.addEventListener("mousedown", (e) => {
           e.preventDefault();
           if (e.button !== 0) {
@@ -1901,22 +2289,361 @@ export class MultilevelGrid {
         });
         cellEl.addEventListener("contextmenu", (e) => { e.preventDefault(); this.showContextMenu(e, "cell"); });
         layer.appendChild(cellEl);
-        this.selPaintCells.set(this.cellKey(r, c), { r, c, node: cellEl });
+        this.dataCellEls.set(this.cellKey(r, c), { r, c, node: cellEl, sig: this.computeInputSig(r, c), tri });
+  }
+
+  /** Complete paint spec for one real-position cell — the exact class string
+   *  and style dict appendDataCell emits (position/geometry included), so a
+   *  hole→real in-place update needs no second path. Covers the landed-cell
+   *  and sparse-hole branches; placeholder rows/cols never reach it (they are
+   *  never registered). Side-effect-free: missCellWarned stays in
+   *  appendDataCell, and paintScratch fields are copied out, never aliased. */
+  private cellSpec(r: number, c: number): { cls: string; styles: Record<string, any>; text: string; title: string; markHard: boolean; isReal: boolean } {
+    const cellR = this.cellRowMap[r];
+    const cellC = this.cellColMap[c];
+    const x = this.colOffsets[c] ?? 0;
+    const y = r * METRICS.rowH;
+    const isSel = this.isCellSelected(r, c);
+    const v = this.store.viewOf(this.gid);
+    const cell = cellR >= 0 && cellC >= 0 ? this.dtoAt(v, cellR, cellC) : undefined;
+    if (!cell) {
+      // Sparse-fill hole — selectable like a real cell, so a selected hole
+      // paints the same selected class + selBg/selFg a rebuild would show.
+      // plan-34 B1 (r5-F6): a hole whose data row is outside the fill run's
+      // coverage set is UNFETCHED — pending, not in-flight (no request has
+      // gone out for it). The pending tint is the coverage-derived dimmed
+      // hint; a demand fill lands the cells and clears it in place on the
+      // band's notify("cells") dirty-row repaint.
+      // plan-39 r27/F1: the band-chunked store mounts EMPTY — a slot on a
+      // cube still mid-hydration-storm gets the synthesized pending state
+      // (the … glyph + wash a pending DTO would show) so the grid reads
+      // "computing" before the first fill lands.
+      const cubePend = !!v && this.cubePending(v);
+      const pending = cubePend || this.store.isDataRowUnfetched(v?.viewId ?? "", cellR);
+      const baseCls = cubePend ? "ml-cell pending" : pending ? "ml-cell empty pending" : "ml-cell empty";
+      return {
+        cls: isSel ? baseCls + " selected" : baseCls,
+        styles: {
+          position: "absolute", left: x + "px", top: y + "px",
+          width: this.colW(c) + "px", height: METRICS.rowH + "px",
+          borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
+          background: isSel ? COLORS.selBg : pending ? "var(--ml-pending-bg)" : COLORS.cellBg,
+          color: isSel ? COLORS.selFg : cubePend ? "var(--text-muted)" : COLORS.cellFg,
+        },
+        text: cubePend ? "…" : "", title: "", markHard: false, isReal: false,
+      };
+    }
+    // plan-39 r5/F3 belt-and-braces: raw tagged maps can reach the grid on
+    // the VsCode path (_type set, kind absent) — and a mistranslating
+    // session can leave kind:"empty" on a pending cell. Pending wins over
+    // both; the session layer's own fix is additive-first-position.
+    const kind = (cell as any)._type === "pending" ? "pending" : (cell.kind || "empty");
+    // plan-25 D4: paint-visible channels resolve through the decorator
+    // registry (xfId → FormatTable, legacy string props as fallback).
+    const paint = paintCell(cell, this.paintCtx(), this.paintScratch);
+    // A pending cell carries no value — the faint … glyph is the "computing"
+    // hint (a-12: never colour alone; the cell stays selectable/editable).
+    const disp = kind === "pending" ? "…" : (paint.text ?? "");
+    const markHard = this.store.state.options.markHardvalues && cell.explain?.source === "override";
+    const ruleMark = this.cellMarks?.[cellR * this.colTotalN + cellC];
+
+    const cls = ["ml-cell", kind];
+    if (isSel) cls.push("selected");
+    if (kind === "error") cls.push("error");
+    if (markHard) cls.push("hardnumber");
+    if (ruleMark && ruleMark !== "out") cls.push(`rule-${ruleMark}`);
+    if (cell.provisional) cls.push("provisional");
+
+    return {
+      cls: cls.join(" "),
+      styles: {
+        position: "absolute", left: x + "px", top: y + "px",
+        width: this.colW(c) + "px", height: METRICS.rowH + "px",
+        borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
+        display: "flex", alignItems: "center", padding: "0 4px", fontSize: "11px",
+        // Accounting alignment: the formatter pads non-negatives with a
+        // trailing space standing in for ")", which HTML collapses — replace
+        // it with real ")"-wide padding so digits line up with negatives.
+        paddingRight: (4 + (kind === "number" && disp.endsWith(" ") ? parenPadPx() : 0)) + "px",
+        // Engine '@'-channel paint takes precedence over the hardcoded-cell
+        // style (same order as lib_gui_elements/matrix_grid.py: engine_fill > fmt).
+        // plan-34 D: the provisional wash is the quiet "refreshing" hint —
+        // below paint.background/markHard (a stored hardnumber stays yellow),
+        // below selection, above plain cellBg, and distinct from the grey
+        // unfetched wash (these ARE values — last-known, possibly stale).
+        // plan-39 E5: pending rides the same --ml-pending-bg wash as an
+        // unfetched hole (both mean "no value here yet") — the … glyph
+        // carries the "computing" distinction.
+        background: isSel ? COLORS.selBg : (paint.background ?? (kind === "pending" ? "var(--ml-pending-bg)" : markHard ? COLORS.hardnumberBg : cell.provisional ? "var(--ml-provisional-bg)" : COLORS.cellBg)),
+        color: isSel ? COLORS.selFg : (paint.color ?? (kind === "error" ? COLORS.error : kind === "pending" ? "var(--text-muted)" : COLORS.cellFg)),
+        overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis", cursor: "pointer",
+        justifyContent: kind === "text" || kind === "error" ? "flex-start" : "flex-end",
+      },
+      text: disp,
+      title: cell.provisional ? `${this.cellTitle(cell)}\nlast saved value — refreshing…`
+        : kind === "pending" ? `${this.cellTitle(cell)}\npending — the engine is still computing this cell`
+        : this.cellTitle(cell),
+      markHard,
+      isReal: true,
+    };
+  }
+
+  /** Input tuple a node's paint was computed from — updateDataCells compares
+   *  element-wise and recomputes the spec only on a mismatch (~15 compares
+   *  per node vs a full paintCell+format per cell per scan).
+   *  The sig tuple must cover every field any registered painter reads — a
+   *  painter reading a field not in the tuple repaints stale. */
+  private computeInputSig(r: number, c: number): unknown[] {
+    const cellR = this.cellRowMap[r], cellC = this.cellColMap[c];
+    const v = this.store.viewOf(this.gid);
+    const cell = cellR >= 0 && cellC >= 0 ? this.dtoAt(v, cellR, cellC) : undefined;
+    const sig: unknown[] = [
+      cell, cell?.display_value, cell?.xfId, cell?.kind, cell?.value, cell?.explain,
+      // plan-39: _type carries the pending state on raw tagged maps; the
+      // synthesized-cube flag flips a hole's paint when the storm drains.
+      (cell as any)?._type, !!v && this.cubePending(v),
+      this.isCellSelected(r, c),
+      this.cellMarks?.[cellR * this.colTotalN + cellC],
+      this.store.formatTable.saturated,
+    ];
+    // The six @-channel string fields — under table.saturated mergeChannels
+    // writes them directly without xfId (and without display_value when no
+    // format channel changed), so they must each be in the tuple.
+    for (const ch of GRID_PAINT_CHANNELS) sig.push(cell?.[ch as keyof CellDTO]);
+    return sig;
+  }
+
+  /** notify("cells") in-place repaint: only the mounted store's band slots
+   *  mutated — structure (axes), format table, view identity unchanged; any
+   *  swap falls back to a full refresh. Never bumps dataLayerGen — the rAF
+   *  backfill keeps running and reads newly-landed values on its own. Fully
+   *  synchronous: it runs inside notify()'s listener loop, an await would
+   *  let the next notify observe half-applied state. */
+  private updateDataCells() {
+    const v = this.store.viewOf(this.gid);
+    if (!v || !v.cells ||
+        this.renderedFor !== v.cells ||
+        this.renderedTable !== this.store.formatTable ||
+        this.rowAxisRaw !== (v.rowAxis ?? (v as any).rowKeys) || this.colAxisRaw !== (v.colAxis ?? (v as any).colKeys) ||
+        !this.selDataLayer || !this.selDataLayer.isConnected ||
+        (this.dataCellEls.size === 0 && this.cellStoreSize(this.cells) > 0)) {
+      this.refresh();
+      return;
+    }
+    // Belt: selection feeds cellSpec — resync like updateSelectionPaint in
+    // case a caller changed it without a "selection" notify.
+    this.selRow = v.selectedRow;
+    this.selCol = v.selectedCol;
+    this.selMode = v.selMode;
+    this.selIndices = v.selIndices;
+    this.anchorRow = v.anchorRow;
+    this.anchorCol = v.anchorCol;
+
+    // Band-fill hint: scope the sig scan to the cells-rows the fill just
+    // mutated — a full-view scan per band dominated the inter-band gap on
+    // wide grids. Consumed here; absent = rescan all.
+    const dirty = v.cellsDirtyRows;
+    v.cellsDirtyRows = null;
+    // Cells in the live viewport repaint synchronously; off-viewport
+    // changes queue into pendingCellPaints — the rAF flush paints them
+    // across frames (overlapping the next band's engine RPC) and re-arms
+    // on scroll, so scrolled-to cells are correct within a frame.
+    const [vr0, vr1, vc0, vc1] = this.visibleCellRange();
+    let failed = 0;
+    for (const entry of this.dataCellEls.values()) {
+      if (dirty) {
+        const cr = this.cellRowMap[entry.r];
+        if (cr < dirty.lo || cr >= dirty.hi) continue;
+      }
+      try {
+        const sig = this.computeInputSig(entry.r, entry.c);
+        let same = sig.length === entry.sig.length;
+        if (same) for (let i = 0; i < sig.length; i++) if (sig[i] !== entry.sig[i]) { same = false; break; }
+        if (same) continue;
+        entry.sig = sig;
+        if (entry.r >= vr0 && entry.r <= vr1 && entry.c >= vc0 && entry.c <= vc1) {
+          this.paintDataCell(entry);
+        } else {
+          this.pendingCellPaints.add(entry);
+        }
+      } catch (e) {
+        // One corrupt DTO must not abort the scan mid-way and starve the
+        // remaining nodes — count and report once. Queued so the flush
+        // gets one retry (sig may already be updated — DOM lags).
+        this.pendingCellPaints.add(entry);
+        failed++;
       }
     }
+    if (failed) console.debug(`[updateDataCells] ${failed} cell(s) failed to repaint`);
+    this.armPendingPaintFlush();
+  }
 
-    // Current cell indicator (2px border)
-    if (this.selRow >= 0 && this.selCol >= 0 && this.selMode === "cell") {
-      const x = this.colOffsets[this.selCol] ?? 0;
-      const y = this.selRow * METRICS.rowH;
-      const indicator = el("div", { style: {
-        position: "absolute", left: (x - 1) + "px", top: (y - 1) + "px",
-        width: (this.colW(this.selCol) + 1) + "px", height: (METRICS.rowH + 1) + "px",
-        border: `2px solid ${COLORS.currentCell}`, pointerEvents: "none", zIndex: "1",
-      } }, []);
-      layer.appendChild(indicator);
-      this.selIndicatorEl = indicator;
+  /** DOM write for one registered cell — the shared body of the
+   *  updateDataCells visible pass and the pending-paint rAF flush. */
+  private paintDataCell(entry: { r: number; c: number; node: HTMLElement; sig: unknown[]; tri: HTMLElement | null }) {
+    const spec = this.cellSpec(entry.r, entry.c);
+    const node = entry.node;
+    node.className = spec.cls;
+    // Clear-then-assign — props absent from the new dict (cursor/flex/
+    // justifyContent on real→hole) must not linger.
+    node.style.cssText = "";
+    Object.assign(node.style, spec.styles);
+    node.textContent = spec.text;
+    node.title = spec.title;
+    if (entry.tri && !spec.markHard) { entry.tri.remove(); entry.tri = null; }
+    else if (!entry.tri && spec.markHard) {
+      entry.tri = el("div", { style: {
+        position: "absolute", top: "0", right: "0", width: "0", height: "0",
+        borderTop: `6px solid ${COLORS.hardnumberTri}`,
+        borderLeft: "6px solid transparent",
+      } }, []) as HTMLElement;
+      node.appendChild(entry.tri);
     }
+  }
+
+  /** Changed cells whose DOM write was deferred because they're outside
+   *  the viewport. entry.sig is already current — membership means the
+   *  node's paint lags it. */
+  private pendingCellPaints = new Set<{ r: number; c: number; node: HTMLElement; sig: unknown[]; tri: HTMLElement | null }>();
+  private pendingPaintArmed = false;
+  /** plan-34 B1: rAF gate on the scroll→demand-fill store callback — scroll
+   *  events fire at display rate, one viewport report per frame is enough. */
+  private demandScrollArmed = false;
+  /** plan-34 B2: (scrollTop, timestamp) ring buffer recorded here at the
+   *  scroll seam — the trajectory model's raw material. Reports carry the
+   *  derived velocity so the store never re-derives it. */
+  private scrollSamples: { top: number; t: number }[] = [];
+
+  /** One viewport report: offsets + client size + trajectory signal.
+   *  `jump` = the last sample's delta exceeded SCROLL_JUMP_SCREENS
+   *  screenfuls (scrollbar drag, PageUp/Down, Ctrl+Arrow, scrollToActiveCell
+   *  callers) → the model flushes and the store cancels now-wrong-direction
+   *  prefetch; `vel` = displacement across the sample window in px/ms (+down),
+   *  robust against a single jittered event. */
+  private scrollSample(scroll: HTMLElement): { top: number; left: number; clientHeight: number; vel: number; jump: boolean } {
+    const top = scroll.scrollTop;
+    const t = performance.now();
+    const last = this.scrollSamples[this.scrollSamples.length - 1];
+    const jump = !!last && Math.abs(top - last.top) > SCROLL_JUMP_SCREENS * (scroll.clientHeight || 1);
+    if (jump) this.scrollSamples.length = 0;
+    this.scrollSamples.push({ top, t });
+    if (this.scrollSamples.length > SCROLL_SAMPLE_MAX) this.scrollSamples.shift();
+    const s = this.scrollSamples;
+    const span = s.length >= 2 ? t - s[0].t : 0;
+    return {
+      top, left: scroll.scrollLeft, clientHeight: scroll.clientHeight,
+      vel: span > 0 ? (top - s[0].top) / span : 0, jump,
+    };
+  }
+
+  private armPendingPaintFlush() {
+    if (this.pendingPaintArmed || this.pendingCellPaints.size === 0) return;
+    this.pendingPaintArmed = true;
+    requestAnimationFrame(() => {
+      this.pendingPaintArmed = false;
+      this.flushPendingCellPaints();
+    });
+  }
+
+  // ---- plan-39 E8.5: header virtualization backfill ----
+  private queueHeader(axis: "row" | "col", i: number) {
+    const k = `${axis}:${i}`;
+    if (this.headerQueued.has(k)) return;
+    this.headerQueued.add(k);
+    this.headerQueue.push({ axis, i });
+  }
+  private armHeaderFlush() {
+    if (this.headerFlushArmed || !this.headerQueue.length) return;
+    this.headerFlushArmed = true;
+    requestAnimationFrame(() => this.flushHeaderQueue());
+  }
+  /** rAF pass over queued headers — viewport-intersecting entries first
+   *  (a scroll must never leave a blank header strip while the backfill
+   *  trails), then off-window headers under a small frame budget. */
+  private flushHeaderQueue() {
+    this.headerFlushArmed = false;
+    if (!this.headerQueue.length) return;
+    const [vr0, vr1, vc0, vc1] = this.visibleCellRange();
+    const rest: { axis: "row" | "col"; i: number }[] = [];
+    for (const q of this.headerQueue) {
+      const inView = q.axis === "row" ? (q.i >= vr0 && q.i <= vr1) : (q.i >= vc0 && q.i <= vc1);
+      if (inView) this.paintQueuedHeader(q.axis, q.i); else rest.push(q);
+    }
+    let budget = 400;
+    while (budget-- > 0 && rest.length) {
+      const q = rest.shift()!;
+      this.paintQueuedHeader(q.axis, q.i);
+    }
+    this.headerQueue = rest;
+    if (this.headerQueue.length) this.armHeaderFlush();
+  }
+  private paintQueuedHeader(axis: "row" | "col", i: number) {
+    const layer = axis === "row" ? this.headerRowLayer : this.headerColLayer;
+    if (!layer || !layer.isConnected) return;
+    if (axis === "row") {
+      if (this.isOutline()) this.appendRowOutlineLabel(layer, i, this.rowHeaderWTotal());
+      else {
+        const xLeaf = this.rowLevelOffsets[this.rowBandLevels] ?? this.rowBandLevels * METRICS.rowHeaderW;
+        const leafIndent = Math.min(this.indentSumPx(this.rowBandLevels), Math.max(0, this.rowLevelW(this.rowBandLevels) - 28));
+        this.appendRowLeafHeader(layer, i, xLeaf, leafIndent);
+      }
+    } else {
+      this.appendColLeafHeader(layer, i, this.colBandLevels * METRICS.colHeaderH);
+    }
+  }
+
+  /** rAF pass over deferred repaints: the viewport's pending cells first
+   *  (always — a scroll must not leave stale paint), then off-screen
+   *  cells within a small frame budget — the rest stay queued so the
+   *  fill's main-thread cost stays off the band cadence. */
+  private flushPendingCellPaints() {
+    if (!this.selDataLayer || !this.selDataLayer.isConnected) {
+      this.pendingCellPaints.clear();
+      return;
+    }
+    const [vr0, vr1, vc0, vc1] = this.visibleCellRange();
+    let failed = 0;
+    for (const entry of this.pendingCellPaints) {
+      if (entry.r < vr0 || entry.r > vr1 || entry.c < vc0 || entry.c > vc1) continue;
+      // A throwing cell drops out of the queue — retrying it every frame
+      // would burn the rAF loop on one corrupt DTO.
+      try { this.paintDataCell(entry); } catch { failed++; }
+      this.pendingCellPaints.delete(entry);
+    }
+    const deadline = performance.now() + 4;
+    for (const entry of this.pendingCellPaints) {
+      if (performance.now() > deadline) break;
+      try { this.paintDataCell(entry); } catch { failed++; }
+      this.pendingCellPaints.delete(entry);
+    }
+    if (failed) console.debug(`[flushPendingCellPaints] ${failed} cell(s) failed to repaint`);
+    if (this.pendingCellPaints.size) this.armPendingPaintFlush();
+  }
+
+  private visibleCellRange(): [number, number, number, number] {
+    const rows = this.rows.length, cols = this.cols.length;
+    if (!rows || !cols) return [0, -1, 0, -1];
+    // The grid DOM is being rebuilt — the *previous* scroll element still
+    // carries the live scroll offsets and viewport size.
+    const scroll = this.root.querySelector(".ml-grid-scroll") as HTMLElement | null;
+    const rowH = METRICS.rowH;
+    let top = 0, left = 0, h = 40 * rowH, w = 1600;
+    if (scroll) {
+      const rect = scroll.getBoundingClientRect();
+      top = scroll.scrollTop; left = scroll.scrollLeft;
+      if (rect.height > 0) h = rect.height;
+      if (rect.width > 0) w = rect.width;
+    }
+    const PAD = 4;
+    const r0 = Math.max(0, Math.floor(top / rowH) - PAD);
+    const r1 = Math.min(rows - 1, Math.ceil((top + h) / rowH) + PAD);
+    const offs = this.colOffsets;
+    let c0 = 0, c1 = cols - 1;
+    while (c0 < cols - 1 && (offs[c0 + 1] ?? Infinity) <= left) c0++;
+    c0 = Math.max(0, c0 - PAD);
+    while (c1 > c0 && (offs[c1] ?? Infinity) > left + w) c1--;
+    c1 = Math.min(cols - 1, c1 + PAD);
+    return [r0, r1, c0, c1];
   }
 
   private updateViewport(canvas: HTMLElement) {
@@ -1966,7 +2693,7 @@ export class MultilevelGrid {
     this.anchorRow = v.anchorRow;
     this.anchorCol = v.anchorCol;
 
-    for (const { r, c, node } of this.selPaintCells.values()) {
+    for (const { r, c, node } of this.dataCellEls.values()) {
       const want = this.isCellSelected(r, c);
       if (node.classList.contains("selected") === want) continue;
       node.classList.toggle("selected", want);
@@ -1974,11 +2701,10 @@ export class MultilevelGrid {
         node.style.background = COLORS.selBg;
         node.style.color = COLORS.selFg;
       } else {
-        const cr = this.cellRowMap[r], cc = this.cellColMap[c];
-        const cell = cr >= 0 && cc >= 0 ? this.cells?.[cr * this.colKeys.length + cc] : undefined;
-        const markHard = this.store.state.options.markHardvalues && cell?.explain?.source === "override";
-        node.style.background = cell?.fill ?? (markHard ? COLORS.hardnumberBg : COLORS.cellBg);
-        node.style.color = cell?.font_color ?? (cell?.kind === "error" ? COLORS.error : COLORS.cellFg);
+        const spec = this.cellSpec(r, c);
+        node.className = spec.cls;
+        node.style.background = spec.styles.background;
+        node.style.color = spec.styles.color;
       }
     }
     for (const [r, node] of this.selPaintRowHeaders) {
@@ -3012,7 +3738,7 @@ export class MultilevelGrid {
     const cellR = this.cellRowMap[r];
     const cellC = this.cellColMap[c];
     if (cellR < 0 || cellC < 0) return;
-    const cell = this.cells[cellR * this.colKeys.length + cellC];
+    const cell = this.dtoAt(v, cellR, cellC);
     const curVal = cell?.display_value ?? (cell?.value != null ? String(cell.value) : "");
     const scroll = this.gridMount?.querySelector(".ml-grid-scroll") as HTMLElement;
     if (!scroll) return;

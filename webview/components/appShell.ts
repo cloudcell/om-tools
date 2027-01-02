@@ -1,7 +1,7 @@
 import { Store, AppState, SET_RULE_PLACEHOLDER, ruleBarText, DEFAULT_LAYOUT } from "../state";
 import { DEFAULT_DOCK, FEEDBACK_URL, LINKS, unitGid, unitOfPanel, unitOfViews, unitPanel, type DockLayout, type DockPanelId, type DockZoneId, type PaneUnit, type ToolPaneState, type UiLayout, type UiTheme, type WorkspaceAreaNode } from "../../shared/messages";
 import { parseSession, type SessionDescriptor } from "../../shared/session";
-import { makeBundle, BUNDLE_MODEL_MEMBER, BUNDLE_EXT } from "../../shared/omz";
+import { makeBundle, makeBundleStream, BUNDLE_MODEL_MEMBER, BUNDLE_EXT } from "../../shared/omz";
 import { applyTheme, currentTheme } from "../theme";
 import { el, clear, ICONS, NOT_IN_MVP_TITLE } from "../dom";
 import { materialIconSvg as msym, brandIconSvg, type MaterialIcon } from "../menuIcons";
@@ -39,6 +39,32 @@ interface MenuItem { label?: string; icon?: string; sep?: boolean; disabled?: bo
 function timestamp(d = new Date()): string {
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+/** buildBundleBytes result: `stream` (chunked path — a FACTORY so the
+ *  retained-handle retry can re-iterate) or materialized `bytes` (fallback).
+ *  `epoch` is the serialize's capture-time workspace_epoch (null on engines
+ *  without it). */
+interface BuiltBundle {
+  suggested: string;
+  epoch: number | null;
+  bytes?: Uint8Array;
+  stream?: () => AsyncGenerator<Uint8Array>;
+}
+
+/** {cube_id: base64} wire shape → {cube_id: bytes} for makeBundle —
+ *  binary members can't ride the JSON message boundary. */
+function b64ChunkMap(b64map: Record<string, string> | null | undefined): Record<string, Uint8Array> | null {
+  if (!b64map) return null;
+  const out: Record<string, Uint8Array> = {};
+  for (const [cube, b64] of Object.entries(b64map)) {
+    if (!b64) continue;
+    const bin = atob(b64);
+    const u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    out[cube] = u8;
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 /** Panel limits, px (T-045). The grid keeps at least GRID_MIN_HEIGHT under a tall bottom panel
@@ -288,6 +314,14 @@ export class AppShell {
       }
       return s.activeView?.viewId === viewId ? this.matrixGrid.scrollOffsets() : null;
     };
+    // plan-26: engine/capability state is per-workspace — a load or runtime
+    // swap re-probes slice serialization and drops the retained bundle
+    // destination (a different workspace must not silently reuse it).
+    store.onUiEvent((name) => {
+      if (name !== "workspace-reset") return;
+      this.slicesCapable = true;
+      this.bundleTarget = null;
+    });
   }
   private perf: PerformanceWatch | null = null;
   private matrixGrid = new MultilevelGrid(this.store);
@@ -296,6 +330,15 @@ export class AppShell {
   private actions: ModelActions;
   private bodyEl: HTMLElement | null = null;
   private bodyDispose: (() => void) | null = null;
+  /** plan-26 S1: false once the engine has failed serializeWorkspaceSlices —
+   *  bundle saves then take the monolithic serialize path for the session.
+   *  Re-probed on workspace-reset (a different engine may have it). */
+  private slicesCapable = true;
+  /** plan-26 S3: the .omz destination of the last successful bundle save —
+   *  client mirror of the host's saveKey retention. Repeat saves reuse it
+   *  silently; the S2 no-op gate's "same target" half keys off it; cleared
+   *  on workspace-reset so a different workspace never inherits the path. */
+  private bundleTarget: string | null = null;
 
   render(): HTMLElement {
     const app = el("div", { id: "app" });
@@ -686,8 +729,7 @@ export class AppShell {
    *  preserveDocumentTitle (web): keep index.html's SEO title — on the web host `setTitle` ALSO lands on
    *  document.title (om-web-backend honors the request that way), so both writes must be skipped here. */
   private updateTitle() {
-    const s = this.store.state;
-    const title = `OM Core: ${s.dirty ? "*" : ""}${this.store.fileName()}`;
+    const title = `OM Core: ${this.store.dirtyNow ? "*" : ""}${this.store.fileName()}`;
     if (title === this.lastTitle) return;
     this.lastTitle = title;
     if (this.opts.preserveDocumentTitle) return;
@@ -1211,7 +1253,7 @@ export class AppShell {
         ? this.store.cellAtVisual(v, v.selectedRow, v.selectedCol) : undefined;
       const hr = v ? this.store.dataRowIndex(v, v.selectedRow) : -1;
       const hc = v ? this.store.dataColIndex(v, v.selectedCol) : -1;
-      nameBox.textContent = v && cell ? `${v.rowHeaders[hr] || ""} / ${v.colHeaders[hc] || ""}` : "—";
+      nameBox.textContent = v && cell ? `${v.rowHeaders.get(hr) || ""} / ${v.colHeaders.get(hc) || ""}` : "—";
       shown = ruleBarText(cell);
       if (document.activeElement !== input) input.value = shown;
     };
@@ -1242,7 +1284,7 @@ export class AppShell {
   /** Qt `_check_unsaved_changes`: Save / Discard / Cancel, Save is the default. After Save the action goes on
    *  only if the file was actually saved (the dialog was not cancelled and the save did not fail). */
   private async confirmDirty(fn: () => void | Promise<void>) {
-    if (this.store.state.dirty) {
+    if (this.store.dirtyNow) {
       const choice = await choiceDialog("Unsaved Changes", "The current workspace has unsaved changes. Do you want to save them?", [
         { label: "Discard", value: "discard", kind: "destructive" },
         { label: "Cancel", value: "cancel" },
@@ -1346,35 +1388,118 @@ export class AppShell {
       await alertDialog("Saved to Downloads", "Your browser doesn't support choosing a save location — the session was downloaded to your default Downloads folder.");
   }
 
-  /** Save the current model + session as one .omz zip — the single self-contained
-   *  share artifact. The model is serialized live from the engine (so unsaved edits
-   *  ride along); the session's model source becomes the bundle's own member. */
-  private async bundleBytes(): Promise<{ suggested: string; bytes: Uint8Array } | null> {
-    const snap = await this.store.api.serializeWorkspace().catch(() => null);
-    if (!snap?.json) {
-      await alertDialog("Save Workspace", "This engine cannot serialize the workspace — bundles need an engine that supports it.");
-      return null;
+  /** One bundle pipeline for File → Save (.omz) and the Share download
+   *  (plan-26 r11-F1 — both used to run the full serialize→zip→write chain
+   *  separately): serialize the model live (unsaved edits ride along), then
+   *  session + viewprefs + tombstones + derived chunks → zip. `sessionOverride`
+   *  (Share's regenerated descriptor) replaces the captured session; its
+   *  model source always becomes the bundle's own member.
+   *
+   *  Returns the suggested file name, the capture-time `workspace_epoch`
+   *  (null on engines without it — the S2 gate stays off), and EITHER a
+   *  `stream` factory for the chunked write path or materialized `bytes` for
+   *  the fallback. The stream path exists when the engine answers
+   *  serializeWorkspaceSlices — the model member then never materializes
+   *  as one string/buffer on this thread. */
+  private async buildBundleBytes(sessionOverride?: SessionDescriptor): Promise<BuiltBundle | null> {
+    const includeDerived = this.store.state.options.omzIncludeDerivedValues;
+    let slices: Uint8Array[] | null = null;
+    let modelText: string | null = null;
+    let epoch: number | null = null;
+    let chunkRefs: any = null;
+    if (this.slicesCapable) {
+      const s = await this.store.api.serializeWorkspaceSlices(includeDerived).catch(() => null);
+      // An empty slice list can't be a model (model.json is never 0 bytes)
+      // — a contract violation takes the monolithic path, not a bad bundle.
+      if (s && s.slices.length) { slices = s.slices; epoch = s.epoch; chunkRefs = s.chunk_refs ?? null; }
+      else this.slicesCapable = false;
     }
-    const session = this.store.captureSession(currentTheme());
+    if (!slices) {
+      const snap = await this.store.api.serializeWorkspace(includeDerived).catch(() => null);
+      if (!snap?.json) {
+        await alertDialog("Save Bundle", "This engine cannot serialize the workspace — bundles need an engine that supports it.");
+        return null;
+      }
+      modelText = snap.json;
+      epoch = typeof (snap as any)?.epoch === "number" ? (snap as any).epoch
+        : typeof (snap as any)?.workspace_epoch === "number" ? (snap as any).workspace_epoch : null;
+      chunkRefs = (snap as any)?.chunk_refs ?? null;
+    }
+    const session = sessionOverride ?? this.store.captureSession(currentTheme());
     session.model = { bundle: BUNDLE_MODEL_MEMBER };
+    const sessionJson = JSON.stringify(session, null, 2);
     const vp = this.store.captureViewPrefs();
+    const vpJson = vp ? JSON.stringify(vp) : null;
     const tmb = await this.store.api.serializeTombstones();
     const tmbJson = tmb?.tombstones?.length ? JSON.stringify({ tombstones: tmb.tombstones }) : null;
-    const bytes = await makeBundle(new TextEncoder().encode(snap.json), JSON.stringify(session, null, 2), vp ? JSON.stringify(vp) : null, tmbJson);
+    // plan-20: derived_values/<cube>.bin members carry the persisted
+    // computed values — absent on old engines (load stays cold) or
+    // when the user opts out in Tools → Options.
+    // r8-F1: pin the pull to the manifest/epoch captured with the model
+    // member — a chunk pulled from a newer epoch aborts, never mixes.
+    const dc = includeDerived ? await this.store.api.serializeDerivedChunks({ chunk_refs: chunkRefs, epoch }) : null;
+    const derivedChunks = b64ChunkMap(dc?.derived_chunks);
     // Workspace bundles always default to OM_Workspace_<ts>.omz — a fixed
     // name collides on every save and a model-derived name misdescribes
     // the bundle (model + session, not the model file).
     const suggested = `OM_Workspace_${timestamp()}${BUNDLE_EXT}`;
-    return { suggested, bytes };
+    if (slices) {
+      const s = slices;
+      return { suggested, epoch, stream: () => makeBundleStream(s, sessionJson, vpJson, tmbJson, derivedChunks) };
+    }
+    const bytes = await makeBundle(new TextEncoder().encode(modelText!), sessionJson, vpJson, tmbJson, derivedChunks);
+    return { suggested, epoch, bytes };
+  }
+
+  /** Shared bundle write leg: chunked openWrite/writeChunk/closeWrite when
+   *  the host has it (the stream factory keeps the bundle out of memory),
+   *  else the one-shot base64 save. `saveKey` drives host-side handle
+   *  retention; `repick` forces the picker (no remembered destination). */
+  private async writeBundle(b: BuiltBundle, suggestedName: string, saveKey?: string, repick = false) {
+    return b.stream
+      ? this.store.api.saveBinaryFileStream(suggestedName, b.stream, { filters: { "OM Bundle": ["omz"] }, saveKey, repick }).catch(() => null)
+      : this.store.api.saveBinaryFile(suggestedName, b.bytes!).catch(() => null);
   }
 
   private async saveWorkspaceBundle() {
-    const b = await this.bundleBytes();
-    if (!b) return;
-    const res = await this.store.api.saveBinaryFile(b.suggested, b.bytes).catch(() => null);
-    if (res?.downloaded)
-      await alertDialog("Saved to Downloads", "Your browser doesn't support choosing a save location — the bundle was downloaded to your default Downloads folder.");
-    if (res) this.store.emitUiEvent("bundle-saved");
+    // S5: pending saves coalesce — a second File → Save while one streams
+    // collapses instead of interleaving two writes at the same temp path.
+    if (this.store.saveBusy) return;
+    void this.store.enqueueSave(async () => {
+      // S2 no-op gate: same engine epoch as the last successful save AND a
+      // retained destination — the file already holds these exact bytes, so
+      // re-serializing is pure cost (SolidWorks: no-op saves must be free).
+      if (this.store.epochGateHit(this.bundleTarget != null)) { this.store.noteSaved(); return; }
+      // "Saving…" must light BEFORE the serialize — the encode + chunk
+      // pulls are the long pole, not the write.
+      this.store.set({ saving: true });
+      try {
+        const b = await this.buildBundleBytes();
+        if (!b) return;
+        // Retention: reuse the host's remembered target only while the
+        // client also remembers one — after a workspace load a stale
+        // retention must not silently redirect the write, so no client-side
+        // target means a fresh pick.
+        const res = await this.writeBundle(b, b.suggested, "workspace-bundle", this.bundleTarget == null);
+        if (!res) return;                        // silent failure
+        // Download fallback persisted the bytes too — mark saved, but a
+        // Downloads copy is not a retained destination for the next save.
+        if (res.downloaded) {
+          await alertDialog("Saved to Downloads", "Your browser doesn't support choosing a save location — the bundle was downloaded to your default Downloads folder.");
+          this.store.noteSaved(b.epoch);
+          this.store.emitUiEvent("bundle-saved");
+          return;
+        }
+        if (res.path === null) return;           // picker cancelled
+        this.bundleTarget = res.path;
+        // The ● bug fix (plan-26 r9-F3): bundle saves never cleared the
+        // dirty marker — noteSaved records the epoch AND clears it.
+        this.store.noteSaved(b.epoch);
+        this.store.emitUiEvent("bundle-saved");
+      } finally {
+        this.store.set({ saving: false });
+      }
+    }).catch(() => {});
   }
 
   /** File → Share Session… (web build only — the menu item is gated on
@@ -1401,20 +1526,19 @@ export class AppShell {
       onDownload: async (json) => {
         // The self-host artifact is an .omz — the session's model pointer becomes
         // the bundle's own member, so the uploaded file needs nothing beside it.
-        const snap = await this.store.api.serializeWorkspace().catch(() => null);
-        if (!snap?.json) {
-          await alertDialog("Share", "This engine cannot serialize the workspace — bundles need an engine that supports it.");
-          return;
-        }
+        // Shares the save pipeline's buildBundleBytes (plan-26 r11-F1) — the
+        // dialog's regenerated descriptor carries the public model URL.
         const s = JSON.parse(json) as SessionDescriptor;
-        s.model = { bundle: BUNDLE_MODEL_MEMBER };
-        const vp = this.store.captureViewPrefs();
-        const tmb = await this.store.api.serializeTombstones();
-        const tmbJson = tmb?.tombstones?.length ? JSON.stringify({ tombstones: tmb.tombstones }) : null;
-        const bytes = await makeBundle(new TextEncoder().encode(snap.json), JSON.stringify(s, null, 2), vp ? JSON.stringify(vp) : null, tmbJson);
-        const res = await this.store.api.saveBinaryFile(suggested.replace(/\.omsession\.json$/i, "") + BUNDLE_EXT, bytes).catch(() => null);
-        if (res?.downloaded)
-          await alertDialog("Saved to Downloads", "Your browser doesn't support choosing a save location — the bundle was downloaded to your default Downloads folder.");
+        this.store.set({ saving: true });
+        try {
+          const b = await this.buildBundleBytes(s);
+          if (!b) return;
+          const res = await this.writeBundle(b, suggested.replace(/\.omsession\.json$/i, "") + BUNDLE_EXT);
+          if (res?.downloaded)
+            await alertDialog("Saved to Downloads", "Your browser doesn't support choosing a save location — the bundle was downloaded to your default Downloads folder.");
+        } finally {
+          this.store.set({ saving: false });
+        }
       },
       onDownloadSession: (json) => this.writeSessionJson(json),
     });
@@ -1535,18 +1659,18 @@ export class AppShell {
       dimId = v.rowDimIds[v.rowDimIds.length - 1];
       for (const i of [...(v.selIndices as Set<number>)].sort((a, b) => a - b)) {
         const dr = this.store.dataRowIndex(v, i);
-        if (dr < 0 || dr >= v.rowKeys.length) { dimId = null; break; }
-        const key = v.rowKeys[dr];
-        if (!key.length) { dimId = null; break; }
+        if (dr < 0 || dr >= v.rowTotal) { dimId = null; break; }
+        const key = this.store.rowKeyAt(v, dr);
+        if (!key?.length) { dimId = null; break; }
         itemIds.push(key[key.length - 1]);
       }
     } else if (v && v.selMode === "col" && v.colDimIds.length) {
       dimId = v.colDimIds[v.colDimIds.length - 1];
       for (const i of [...(v.selIndices as Set<number>)].sort((a, b) => a - b)) {
         const dc = this.store.dataColIndex(v, i);
-        if (dc < 0 || dc >= v.colKeys.length) { dimId = null; break; }
-        const key = v.colKeys[dc];
-        if (!key.length) { dimId = null; break; }
+        if (dc < 0 || dc >= v.colTotal) { dimId = null; break; }
+        const key = this.store.colKeyAt(v, dc);
+        if (!key?.length) { dimId = null; break; }
         itemIds.push(key[key.length - 1]);
       }
     }

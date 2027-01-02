@@ -42,7 +42,7 @@ export class FormatToolbox {
     this.store.api.setProperty("selection", property, value).then(() => {
       const v = this.store.state.activeView;
       if (v) this.store.loadView(v.viewId);
-    }).catch((e) => console.error("format", e));
+    }).catch((e) => console.error("[formatToolbox] format failed", e));
   }
 
   private renderBackground(c: HTMLElement) {

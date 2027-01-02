@@ -5,8 +5,14 @@
  */
 import { Store } from "../webview/state";
 
-// Minimal shims: state.ts touches DOM only in dialogs/setOptions paths.
-(globalThis as any).document ??= { dispatchEvent() {}, createElement: () => ({}) };
+// Minimal shims: state.ts touches DOM only in dialogs/setOptions paths —
+// documentElement for applyMarkColors (runs in the Store constructor).
+(globalThis as any).document ??= {
+  documentElement: { style: { setProperty() {}, removeProperty() {} } },
+  body: { appendChild() {}, removeChild() {} },
+  dispatchEvent() { return true; },
+  createElement: () => ({ style: {}, appendChild() {}, remove() {} }),
+};
 (globalThis as any).CustomEvent ??= class CustomEvent { constructor(public type: string, public init?: any) {} };
 
 let pass = 0, fail = 0;
@@ -25,6 +31,9 @@ async function main() {
     viewList: async () => ({ views: [] }),
     workspaceSummary: async () => ({}),
     dimensionDetail: async () => ({ id: "d1", name: "FM Scenario", items: dimItems.map((i) => ({ ...i })), outline: [] }),
+    diagnosticsDependencyTrackingState: async () => null,
+    calculationModeState: async () => null,
+    undoState: async () => ({ can_undo: false, can_redo: false }),
   };
   const tick = () => new Promise((r) => setTimeout(r, 0));
 

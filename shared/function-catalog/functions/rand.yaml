@@ -1,10 +1,14 @@
 name: RAND
-summary: Random number in [0, 1). Draws from the engine's PRNG stream — see SEED for reproducible sequences.
-syntax: RAND()
-arguments: []
+summary: Random number in [0, 1). Pass a seed for a reproducible draw — deterministic per call site and identical across engines.
+syntax: RAND([seed])
+arguments:
+  - name: seed
+    type: any
+    required: false
+    description: Optional seed — a number or text string pins the draw to a deterministic value for that call site (audit-friendly reproducibility). Blank, 0, or "" falls back to the unseeded PRNG stream (classic Excel behavior).
 returns:
   type: number
-  description: Pseudo-random value in [0, 1); volatile.
+  description: Pseudo-random value in [0, 1); volatile unless seeded.
 classification:
   om:
     operation: compute

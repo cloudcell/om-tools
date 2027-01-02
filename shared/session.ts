@@ -65,7 +65,10 @@ export interface SessionViewSel {
   col?: number;
   anchorRow?: number;
   anchorCol?: number;
-  indices?: number[];
+  /** Mode-shaped selection indices — row/col modes carry leaf positions
+   *  (numbers); cell mode carries "r,c" visual keys (strings — plan-39 E6:
+   *  the grids' cellKey convention, survives the round-trip verbatim). */
+  indices?: (number | string)[];
 }
 
 export interface SessionViewState {

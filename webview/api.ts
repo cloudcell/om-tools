@@ -1,6 +1,6 @@
 import { Transport } from "./transport";
 import { timed } from "./rpcStats";
-import type { FsListResult, PickFileParams, UiState } from "../shared/messages";
+import type { FsListResult, PickFileParams, UiState, OpenWriteParams, OpenWriteResult, CloseWriteResult } from "../shared/messages";
 
 /** Typed OM Core API client. Wraps the query/command vocabulary exposed by the
  *  om-core runtime (see lib_command/core/query_service.py + bootstrap.py).
@@ -48,11 +48,35 @@ export interface CellDTO {
   /** `@`-channel format masks applied to display_value (om-core format_cell_value). */
   format_number?: string | null; format_text?: string | null;
   format_null?: string | null; format_error?: string | null;
+  /** plan-25 D4: interned-format id (u16) into the workspace FormatTable —
+   *  replaces the six per-cell string fields when the fmtrec pipeline merges
+   *  the cell's channels. 0 = default record. */
+  xfId?: number;
+  /** plan-34 D: the cell came from `view_pane_snapshot` (persisted last-known
+   *  values), not a live eval — paints the subtle "refreshing" tint until the
+   *  real pane/band overwrites the slot in place. */
+  provisional?: boolean;
 }
 export interface CellRangeDTO {
   view_id: string; cube_id: string;
   row_start: number; col_start: number; row_end: number; col_end: number;
   cells: CellDTO[]; row_keys: string[][]; col_keys: string[][];
+  /** plan-22 F1: present only when the request carried `channels` and the
+   *  session backend packs them — sparse `{ch: {viewportCellKey: value}}`
+   *  (non-null entries only). ABSENT (not null/empty) on backends that
+   *  ignore the param — loadView reads that as packing=false. */
+  channels?: Record<string, Record<string, any>>;
+  /** plan-25 D4 piece 2: the packed alternative to `channels` — emitted
+   *  only when the request carried `channels_rle: true` and the backend
+   *  understands it; never alongside `channels`. Per channel
+   *  `{palette: [distinct raw values], runs: [[palIdx | -1, runLen], ...]}`
+   *  over contiguous row-major band order (index = r*colKeys.length + c;
+   *  palIdx -1 = the cells the fat map would omit). */
+  channels_rle?: Record<string, { palette: any[]; runs: [number, number][] }>;
+  /** plan-25 D4 piece 3: live workspace publication counter — the
+   *  revision-keyed resolution cache's invalidation tag. null/absent =
+   *  the engine doesn't track revisions → caches always miss. */
+  eval_workspace_revision?: number | null;
 }
 export interface RuleDTO {
   id: string; cube_id: string; expression: string;
@@ -62,6 +86,14 @@ export interface WorkspaceRules { type: string; rules: RuleDTO[]; rule_order?: s
 export interface WorkspaceSummary {
   saved_default_view_id?: string | null;
   view_ids?: string[]; cube_ids?: string[]; dimension_ids?: string[];
+  /** plan-25 D4 piece 3: live workspace publication counter (null/absent
+   *  on engines without revision tracking → resolution caches always miss). */
+  eval_workspace_revision?: number | null;
+  /** plan-26 S2: monotonic save epoch — bumped on every mutation/undo/redo/
+   *  load, never reset in-process (unlike eval_workspace_revision, which is
+   *  non-monotonic across undo). Absent on engines predating it: the no-op
+   *  save gate and the epoch-driven dirty ● stay disabled. */
+  workspace_epoch?: number | null;
 }
 export interface SelectionStats { sum?: number; avg?: number; count?: number; [k: string]: any }
 
@@ -117,10 +149,112 @@ export class OmApi {
   }
   /** Same save flow for binary payloads (.omz bundles) — bytes travel base64. */
   saveBinaryFile(suggestedName: string, bytes: Uint8Array): Promise<{ path: string | null; downloaded?: boolean }> {
-    let bin = "";
-    for (let i = 0; i < bytes.length; i += 0x8000)
-      bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    return this.t.request("saveTextFile", { suggestedName, bytesB64: btoa(bin) });
+    return this.t.request("saveTextFile", { suggestedName, bytesB64: b64Encode(bytes) });
+  }
+
+  // ---- chunked writes (plan-26 S1/S5) ----
+
+  /** Chunked-write capability — probed on the first streamed save: a host
+   *  that predates the protocol answers `openWrite` with "unknown method"
+   *  and the session permanently takes the one-shot save path. null =
+   *  unprobed. */
+  private chunkedWrite: boolean | null = null;
+  get supportsChunkedWrite(): boolean | null { return this.chunkedWrite; }
+
+  /** plan-26 S1: model bytes in bounded slices + the `workspace_epoch`
+   *  captured atomically with the serialize (worker-side encode — the model
+   *  never becomes one giant string on this thread). null reply on engines
+   *  without the variant — callers fall back to `serializeWorkspace`.
+   *  Slices cross the transport base64 (the seam is JSON); decoded here. */
+  serializeWorkspaceSlices(includeDerived = true): Promise<{ slices: Uint8Array[]; epoch: number | null; chunk_refs?: any } | null> {
+    return this.t.request("query", { query_id: "serialize_workspace_slices", params: includeDerived ? {} : { include_derived: false } })
+      .then((res: any) => {
+        if (!res || !Array.isArray(res.slices)) return null;
+        const slices: Uint8Array[] = [];
+        for (const s of res.slices) { const b = chunkBytes(s); if (b.length) slices.push(b); }
+        return {
+          slices,
+          epoch: typeof res.epoch === "number" && Number.isFinite(res.epoch) ? res.epoch : null,
+          chunk_refs: res.chunk_refs,
+        };
+      })
+      .catch(() => null);
+  }
+
+  /** plan-26 S2: the engine's monotonic save epoch (u64). null on engines
+   *  without the field — the no-op save gate and the epoch-driven dirty ●
+   *  stay disabled, never gate against an absent counter. */
+  async workspaceEpoch(): Promise<number | null> {
+    const r = await this.t.request("query", { query_id: "workspace_epoch" }).catch(() => null);
+    const e = typeof r === "number" ? r : r?.workspace_epoch;
+    return typeof e === "number" && Number.isFinite(e) ? e : null;
+  }
+
+  /** Stream `chunks` to a host-chosen file: openWrite → writeChunk* →
+   *  closeWrite (the host commits temp+fsync+rename, so a crash mid-stream
+   *  can never leave a truncated target). `chunks` is a FACTORY — the
+   *  retained-handle re-pick retry re-iterates the source, which a consumed
+   *  generator cannot. `{path:null}` = the user cancelled the picker. */
+  async saveBinaryFileStream(suggestedName: string, chunks: () => Iterable<Uint8Array> | AsyncIterable<Uint8Array>, opts?: { filters?: Record<string, string[]>; saveKey?: string; repick?: boolean }): Promise<{ path: string | null; downloaded?: boolean } | null> {
+    return this.streamSave(suggestedName, chunks, { binary: true, filters: opts?.filters, saveKey: opts?.saveKey, repick: opts?.repick },
+      async () => this.saveBinaryFile(suggestedName, await concatChunks(chunks())));
+  }
+
+  /** Same streamed flow for text payloads — encoded once, chunked on write. */
+  async saveTextFileStream(suggestedName: string, text: string, opts?: { filters?: Record<string, string[]>; saveKey?: string; repick?: boolean }): Promise<{ path: string | null; downloaded?: boolean } | null> {
+    return this.streamSave(suggestedName, () => [new TextEncoder().encode(text)], { binary: false, filters: opts?.filters, saveKey: opts?.saveKey, repick: opts?.repick },
+      () => this.saveTextFile(suggestedName, text, opts?.filters));
+  }
+
+  /** Chunked save with capability probing + one retained-handle re-pick.
+   *  The fallback runs when the host proves it lacks the protocol. */
+  private async streamSave(suggestedName: string, chunks: () => Iterable<Uint8Array> | AsyncIterable<Uint8Array>,
+    opts: { binary: boolean; filters?: Record<string, string[]>; saveKey?: string; repick?: boolean },
+    fallback: () => Promise<{ path: string | null; downloaded?: boolean }>): Promise<{ path: string | null; downloaded?: boolean } | null> {
+    if (this.chunkedWrite === false) return fallback();
+    let repick = opts.repick === true;
+    for (;;) {
+      try {
+        const res = await this.streamWrite({ suggestedName, binary: opts.binary, filters: opts.filters, saveKey: opts.saveKey, repick }, chunks);
+        this.chunkedWrite = true;
+        return res;
+      } catch (e: any) {
+        if (isUnsupportedMethod(e)) { this.chunkedWrite = false; return fallback(); }
+        // A retained destination that fails mid-write may have moved —
+        // clear nothing client-side (the host drops the key); retry once
+        // with repick so the user chooses again instead of losing the save.
+        if (opts.saveKey && !repick) { repick = true; continue; }
+        throw e;
+      }
+    }
+  }
+
+  private async streamWrite(p: OpenWriteParams, chunks: () => Iterable<Uint8Array> | AsyncIterable<Uint8Array>): Promise<{ path: string | null }> {
+    const opened: OpenWriteResult = await this.t.request("openWrite", p as any);
+    if (!opened || opened.writeId == null) return { path: null };
+    const writeId = opened.writeId;
+    try {
+      // Coalesce the zip generator's small pieces (~header-sized) into
+      // bounded write RPCs — one message per yielded slice would be thousands.
+      let n = 0;
+      const parts: Uint8Array[] = [];
+      const flush = async () => {
+        if (!n) return;
+        await this.t.request("writeChunk", { writeId, chunk: b64Encode(concatAll(parts)) });
+        parts.length = 0; n = 0;
+      };
+      for await (const c of asAsyncChunks(chunks())) {
+        if (!c.length) continue;
+        parts.push(c); n += c.length;
+        if (n >= WRITE_CHUNK_BYTES) await flush();
+      }
+      await flush();
+      const closed: CloseWriteResult = await this.t.request("closeWrite", { writeId });
+      return { path: closed?.path ?? opened.path };
+    } catch (e) {
+      await this.t.request("abortWrite", { writeId }).catch(() => {});
+      throw e;
+    }
   }
   /** True in a real browser tab (native anchor navigation works); false in the VS Code webview. */
   get supportsNativeExternalLinks(): boolean { return this.t.supportsNativeExternalLinks; }
@@ -132,13 +266,66 @@ export class OmApi {
   viewList(): Promise<{ views: ViewSummary[] }> { return this.t.request("query", { query_id: "view_list" }); }
   dimensionDetail(dimId: string): Promise<DimDetail> { return this.t.request("query", { query_id: "dimension_detail", params: { dim_id: dimId } }); }
   cubeDetail(cubeId: string): Promise<any> { return this.t.request("query", { query_id: "cube_detail", params: { cube_id: cubeId } }); }
-  viewDetail(viewId: string): Promise<ViewDetail> { return this.t.request("query", { query_id: "view_detail", params: { view_id: viewId } }); }
-  viewRowKeys(viewId: string): Promise<{ keys: string[][] }> { return this.t.request("query", { query_id: "view_row_keys", params: { view_id: viewId } }); }
-  viewColKeys(viewId: string): Promise<{ keys: string[][] }> { return this.t.request("query", { query_id: "view_col_keys", params: { view_id: viewId } }); }
+  /** `quiet` keeps the backend's require_view off the loading bus (plan-22
+   *  F2); ignored by engines that don't know the param (kwargs.get). */
+  viewDetail(viewId: string, quiet = false): Promise<ViewDetail> { return this.t.request("query", { query_id: "view_detail", params: { view_id: viewId, quiet } }); }
+  /** plan-39 E9.2: optional [lo,hi) leaf range — ranged engines answer
+   *  `{keys: <slice>, total}` (the client never materializes the product);
+   *  older engines ignore the params and answer the full list. */
+  viewRowKeys(viewId: string, lo?: number, hi?: number): Promise<{ keys: string[][]; total?: number }> {
+    const params: Record<string, unknown> = { view_id: viewId };
+    if (lo !== undefined) params.lo = lo;
+    if (hi !== undefined) params.hi = hi;
+    return this.t.request("query", { query_id: "view_row_keys", params });
+  }
+  viewColKeys(viewId: string, lo?: number, hi?: number): Promise<{ keys: string[][]; total?: number }> {
+    const params: Record<string, unknown> = { view_id: viewId };
+    if (lo !== undefined) params.lo = lo;
+    if (hi !== undefined) params.hi = hi;
+    return this.t.request("query", { query_id: "view_col_keys", params });
+  }
   viewRowHeader(viewId: string, section: number): Promise<{ header: string }> { return this.t.request("query", { query_id: "view_row_header", params: { view_id: viewId, section } }); }
   viewColHeader(viewId: string, section: number): Promise<{ header: string }> { return this.t.request("query", { query_id: "view_col_header", params: { view_id: viewId, section } }); }
-  cellRange(viewId: string, rowKeys: string[][], colKeys: string[][]): Promise<CellRangeDTO> {
-    return this.t.request("query", { query_id: "cell_range", params: { view_id: viewId, row_keys: rowKeys, col_keys: colKeys } });
+  // Batched whole-axis variants — session layer resolves names client-side,
+  // one keys RPC instead of one per section. Old engines throw → callers
+  // fall back to the per-section queries.
+  // plan-34 B1 (F10): optional row_lo/row_hi / col_lo/col_hi bound the reply
+  // to a key-space range (default full axis — backward compatible); engines
+  // that predate the params ignore them and answer full-length, which
+  // callers detect by reply length and index by global position.
+  viewRowHeaders(viewId: string, rowLo?: number, rowHi?: number): Promise<{ headers: string[] }> {
+    return this.t.request("query", { query_id: "view_row_headers", params: { view_id: viewId, ...(rowLo != null ? { row_lo: rowLo } : {}), ...(rowHi != null ? { row_hi: rowHi } : {}) } });
+  }
+  viewColHeaders(viewId: string, colLo?: number, colHi?: number): Promise<{ headers: string[] }> {
+    return this.t.request("query", { query_id: "view_col_headers", params: { view_id: viewId, ...(colLo != null ? { col_lo: colLo } : {}), ...(colHi != null ? { col_hi: colHi } : {}) } });
+  }
+  /** plan-22 F1/F2 options: `channels` asks the session backend to pack each
+   *  @-channel probe into the same evaluate_cells (reply gains `channels`);
+   *  `quiet` keeps the call off the loading bus; `view_detail`/
+   *  `page_selections` are the caller-resolved metadata so the backend skips
+   *  its own require_view/page_selection fetches. All ignored by runtimes
+   *  that predate them (the reply then just lacks `channels`).
+   *  plan-25 D4 piece 2: `channels_rle` (with `channels`) asks for the
+   *  packed {palette,runs} encoding — reply gains `channels_rle` INSTEAD of
+   *  `channels`; backends that ignore it keep emitting `channels`. */
+  cellRange(viewId: string, rowKeys: string[][], colKeys: string[][],
+    opts?: { channels?: string[] | null; channels_rle?: boolean; quiet?: boolean; view_detail?: ViewDetail; page_selections?: Record<string, string> }): Promise<CellRangeDTO> {
+    return this.t.request("query", { query_id: "cell_range", params: { view_id: viewId, row_keys: rowKeys, col_keys: colKeys, ...(opts ?? {}) } });
+  }
+  /** plan-34 D warm-pane front: the view's PERSISTED last-known cells over a
+   *  key-space rect ([row_lo,row_hi) × [col_lo,col_hi)) — a stored read, never
+   *  an eval, so it answers well ahead of the pane's first evaluate_cells.
+   *  Reply is cell_range-shaped ({rk, ck, cells}, row-major) covering the
+   *  clamped range. null on engines without the query (they throw — the
+   *  front is a pure no-op) or an empty/unrecognized payload. */
+  viewPaneSnapshot(viewId: string, rowLo: number, rowHi: number, colLo: number, colHi: number,
+    opts?: { view_detail?: ViewDetail; page_selections?: Record<string, string> }): Promise<{ rk: string[][]; ck: string[][]; cells: CellDTO[] } | null> {
+    // view_detail/page_selections ride along so the backend builds DTOs with
+    // ZERO extra engine RPCs — without them its view_detail fetch queues
+    // behind the pane eval on the serial FIFO and the front lands late.
+    return this.t.request("query", { query_id: "view_pane_snapshot", params: { view_id: viewId, row_lo: rowLo, row_hi: rowHi, col_lo: colLo, col_hi: colHi, ...(opts ?? {}) } })
+      .then((r: any) => (r && Array.isArray(r.rk) && Array.isArray(r.ck) && Array.isArray(r.cells) && r.cells.length ? r : null))
+      .catch(() => null);
   }
   cellDetail(viewId: string, rowKey: string[], colKey: string[]): Promise<CellDTO> {
     return this.t.request("query", { query_id: "cell_detail", params: { view_id: viewId, row_key: rowKey, col_key: colKey } });
@@ -185,6 +372,12 @@ export class OmApi {
   }
   setViewAxes(viewId: string, rowDimId: string, colDimId: string) { return this.t.request("command", { command_id: "set_view_axes", params: { view_id: viewId, row_dimension_id: rowDimId, col_dimension_id: colDimId } }); }
   setPageItemId(viewId: string, dimId: string, itemId: string) { return this.t.request("command", { command_id: "set_page_item_id", params: { view_id: viewId, dim_id: dimId, item_id: itemId } }); }
+  /** User-transaction brackets (zig engine): nested mutations defer their
+   *  per-RPC commit work to tx_commit and undo as one burst. Engines without
+   *  the RPCs error on tx_begin — callers fall back to unwrapped applies. */
+  txBegin() { return this.t.request("command", { command_id: "tx_begin", params: {} }); }
+  txCommit() { return this.t.request("command", { command_id: "tx_commit", params: {} }); }
+  txRollback() { return this.t.request("command", { command_id: "tx_rollback", params: {} }); }
   /** Selected page item for ONE page dimension of a view. Runtime requires both ids;
    *  returns { type: "page_selection", view_id, dim_id, item_id: string | null }. */
   pageSelection(viewId: string, dimId: string): Promise<{ dim_id: string; item_id: string | null }> {
@@ -197,10 +390,21 @@ export class OmApi {
   saveWorkspace(path?: string) { return this.t.request("command", { command_id: "save_workspace", params: { path: path || null } }); }
   /** Engine-serialized workspace JSON — the same bytes save_workspace writes.
    *  Used to embed the live model into an .omz bundle without touching files. */
-  serializeWorkspace(): Promise<{ json: string }> { return this.t.request("query", { query_id: "serialize_workspace" }); }
+  serializeWorkspace(includeDerived = true): Promise<{ json: string }> { return this.t.request("query", { query_id: "serialize_workspace", params: includeDerived ? {} : { include_derived: false } }); }
   /** Deleted-identity ledger for the tombstones.json .omz member — null when
    *  the engine lacks the feature (member simply isn't written). */
   serializeTombstones(): Promise<{ tombstones: any[] } | null> { return this.t.request("query", { query_id: "serialize_tombstones" }).catch(() => null); }
+  /** plan-20 warm-load payload for the derived_values/*.bin .omz members —
+   *  {cube_id: base64}; null when the engine predates the feature. */
+  /** `pin` (r8-F1): verify pulled chunks against the manifest/epoch captured
+   *  WITH the model member — a pulled chunk from a newer epoch must abort the
+   *  save, never land in the same file as an older model. */
+  serializeDerivedChunks(pin?: { chunk_refs?: any; epoch?: number | null }): Promise<{ derived_chunks?: Record<string, string>; epoch?: number | null } | null> {
+    const params: any = {};
+    if (pin?.chunk_refs && typeof pin.chunk_refs === "object") params.chunk_refs = pin.chunk_refs;
+    if (typeof pin?.epoch === "number") params.epoch = pin.epoch;
+    return this.t.request("query", { query_id: "serialize_derived_chunks", params }).catch(() => null);
+  }
   /** Install a tombstones.json payload after workspace load — best-effort. */
   loadTombstones(payload: { tombstones: any[] }) { return this.t.request("command", { command_id: "load_tombstones", params: { payload } }).catch(() => null); }
   /** Status-pill backing (error-source MVP): null = engine lacks the query.
@@ -284,8 +488,67 @@ export class OmApi {
   selectionCurrent(): Promise<any> { return this.t.request("query", { query_id: "selection_current" }); }
   activeViewCurrent(): Promise<{ view_id: string; view_name?: string }> { return this.t.request("query", { query_id: "active_view_current" }); }
   cellChannelValues(viewId: string, rowKey: string[], colKey: string[], pageSelections: any, channels: string[]): Promise<any> { return this.t.request("query", { query_id: "cell_channel_values", params: { view_id: viewId, row_key: rowKey, col_key: colKey, page_selections: pageSelections, channels } }); }
-  gridViewportSnapshot(viewId: string, rowKeys: string[][], colKeys: string[][], pageSelections: any, channels?: string[]): Promise<any> { return this.t.request("query", { query_id: "grid_viewport_snapshot", params: { view_id: viewId, row_keys: rowKeys, col_keys: colKeys, page_selections: pageSelections, channels: channels ?? null } }); }
+  gridViewportSnapshot(viewId: string, rowKeys: string[][], colKeys: string[][], pageSelections: any, channels?: string[], quiet = false): Promise<any> { return this.t.request("query", { query_id: "grid_viewport_snapshot", params: { view_id: viewId, row_keys: rowKeys, col_keys: colKeys, page_selections: pageSelections, channels: channels ?? null, quiet } }); }
   dimensionEffectiveOrder(dimId: string): Promise<{ item_ids: string[] }> { return this.t.request("query", { query_id: "dimension_effective_order", params: { dim_id: dimId } }); }
 
   subscribe(topic: string, cb: (env: any) => void) { this.t.subscribe(topic, cb); }
+}
+
+// ── chunked-write helpers (plan-26) ──
+
+/** Host-side write RPCs carry at most this much per message — the zip
+ *  generator yields header-sized pieces that would each become an RPC. */
+const WRITE_CHUNK_BYTES = 256 * 1024;
+
+/** "unknown method" / "not implemented" — the host predates the
+ *  chunked-write protocol; the session permanently takes the one-shot path. */
+function isUnsupportedMethod(e: any): boolean {
+  return /unknown method|not implemented|unsupported|not a function/i.test(String(e?.message || e));
+}
+
+function b64Encode(u8: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode(...u8.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+function b64Decode(s: string): Uint8Array {
+  const bin = atob(s);
+  const u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return u8;
+}
+
+/** Accept the shapes a transport may deliver for one binary value: base64
+ *  string (JSON seams — all shipped transports), Uint8Array (structured
+ *  clone), a byte array, or node's serialized {type:"Buffer"} form. */
+function chunkBytes(v: any): Uint8Array {
+  if (typeof v === "string") return b64Decode(v);
+  if (v instanceof Uint8Array) return v;
+  if (Array.isArray(v)) return Uint8Array.from(v);
+  if (v && v.type === "Buffer" && Array.isArray(v.data)) return Uint8Array.from(v.data);
+  return new Uint8Array(0);
+}
+
+function concatAll(parts: Uint8Array[]): Uint8Array {
+  if (parts.length === 1) return parts[0];
+  let n = 0;
+  for (const p of parts) n += p.length;
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+
+async function* asAsyncChunks(it: Iterable<Uint8Array> | AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {
+  if (Symbol.asyncIterator in (it as AsyncIterable<Uint8Array>)) {
+    for await (const c of it as AsyncIterable<Uint8Array>) yield c;
+  } else {
+    for (const c of it as Iterable<Uint8Array>) yield c;
+  }
+}
+
+async function concatChunks(it: Iterable<Uint8Array> | AsyncIterable<Uint8Array>): Promise<Uint8Array> {
+  const parts: Uint8Array[] = [];
+  for await (const c of asAsyncChunks(it)) parts.push(c);
+  return concatAll(parts);
 }

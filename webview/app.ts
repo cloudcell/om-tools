@@ -9,6 +9,7 @@ import { initTour } from "./tour";
 import type { Transport } from "./transport";
 import { VsCodeTransport } from "./transport";
 import { initAnalytics, setAnalyticsEnabled, setWebConsent, installSurfaceMasks, track } from "./analytics";
+import { hydrateCauseIsUser, noteHydrate } from "./components/hydrateChip";
 import * as rpcStats from "./rpcStats";
 import "./styles.css";
 
@@ -168,6 +169,59 @@ export async function mount(root: HTMLElement, opts: MountOptions): Promise<OmGu
     }
   });
   api.subscribe("event.calculation.finished", () => store.scheduleViewReload());
+
+  // plan-39 E3+E4 — hydration storm progress. The drain pump pushes
+  // `cells.hydrated` per bounded slice with {cube_id, cells_done,
+  // cells_total, cause}: the envelope feeds the pane-edge chip (E4), and
+  // each wave re-runs the NORMAL store fill path (loadView — the
+  // re-snapshot/cell_range machinery merges landed cells into the mounted
+  // matrix; never poke the cell store directly, the fill's index math
+  // assumes consistent rk/ck state). Throttled ~150ms per cube (gridcn:
+  // below that it's flicker, not progress) and deduped — views sharing a
+  // cube ride one wave.
+  const HYDRATE_REPAINT_MS = 150;
+  const hydrateRepaintAt = new Map<string, number>();
+  const hydrateDeferred = new Set<string>();
+  let hydrateTimer: ReturnType<typeof setTimeout> | null = null;
+  const repaintCubeViews = (cubeId: string) => {
+    for (const v of Object.values(store.state.viewStates)) {
+      if (v.cubeId === cubeId && v.cells) void store.loadView(v.viewId);
+    }
+  };
+  transport.subscribe("cells.hydrated", (env: any) => {
+    const d = env?.data && typeof env.data === "object" ? env.data : env;
+    const cubeId = typeof d?.cube_id === "string" ? d.cube_id : "";
+    const done = Number(d?.cells_done ?? 0) || 0;
+    const total = Number(d?.cells_total ?? 0) || 0;
+    noteHydrate(cubeId, done, total, hydrateCauseIsUser(d?.cause));
+    if (!cubeId) { store.scheduleViewReload(); return; }
+    // r27/F1: flag mid-storm cubes on their views — absent band slots
+    // resolve to the PENDING_CELL sentinel ('…' glyph) while the flag
+    // holds; setCubePending itself notifies "cells" on the transition.
+    const pending = !(total > 0 && done >= total);
+    for (const v of Object.values(store.state.viewStates)) {
+      if (v.cubeId !== cubeId || !v.cells) continue;
+      const was = v.pendingCubeIds?.has(cubeId) ?? false;
+      if (was !== pending) store.setCubePending(v.viewId, cubeId, pending);
+    }
+    const now = Date.now();
+    const last = hydrateRepaintAt.get(cubeId) ?? 0;
+    if (now - last >= HYDRATE_REPAINT_MS) {
+      hydrateRepaintAt.set(cubeId, now);
+      repaintCubeViews(cubeId);
+    } else if (!hydrateDeferred.has(cubeId)) {
+      hydrateDeferred.add(cubeId);
+      if (hydrateTimer === null) {
+        hydrateTimer = setTimeout(() => {
+          hydrateTimer = null;
+          const ids = [...hydrateDeferred];
+          hydrateDeferred.clear();
+          const t = Date.now();
+          for (const id of ids) { hydrateRepaintAt.set(id, t); repaintCubeViews(id); }
+        }, HYDRATE_REPAINT_MS - (now - last));
+      }
+    }
+  });
 
   // If already connected by the time we mount (host auto-connects), load model.
   if (store.state.connected) store.refreshModel().catch(() => {});

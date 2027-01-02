@@ -3,8 +3,17 @@ import { el, clear } from "../dom";
 import { CellDTO } from "../api";
 import { PivotBar } from "./pivotBar";
 
+/** plan-39 E6 (F4): cell-mode selIndices hold "r,c" string keys —
+ *  multilevelGrid's cellKey convention — so the round-trip through
+ *  setSelectionFull and session persistence is lossless. */
+const cellKeyOf = (r: number, c: number) => `${r},${c}`;
+
 /** MatrixGrid — center workspace with full keyboard navigation, selection modes,
- *  cell editing, copy/paste, and context menus. Mirrors lib_gui_elements/matrix_grid.py. */
+ *  cell editing, copy/paste, and context menus. Mirrors lib_gui_elements/matrix_grid.py.
+ *  plan-39 E9.2: this is the FLAT-grid fallback — a full DOM <table>, so it is
+ *  hard-capped at MATRIX_GRID_MAX_CELLS (the dense renders route through
+ *  MultilevelGrid); past it the grid refuses rather than allocating O(product). */
+const MATRIX_GRID_MAX_CELLS = 200_000;
 export class MatrixGrid {
   constructor(private store: Store) {}
   root = el("div", { class: "center", tabindex: "0" }) as HTMLElement;
@@ -63,8 +72,15 @@ export class MatrixGrid {
     this.root.appendChild(container);
 
     if (v.loading) { gridMount.appendChild(el("div", { class: "grid-loading" }, ["Loading view…"])); return; }
-    if (!v.cells || v.rowKeys.length === 0 || v.colKeys.length === 0) {
+    if (!v.cells || v.rowTotal === 0 || v.colTotal === 0) {
       gridMount.appendChild(el("div", { class: "grid-empty" }, ["This view has no rows or columns for the current page selection."]));
+      return;
+    }
+    // plan-39 r17/F2: the flat grid is a full DOM table — refuse views past
+    // the cap instead of allocating O(rowTotal×colTotal) nodes (the
+    // virtualized path is MultilevelGrid's).
+    if (v.rowTotal * v.colTotal > MATRIX_GRID_MAX_CELLS) {
+      gridMount.appendChild(el("div", { class: "grid-empty" }, [`This view is too large for the flat grid (${v.rowTotal}×${v.colTotal} cells > ${MATRIX_GRID_MAX_CELLS.toLocaleString()}).`]));
       return;
     }
     this.tableEl = this.buildTable();
@@ -81,33 +97,33 @@ export class MatrixGrid {
     const table = el("table", { class: "matrix" }) as HTMLTableElement;
     const thead = table.createTHead();
     const hrow = thead.insertRow();
-    const corner = el("th", { class: "corner" }, [v.rowHeaders.length ? (v.rowHeaders.join(" / ") || "Rows") : "Rows"]) as HTMLTableCellElement;
+    const corner = el("th", { class: "corner" }, [v.rowHeaders.size ? ([...v.rowHeaders.values()].join(" / ") || "Rows") : "Rows"]) as HTMLTableCellElement;
     corner.addEventListener("click", (e) => { e.preventDefault(); this.selectAll(); });
     hrow.appendChild(corner);
-    for (let c = 0; c < v.colKeys.length; c++) {
-      const th = el("th", { class: "colhdr" + (this.isColSelected(c) ? " selected" : "") }, [v.colHeaders[c] || `col${c}`]) as HTMLTableCellElement;
+    for (let c = 0; c < v.colTotal; c++) {
+      const th = el("th", { class: "colhdr" + (this.isColSelected(c) ? " selected" : "") }, [v.colHeaders.get(c) || `col${c}`]) as HTMLTableCellElement;
       th.addEventListener("click", (e) => { e.preventDefault(); this.selectCol(c, e.shiftKey, e.ctrlKey || e.metaKey); });
       th.addEventListener("contextmenu", (e) => { e.preventDefault(); this.showContextMenu(e, "col"); });
       th.addEventListener("dblclick", (e) => { e.preventDefault(); this.editHeader("col", c); });
       hrow.appendChild(th);
     }
     const tbody = table.createTBody();
-    for (let r = 0; r < v.rowKeys.length; r++) {
+    for (let r = 0; r < v.rowTotal; r++) {
       const tr = tbody.insertRow();
       if (r % 2 === 1) tr.classList.add("alt");
-      const rh = el("th", { class: "rowhdr" + (this.isRowSelected(r) ? " selected" : "") }, [v.rowHeaders[r] || `row${r}`]) as HTMLTableCellElement;
+      const rh = el("th", { class: "rowhdr" + (this.isRowSelected(r) ? " selected" : "") }, [v.rowHeaders.get(r) || `row${r}`]) as HTMLTableCellElement;
       rh.addEventListener("click", (e) => { e.preventDefault(); this.selectRow(r, e.shiftKey, e.ctrlKey || e.metaKey); });
       rh.addEventListener("contextmenu", (e) => { e.preventDefault(); this.showContextMenu(e, "row"); });
       rh.addEventListener("dblclick", (e) => { e.preventDefault(); this.editHeader("row", r); });
       tr.appendChild(rh);
-      for (let c = 0; c < v.colKeys.length; c++) tr.appendChild(this.cellTd(r, c));
+      for (let c = 0; c < v.colTotal; c++) tr.appendChild(this.cellTd(r, c));
     }
     return table;
   }
 
   private cellTd(r: number, c: number): HTMLElement {
     const v = this.store.state.activeView!;
-    const cell = v.cells!.cells[r * v.colKeys.length + c];
+    const cell = this.store.cellAt(v, r, c);
     const kind = cell?.kind || "empty";
     const disp = cell?.display_value ?? "";
     const cls = ["cell", kind];
@@ -142,7 +158,7 @@ export class MatrixGrid {
     if (v.selMode === "all") return true;
     if (v.selMode === "row") return (v.selIndices as Set<number>).has(r);
     if (v.selMode === "col") return (v.selIndices as Set<number>).has(c);
-    if ((v.selIndices as Set<[number, number]>).size > 0) return (v.selIndices as Set<[number, number]>).has([r, c]);
+    if ((v.selIndices as Set<string>).size > 0) return (v.selIndices as Set<string>).has(cellKeyOf(r, c));
     return r === v.selectedRow && c === v.selectedCol;
   }
   private isRowSelected(r: number): boolean {
@@ -163,15 +179,16 @@ export class MatrixGrid {
     if (shift) {
       const r0 = Math.min(v.anchorRow, r), r1 = Math.max(v.anchorRow, r);
       const c0 = Math.min(v.anchorCol, c), c1 = Math.max(v.anchorCol, c);
-      const idx = new Set<[number, number]>();
-      for (let ri = r0; ri <= r1; ri++) for (let ci = c0; ci <= c1; ci++) idx.add([ri, ci]);
+      const idx = new Set<string>();
+      for (let ri = r0; ri <= r1; ri++) for (let ci = c0; ci <= c1; ci++) idx.add(cellKeyOf(ri, ci));
       this.store.setSelectionFull(r, c, "cell", idx);
     } else if (ctrl) {
-      const idx = v.selMode === "cell" ? new Set(v.selIndices as Set<[number, number]>) : new Set<[number, number]>();
-      if (idx.has([r, c])) idx.delete([r, c]); else idx.add([r, c]);
+      const idx = v.selMode === "cell" ? new Set(v.selIndices as Set<string>) : new Set<string>();
+      const k = cellKeyOf(r, c);
+      if (idx.has(k)) idx.delete(k); else idx.add(k);
       this.store.setSelectionFull(r, c, "cell", idx);
     } else {
-      this.store.setSelectionFull(r, c, "cell", new Set<[number, number]>());
+      this.store.setSelectionFull(r, c, "cell", new Set<string>());
     }
   }
 
@@ -209,7 +226,7 @@ export class MatrixGrid {
 
   private selectAll() {
     const v = this.store.state.activeView!;
-    this.store.setSelectionFull(0, 0, "all", new Set());
+    this.store.setSelectionFull(0, 0, "all", new Set<number>());
   }
 
   // ---- Keyboard navigation ----
@@ -255,9 +272,9 @@ export class MatrixGrid {
     // Ctrl+Home/End: jump to top-left / bottom-right
     if (ctrl && (key === "Home" || key === "End")) {
       e.preventDefault();
-      const nr = key === "Home" ? 0 : v.rowKeys.length - 1;
-      const nc = key === "Home" ? 0 : v.colKeys.length - 1;
-      this.store.setSelectionFull(nr, nc, "cell", new Set<[number, number]>());
+      const nr = key === "Home" ? 0 : v.rowTotal - 1;
+      const nc = key === "Home" ? 0 : v.colTotal - 1;
+      this.store.setSelectionFull(nr, nc, "cell", new Set<string>());
       return;
     }
 
@@ -272,14 +289,14 @@ export class MatrixGrid {
 
       if (ctrl && shift) {
         // Ctrl+Shift+Arrow: jump to edge and extend
-        const nr = dr < 0 ? 0 : dr > 0 ? v.rowKeys.length - 1 : v.selectedRow;
-        const nc = dc < 0 ? 0 : dc > 0 ? v.colKeys.length - 1 : v.selectedCol;
+        const nr = dr < 0 ? 0 : dr > 0 ? v.rowTotal - 1 : v.selectedRow;
+        const nc = dc < 0 ? 0 : dc > 0 ? v.colTotal - 1 : v.selectedCol;
         this.extendSelection(nr, nc);
       } else if (ctrl) {
         // Ctrl+Arrow: jump to edge
-        const nr = dr < 0 ? 0 : dr > 0 ? v.rowKeys.length - 1 : v.selectedRow;
-        const nc = dc < 0 ? 0 : dc > 0 ? v.colKeys.length - 1 : v.selectedCol;
-        this.store.setSelectionFull(nr, nc, "cell", new Set<[number, number]>());
+        const nr = dr < 0 ? 0 : dr > 0 ? v.rowTotal - 1 : v.selectedRow;
+        const nc = dc < 0 ? 0 : dc > 0 ? v.colTotal - 1 : v.selectedCol;
+        this.store.setSelectionFull(nr, nc, "cell", new Set<string>());
       } else if (shift) {
         // Shift+Arrow: extend selection
         this.extendSelection(v.selectedRow + dr, v.selectedCol + dc);
@@ -300,19 +317,19 @@ export class MatrixGrid {
 
   private moveSel(dr: number, dc: number) {
     const v = this.store.state.activeView!;
-    const nr = Math.max(0, Math.min(v.rowKeys.length - 1, v.selectedRow + dr));
-    const nc = Math.max(0, Math.min(v.colKeys.length - 1, v.selectedCol + dc));
-    this.store.setSelectionFull(nr, nc, "cell", new Set<[number, number]>());
+    const nr = Math.max(0, Math.min(v.rowTotal - 1, v.selectedRow + dr));
+    const nc = Math.max(0, Math.min(v.colTotal - 1, v.selectedCol + dc));
+    this.store.setSelectionFull(nr, nc, "cell", new Set<string>());
   }
 
   private extendSelection(r: number, c: number) {
     const v = this.store.state.activeView!;
-    const nr = Math.max(0, Math.min(v.rowKeys.length - 1, r));
-    const nc = Math.max(0, Math.min(v.colKeys.length - 1, c));
+    const nr = Math.max(0, Math.min(v.rowTotal - 1, r));
+    const nc = Math.max(0, Math.min(v.colTotal - 1, c));
     const r0 = Math.min(v.anchorRow, nr), r1 = Math.max(v.anchorRow, nr);
     const c0 = Math.min(v.anchorCol, nc), c1 = Math.max(v.anchorCol, nc);
-    const idx = new Set<[number, number]>();
-    for (let ri = r0; ri <= r1; ri++) for (let ci = c0; ci <= c1; ci++) idx.add([ri, ci]);
+    const idx = new Set<string>();
+    for (let ri = r0; ri <= r1; ri++) for (let ci = c0; ci <= c1; ci++) idx.add(cellKeyOf(ri, ci));
     this.store.setSelectionFull(nr, nc, "cell", idx);
   }
 
@@ -324,8 +341,8 @@ export class MatrixGrid {
   private startEdit(r: number, c: number, initialChar?: string) {
     if (this.editor) this.commitEdit();
     const v = this.store.state.activeView;
-    if (!v || !v.cells || r < 0 || c < 0 || r >= v.rowKeys.length || c >= v.colKeys.length) return;
-    const cell = v.cells.cells[r * v.colKeys.length + c];
+    if (!v || !v.cells || r < 0 || c < 0 || r >= v.rowTotal || c >= v.colTotal) return;
+    const cell = this.store.cellAt(v, r, c);
     const curVal = cell?.display_value ?? (cell?.value != null ? String(cell.value) : "");
     const td = this.tableEl?.rows[r + 1]?.cells[c + 1] as HTMLTableCellElement;
     if (!td) return;
@@ -387,8 +404,9 @@ export class MatrixGrid {
     if (dimIds.length !== 1) { alert("Header rename requires exactly one dimension on this axis."); return; }
     const dimId = dimIds[0];
     const items = this.store.dimItems(dimId);
-    const key = axis === "row" ? v.rowKeys[index] : v.colKeys[index];
-    const itemId = key[0];
+    const key = axis === "row" ? this.store.rowKeyAt(v, index) : this.store.colKeyAt(v, index);
+    const itemId = key?.[0];
+    if (!itemId) return;
     const item = items.find((it) => it.id === itemId);
     if (!item) return;
     const newName = prompt(`Rename ${axis} item:`, item.name);
@@ -430,7 +448,7 @@ export class MatrixGrid {
     if (axis === "cell") {
       addItem("Edit Cell", () => this.startEdit(v.selectedRow, v.selectedCol));
       addItem("Clear Override", () => this.store.clearSelectedCells());
-      const errSrc = v.cells?.cells?.[v.selectedRow * v.colKeys.length + v.selectedCol]?.explain?.error_source;
+      const errSrc = this.store.cellAt(v, v.selectedRow, v.selectedCol)?.explain?.error_source;
       if (errSrc) {
         addItem("Go to Source Rule", () => this.store.goToErrorSource(errSrc.rule_id!, errSrc.span), !!errSrc.rule_id);
       }
@@ -458,9 +476,9 @@ export class MatrixGrid {
         });
         addItem("Rename Item…", () => {
           const sel = axis === "row" ? v.selectedRow : v.selectedCol;
-          const key = axis === "row" ? v.rowKeys[sel] : v.colKeys[sel];
+          const key = axis === "row" ? this.store.rowKeyAt(v, sel) : this.store.colKeyAt(v, sel);
           const items = this.store.dimItems(dimId);
-          const item = items.find((it) => it.id === key[0]);
+          const item = items.find((it) => it.id === key?.[0]);
           if (item) {
             const newName = prompt("New name:", item.name);
             if (newName) this.store.api.renameDimensionItem(dimId, item.id, newName).then(() => { this.store.markDirty(); this.store.loadView(v.viewId); this.store.refreshModel(); });
@@ -468,7 +486,8 @@ export class MatrixGrid {
         });
         addItem("Delete Item…", () => {
           const sel = axis === "row" ? v.selectedRow : v.selectedCol;
-          const key = axis === "row" ? v.rowKeys[sel] : v.colKeys[sel];
+          const key = axis === "row" ? this.store.rowKeyAt(v, sel) : this.store.colKeyAt(v, sel);
+          if (!key) return;
           if (confirm("Delete this item?")) this.store.api.deleteDimensionItems(dimId, [key[0]]).then(() => { this.store.markDirty(); this.store.loadView(v.viewId); this.store.refreshModel(); });
         });
         addSep();

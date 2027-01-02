@@ -166,6 +166,78 @@ function defaultDirUri(): vscode.Uri {
   return vscode.workspace.workspaceFolders?.[0]?.uri ?? vscode.Uri.file(os.homedir());
 }
 
+/** saveTextFile/openWrite shared dialog: validates `suggestedName` +
+ *  `filters` (label → clean extensions), shows the native save dialog.
+ *  `isBin` picks the fallback name and the default filter set. */
+async function pickSaveDestination(p: any, isBin: boolean): Promise<vscode.Uri | null> {
+  // Reject only path-unsafe characters (separators, Windows-illegal
+  // chars, control bytes) — spaces and unicode are legal in filenames.
+  // The fallback must match the payload's real format: a bundle must
+  // never default to a *.json name.
+  const d = new Date();
+  const ts = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}_${String(d.getHours()).padStart(2, "0")}${String(d.getMinutes()).padStart(2, "0")}${String(d.getSeconds()).padStart(2, "0")}`;
+  const suggested = typeof p?.suggestedName === "string" && p.suggestedName.trim().length > 0
+    && !/[\\/:*?"<>|\x00-\x1f]/.test(p.suggestedName)
+    ? p.suggestedName : (isBin ? `OM_Workspace_${ts}.omz` : "session.omsession.json");
+  const customFilters = (() => {
+    const f = p?.filters;
+    if (!f || typeof f !== "object" || Array.isArray(f)) return null;
+    const out: Record<string, string[]> = {};
+    for (const [k, exts] of Object.entries(f).slice(0, 4)) {
+      const clean = (Array.isArray(exts) ? exts : []).filter((e) => typeof e === "string" && /^[a-z0-9]{1,8}$/i.test(e)).slice(0, 6);
+      if (typeof k === "string" && clean.length) out[k.slice(0, 40)] = clean;
+    }
+    return Object.keys(out).length ? out : null;
+  })();
+  return (await vscode.window.showSaveDialog({
+    defaultUri: vscode.Uri.joinPath(defaultDirUri(), suggested),
+    filters: customFilters ?? (isBin ? { "OM Bundle": ["omz"] } : { "OM Session": ["omsession.json", "json"] }),
+  })) ?? null;
+}
+
+/** plan-26 S5 write integrity: never truncate the target in place — write a
+ *  sibling temp file, fsync, then rename over it (atomic on the same
+ *  filesystem). Temp names carry pid+seq so two extension hosts and
+ *  successive writes never collide; a failure removes the temp and leaves
+ *  whatever the target was untouched. */
+let writeTmpSeq = 0;
+function writeTmpPath(target: string): string {
+  return path.join(path.dirname(target), `.${path.basename(target)}.omtmp-${process.pid}-${++writeTmpSeq}`);
+}
+async function writeFileAtomic(target: string, data: Buffer | string): Promise<number> {
+  const tmp = writeTmpPath(target);
+  const fd = await fs.promises.open(tmp, "w");
+  try {
+    await fd.writeFile(data as any);
+    await fd.sync();
+    await fd.close();
+    await fs.promises.rename(tmp, target);
+    return typeof data === "string" ? Buffer.byteLength(data, "utf8") : data.length;
+  } catch (e) {
+    try { await fd.close(); } catch { /* already closed */ }
+    try { await fs.promises.unlink(tmp); } catch { /* best effort */ }
+    throw e;
+  }
+}
+
+/** plan-26 chunked writes: an `openWrite` holds a temp fd until `closeWrite`
+ *  (commit: fsync+rename) or `abortWrite` (close+unlink, target untouched). */
+interface PendingWrite { fd: fs.promises.FileHandle; tmpPath: string; target: string; bytes: number; saveKey: string | null }
+const pendingWrites = new Map<string, PendingWrite>();
+/** plan-26 S3 handle retention: saveKey → last successfully committed
+ *  destination — repeat saves reuse it without re-opening the picker.
+ *  Cleared when a write fails (the file may have moved → next save re-picks);
+ *  kept on user-cancel (the handle is still good). */
+const rememberedSaveTargets = new Map<string, string>();
+let writeSeq = 0;
+async function abortPendingWrite(id: unknown): Promise<void> {
+  const w = typeof id === "string" ? pendingWrites.get(id) : undefined;
+  if (!w) return;
+  pendingWrites.delete(id as string);
+  try { await w.fd.close(); } catch { /* already closed */ }
+  try { await fs.promises.unlink(w.tmpPath); } catch { /* best effort */ }
+}
+
 /** Native Open/Save dialog for a workspace file. The runtime reads and writes the file itself, so the
  *  webview only needs the absolute path (`fsPath`); null when the user cancels. */
 async function pickFile(p: PickFileParams): Promise<string | null> {
@@ -714,6 +786,32 @@ function postToWebview(msg: HostToWebview) {
   if (panel) panel.webview.postMessage(msg);
 }
 
+// plan-20 P3 / plan-26 r16: engine progress pushes → the native progress
+// surface for long RPCs (load/save). "stages"-unit pushes mark pipeline
+// boundaries; natural-unit pushes (cells/…) fill the current stage's
+// slice. Engines without pushes just get the indeterminate spinner.
+async function withEngineProgress<T>(conn: EngineClient | EmbeddedBackend, title: string, run: () => Promise<T>): Promise<T> {
+  return await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title, cancellable: false },
+    async (progress) => {
+      let stageIdx = 0, stageTotal = 0, localFrac = 0, lastReported = 0;
+      const onProgress = (env: any) => {
+        const p = env?.data;
+        const done = Number(p?.units_done), total = Number(p?.units_total);
+        if (!(total > 0)) return;
+        if (p.unit === "stages") { stageIdx = done; stageTotal = total; localFrac = 0; }
+        else localFrac = Math.min(1, done / total);
+        const frac = stageTotal > 0 ? Math.min(1, (stageIdx - 1 + localFrac) / stageTotal) : 0;
+        const increment = Math.max(0, (frac - lastReported) * 100);
+        lastReported = Math.max(lastReported, frac);
+        progress.report({ increment, message: `${p.stage ?? ""} ${done}/${total} ${p.unit ?? ""}`.trim() });
+      };
+      conn.subscribe("event.engine.progress", onProgress);
+      try { return await run(); }
+      finally { conn.unsubscribe("event.engine.progress", onProgress); }
+    });
+}
+
 async function handleRequest(req: HostRequest): Promise<HostToWebview> {
   try {
     const conn = activeConn();
@@ -747,6 +845,7 @@ async function handleRequest(req: HostRequest): Promise<HostToWebview> {
         // inside the file — engines ignore it the way a link would be. A non-zip file
         // merely named .omz falls through to the plain path (same tolerance as web).
         let omzTombstonesText: string | null = null;
+        let omzDerivedChunks: Record<string, string> | null = null;
         if (req.params!.command_id === "load_workspace" && typeof params.path === "string" && /\.omz$/i.test(params.path)) {
           try {
             const raw = await fs.promises.readFile(params.path);
@@ -754,6 +853,13 @@ async function handleRequest(req: HostRequest): Promise<HostToWebview> {
               const b = await readBundle(raw);
               if (!b.modelBytes) throw new Error("bundle has no model member");
               omzTombstonesText = b.tombstonesText;
+              if (Object.keys(b.derivedChunks).length) {
+                // plan-20: warm-load payload — {cube: base64} for the JSON
+                // envelope; engines that can't hydrate ignore the param.
+                omzDerivedChunks = {};
+                for (const [cube, bytes] of Object.entries(b.derivedChunks))
+                  omzDerivedChunks[cube] = Buffer.from(bytes).toString("base64");
+              }
               const tmp = path.join(os.tmpdir(), `omz-${crypto.createHash("sha1").update(params.path).digest("hex").slice(0, 12)}.json`);
               await fs.promises.writeFile(tmp, b.modelBytes);
               params = { ...params, path: tmp };
@@ -762,7 +868,21 @@ async function handleRequest(req: HostRequest): Promise<HostToWebview> {
             return { type: "response", id: req.id, ok: false, error: `load_workspace: ${e?.message || e}` };
           }
         }
-        const r = await conn!.send(req.params!.command_id, params);
+        // derived_chunks rides only with engines that consume it — the
+        // embedded wasm engine (msgpack bin) and a zig tsEngineServer socket.
+        // The python runtime's command spine rejects unknown kwargs.
+        if (omzDerivedChunks && conn instanceof EmbeddedBackend)
+          params = { ...params, derived_chunks: omzDerivedChunks };
+        const cid = req.params!.command_id;
+        const PROGRESSABLE = new Set(["load_workspace", "save_workspace"]);
+        let r: { ok: boolean; data?: any; error?: string };
+        if (PROGRESSABLE.has(cid)) {
+          r = await withEngineProgress<{ ok: boolean; data?: any; error?: string }>(conn!,
+            cid === "load_workspace" ? "Loading workspace" : "Saving workspace",
+            () => conn!.send(cid, params));
+        } else {
+          r = await conn!.send(cid, params);
+        }
         if (!r.ok) hostRing.push(`command ${req.params!.command_id} failed: ${r.error}`);
         // Deleted-identity ledger riding the .omz — best-effort install after
         // the model lands (old engines lack the RPC; tombstone loss degrades
@@ -777,7 +897,12 @@ async function handleRequest(req: HostRequest): Promise<HostToWebview> {
       }
       case "query": {
         try {
-          const data = await conn!.query(req.params!.query_id, req.params!.params || {});
+          const qid = req.params!.query_id;
+          // The omz save's snapshot encode is the same multi-second work
+          // save_workspace progress exists for — surface it identically.
+          const data = qid === "serialize_workspace_slices"
+            ? await withEngineProgress(conn!, "Saving workspace", () => conn!.query(qid, req.params!.params || {}))
+            : await conn!.query(qid, req.params!.params || {});
           return { type: "response", id: req.id, ok: true, data };
         } catch (e: any) {
           hostRing.push(`query ${req.params!.query_id} failed: ${String(e?.message || e)}`);
@@ -934,33 +1059,72 @@ async function handleRequest(req: HostRequest): Promise<HostToWebview> {
         if (!isBin && typeof p?.text !== "string") {
           return { type: "response", id: req.id, ok: false, error: "saveTextFile: missing text" };
         }
-        // Reject only path-unsafe characters (separators, Windows-illegal
-        // chars, control bytes) — spaces and unicode are legal in filenames.
-        // The fallback must match the payload's real format: a bundle must
-        // never default to a *.json name.
-        const d = new Date();
-        const ts = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}_${String(d.getHours()).padStart(2, "0")}${String(d.getMinutes()).padStart(2, "0")}${String(d.getSeconds()).padStart(2, "0")}`;
-        const suggested = typeof p.suggestedName === "string" && p.suggestedName.trim().length > 0
-          && !/[\\/:*?"<>|\x00-\x1f]/.test(p.suggestedName)
-          ? p.suggestedName : (isBin ? `OM_Workspace_${ts}.omz` : "session.omsession.json");
-        // Caller-supplied dialog filters, validated (label → clean extensions).
-        const customFilters = (() => {
-          const f = p.filters;
-          if (!f || typeof f !== "object" || Array.isArray(f)) return null;
-          const out: Record<string, string[]> = {};
-          for (const [k, exts] of Object.entries(f).slice(0, 4)) {
-            const clean = (Array.isArray(exts) ? exts : []).filter((e) => typeof e === "string" && /^[a-z0-9]{1,8}$/i.test(e)).slice(0, 6);
-            if (typeof k === "string" && clean.length) out[k.slice(0, 40)] = clean;
-          }
-          return Object.keys(out).length ? out : null;
-        })();
-        const uri = await vscode.window.showSaveDialog({
-          defaultUri: vscode.Uri.joinPath(defaultDirUri(), suggested),
-          filters: customFilters ?? (isBin ? { "OM Bundle": ["omz"] } : { "OM Session": ["omsession.json", "json"] }),
-        });
+        const uri = await pickSaveDestination(p, isBin);
         if (!uri) return { type: "response", id: req.id, ok: true, data: { path: null } };
-        await fs.promises.writeFile(uri.fsPath, isBin ? Buffer.from(p.bytesB64, "base64") : p.text, isBin ? undefined : "utf8");
+        // Temp+fsync+rename (writeFileAtomic) — a mid-write crash leaves the
+        // previous file whole instead of a truncated target (plan-26 S5).
+        await writeFileAtomic(uri.fsPath, isBin ? Buffer.from(p.bytesB64, "base64") : p.text);
         return { type: "response", id: req.id, ok: true, data: { path: uri.fsPath } };
+      }
+      case "openWrite": {
+        const p = req.params || {};
+        const isBin = p.binary === true;
+        const saveKey = typeof p.saveKey === "string" && /^[\w.-]{1,64}$/.test(p.saveKey) ? p.saveKey : null;
+        let target: string | null = null;
+        // Retained destination: same saveKey + no repick → reuse it without a
+        // dialog; a vanished parent dir falls through to the picker instead
+        // of failing the write later (the file may have been moved away).
+        const remembered = saveKey && p.repick !== true ? rememberedSaveTargets.get(saveKey) : undefined;
+        if (remembered && fs.existsSync(path.dirname(remembered))) target = remembered;
+        else {
+          const uri = await pickSaveDestination(p, isBin);
+          if (!uri) return { type: "response", id: req.id, ok: true, data: { writeId: null, path: null } };
+          target = uri.fsPath;
+        }
+        const writeId = `w${++writeSeq}`;
+        const tmpPath = writeTmpPath(target);
+        const fd = await fs.promises.open(tmpPath, "w");
+        pendingWrites.set(writeId, { fd, tmpPath, target, bytes: 0, saveKey });
+        return { type: "response", id: req.id, ok: true, data: { writeId, path: target } };
+      }
+      case "writeChunk": {
+        const w = pendingWrites.get(req.params?.writeId);
+        if (!w) return { type: "response", id: req.id, ok: false, error: "writeChunk: unknown writeId" };
+        const c = req.params?.chunk;
+        const buf = typeof c === "string" ? Buffer.from(c, "base64")
+          : c instanceof Uint8Array ? Buffer.from(c.buffer, c.byteOffset, c.byteLength)
+          : Array.isArray(c) ? Buffer.from(c)
+          : null;
+        if (!buf) return { type: "response", id: req.id, ok: false, error: "writeChunk: missing chunk" };
+        await w.fd.write(buf);
+        w.bytes += buf.length;
+        return { type: "response", id: req.id, ok: true, data: { ok: true } };
+      }
+      case "closeWrite": {
+        const w = pendingWrites.get(req.params?.writeId);
+        if (!w) return { type: "response", id: req.id, ok: false, error: "closeWrite: unknown writeId" };
+        pendingWrites.delete(req.params!.writeId);
+        try {
+          await w.fd.sync();
+          await w.fd.close();
+          // Atomic commit: the temp lived in the target's directory, so the
+          // rename is same-fs — readers see the old file or the new, never half.
+          await fs.promises.rename(w.tmpPath, w.target);
+        } catch (e: any) {
+          try { await w.fd.close(); } catch { /* already closed */ }
+          try { await fs.promises.unlink(w.tmpPath); } catch { /* best effort */ }
+          // The remembered destination proved bad — next save re-picks.
+          if (w.saveKey) rememberedSaveTargets.delete(w.saveKey);
+          throw e;
+        }
+        if (w.saveKey) rememberedSaveTargets.set(w.saveKey, w.target);
+        return { type: "response", id: req.id, ok: true, data: { path: w.target, bytesWritten: w.bytes } };
+      }
+      case "abortWrite": {
+        // Temp discarded, target never touched; the saveKey memory stays —
+        // a cancel is not evidence the destination moved.
+        await abortPendingWrite(req.params?.writeId);
+        return { type: "response", id: req.id, ok: true };
       }
       case "pickFile": {
         const p = await pickFile((req.params || {}) as PickFileParams);
@@ -1213,5 +1377,13 @@ export function deactivate() {
   if (client) { client.close(); client = null; }
   if (embedded) { void embedded.dispose(); embedded = null; }
   if (runtime) { runtime.stop(); runtime = null; }
+  // Abandon open chunked writes: close the fd, drop the temp — the target
+  // is untouched either way (commit only happens at closeWrite's rename).
+  // Sync close so the unlink can't lose to it on Windows' locked-file rules.
+  for (const w of pendingWrites.values()) {
+    try { fs.closeSync(w.fd.fd); } catch { /* already closed */ }
+    try { fs.unlinkSync(w.tmpPath); } catch { /* best effort */ }
+  }
+  pendingWrites.clear();
   panel = null;
 }

@@ -79,6 +79,13 @@
   --ml-current: rgb(80, 80, 80);
   --ml-error: #cc0000;
   --ml-shade: rgba(0, 0, 0, 0.10);
+  /* Unfetched-cell wash (plan-34 B1) — dimmer than cellBg, warmer than the
+     blue-tinted headerBg so pending rows never read as header stripes. */
+  --ml-pending-bg: #ececf0;
+  /* Provisional-cell wash (plan-34 D) — warm-pane front values awaiting the
+     live eval: a faint blue tint, distinct from the grey unfetched wash so
+     "real-but-possibly-stale" never reads as "not yet fetched". */
+  --ml-provisional-bg: #e9eff8;
   --ml-rule-live-wash: rgba(42, 118, 210, 0.10);
   --ml-rule-dormant-hatch: rgba(0, 0, 0, 0.14);
   /* Level-indent step — TS mirrors this as INDENT_STEP (multilevelGrid.ts). */
@@ -214,6 +221,8 @@
   --ml-current: #e6e9f0;
   --ml-error: #ff6b6b;
   --ml-shade: rgba(255, 255, 255, 0.08);
+  --ml-pending-bg: #15171d;
+  --ml-provisional-bg: #141b28;
   --ml-rule-live-wash: rgba(96, 150, 230, 0.16);
   --ml-rule-dormant-hatch: rgba(255, 255, 255, 0.14);
   --ml-indent-step: 14px;
@@ -1387,6 +1396,13 @@ body.ml-resizing, body.ml-resizing * { cursor: col-resize !important; }
 /* hardnumber before selected, both !important with equal specificity: the later one wins. Selected must come last,
    otherwise a selected override cell is yellow with white text (1.1:1, unreadable). The red corner still marks it. */
 .ml-cell.hardnumber { background-color: var(--ml-hard-bg) !important; }
+/* plan-39 E5: hydration-pending cell (_type:"pending" — the engine is
+   still computing it). The … glyph + --ml-pending-bg wash are set in the
+   paint spec; these rules are the base layer + keep selection colours
+   winning over the muted pending foreground. Never a modal — the cell
+   stays selectable/editable. */
+.ml-cell.pending { color: var(--text-muted); }
+.ml-cell.pending.selected { color: var(--ml-sel-fg); }
 .ml-cell.selected { background-color: var(--ml-sel-bg) !important; color: var(--ml-sel-fg) !important; }
 .ml-cell.error { color: var(--ml-error) !important; }
 .ml-cell.text { justify-content: flex-start !important; }
@@ -1434,6 +1450,44 @@ table.matrix td.cell.empty { color: var(--text-muted); }
 table.matrix td.cell.rule-marker::before { content: ""; }
 .grid-empty { padding: 24px; color: var(--text-muted); text-align: center; }
 .grid-loading { padding: 24px; color: var(--text-muted); text-align: center; }
+/* plan-21 P1: subtle band-fill failure affordance — bottom-corner chip,
+   never blocks the grid; click retries the view fill. */
+.pc-grid { position: relative; }
+.grid-fill-error {
+  position: absolute;
+  bottom: 10px;
+  inset-inline-end: 12px;
+  z-index: 15;
+  padding: 6px 12px;
+  font-size: 11px;
+  font-family: inherit;
+  color: var(--text-muted);
+  background: var(--panel-bg, #f2f4f8);
+  border: 1px solid var(--border, #d0d0d0);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.grid-fill-error:hover { background: #e8eaf0; color: #202020; }
+/* plan-39 E4: "hydrating N cells" — the Pigment loader chip on the pane
+   edge (bottom-left corner; the fill-error chip owns bottom-right). A
+   status indicator only — pointer-events off so it never blocks a cell. */
+.grid-hydrate-chip {
+  position: absolute;
+  bottom: 10px;
+  inset-inline-start: 12px;
+  z-index: 15;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-family: inherit;
+  color: var(--text-muted);
+  background: var(--panel-bg, #f2f4f8);
+  border: 1px solid var(--border, #d0d0d0);
+  border-radius: 6px;
+  pointer-events: none;
+  user-select: none;
+}
+/* Blue when the storm traces to a user gesture; gray for background. */
+.grid-hydrate-chip.user { color: var(--accent); border-color: var(--accent); }
 
 /* ---- Rule panel ---- */
 .rule-panel {

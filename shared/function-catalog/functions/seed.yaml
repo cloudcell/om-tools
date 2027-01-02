@@ -1,5 +1,5 @@
 name: SEED
-summary: Sets the PRNG seed that RAND/RANDBETWEEN draw from — makes random sequences reproducible. Returns the argument.
+summary: "Deprecated — pass a seed directly to RAND([seed]) / RANDBETWEEN(bottom, top[, seed]) instead. Sets the PRNG seed that unseeded RAND/RANDBETWEEN draw from. Returns the argument."
 syntax: SEED(n)
 arguments:
   - name: n

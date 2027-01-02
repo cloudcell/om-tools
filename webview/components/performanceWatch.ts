@@ -67,6 +67,10 @@ export class PerformanceWatch {
         this.store.api.calculationModeState().catch(() => null),
       ]);
 
+      // plan-26 S2: dependency_metrics carries workspace_epoch on engines
+      // that emit it — another feed for the save gate / dirty ●.
+      this.store.noteWorkspaceEpoch(depMetrics?.workspace_epoch);
+
       // Dependency graph metrics
       if (depMetrics) {
         const sec = el("div", { class: "perf-section" }, [el("h4", {}, ["Dependency Graph Metrics"])]);
