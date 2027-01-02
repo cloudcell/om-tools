@@ -49,6 +49,12 @@ interface GridMetrics {
 }
 
 const METRICS: GridMetrics = { rowHeaderW: 100, colHeaderH: 24, rowH: 22, colW: 90 };
+/** plan-34 B2 trajectory model (F12): scroll samples over this many events,
+ *  and a single-sample delta beyond this many screenfuls is a discontinuity
+ *  (scrollbar drags, PageUp/Down, Ctrl+Arrow, scrollToActiveCell) — the
+ *  model resets and the jump lands on demand, not prefetch. */
+const SCROLL_SAMPLE_MAX = 8;
+const SCROLL_JUMP_SCREENS = 2;
 /** --ml-indent-step token (styles.css) mirrored for px math — theme-independent. */
 const INDENT_STEP = 14;
 const COLORS = {
@@ -1076,7 +1082,7 @@ export class MultilevelGrid {
       requestAnimationFrame(() => {
         this.demandScrollArmed = false;
         const v = this.store.viewOf(this.gid);
-        if (v) this.store.onViewportScroll(v.viewId, { top: scroll.scrollTop, left: scroll.scrollLeft, clientHeight: scroll.clientHeight });
+        if (v) this.store.onViewportScroll(v.viewId, this.scrollSample(scroll));
       });
     }, { passive: true });
 
@@ -2062,6 +2068,7 @@ export class MultilevelGrid {
     if (kind === "error") cls.push("error");
     if (markHard) cls.push("hardnumber");
     if (ruleMark && ruleMark !== "out") cls.push(`rule-${ruleMark}`);
+    if (cell.provisional) cls.push("provisional");
 
     return {
       cls: cls.join(" "),
@@ -2076,13 +2083,17 @@ export class MultilevelGrid {
         paddingRight: (4 + (kind === "number" && disp.endsWith(" ") ? parenPadPx() : 0)) + "px",
         // Engine '@'-channel paint takes precedence over the hardcoded-cell
         // style (same order as lib_gui_elements/matrix_grid.py: engine_fill > fmt).
-        background: isSel ? COLORS.selBg : (paint.background ?? (markHard ? COLORS.hardnumberBg : COLORS.cellBg)),
+        // plan-34 D: the provisional wash is the quiet "refreshing" hint —
+        // below paint.background/markHard (a stored hardnumber stays yellow),
+        // below selection, above plain cellBg, and distinct from the grey
+        // unfetched wash (these ARE values — last-known, possibly stale).
+        background: isSel ? COLORS.selBg : (paint.background ?? (markHard ? COLORS.hardnumberBg : cell.provisional ? "var(--ml-provisional-bg)" : COLORS.cellBg)),
         color: isSel ? COLORS.selFg : (paint.color ?? (kind === "error" ? COLORS.error : COLORS.cellFg)),
         overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis", cursor: "pointer",
         justifyContent: kind === "text" || kind === "error" ? "flex-start" : "flex-end",
       },
       text: disp,
-      title: this.cellTitle(cell),
+      title: cell.provisional ? `${this.cellTitle(cell)}\nlast saved value — refreshing…` : this.cellTitle(cell),
       markHard,
       isReal: true,
     };
@@ -2205,6 +2216,32 @@ export class MultilevelGrid {
   /** plan-34 B1: rAF gate on the scroll→demand-fill store callback — scroll
    *  events fire at display rate, one viewport report per frame is enough. */
   private demandScrollArmed = false;
+  /** plan-34 B2: (scrollTop, timestamp) ring buffer recorded here at the
+   *  scroll seam — the trajectory model's raw material. Reports carry the
+   *  derived velocity so the store never re-derives it. */
+  private scrollSamples: { top: number; t: number }[] = [];
+
+  /** One viewport report: offsets + client size + trajectory signal.
+   *  `jump` = the last sample's delta exceeded SCROLL_JUMP_SCREENS
+   *  screenfuls (scrollbar drag, PageUp/Down, Ctrl+Arrow, scrollToActiveCell
+   *  callers) → the model flushes and the store cancels now-wrong-direction
+   *  prefetch; `vel` = displacement across the sample window in px/ms (+down),
+   *  robust against a single jittered event. */
+  private scrollSample(scroll: HTMLElement): { top: number; left: number; clientHeight: number; vel: number; jump: boolean } {
+    const top = scroll.scrollTop;
+    const t = performance.now();
+    const last = this.scrollSamples[this.scrollSamples.length - 1];
+    const jump = !!last && Math.abs(top - last.top) > SCROLL_JUMP_SCREENS * (scroll.clientHeight || 1);
+    if (jump) this.scrollSamples.length = 0;
+    this.scrollSamples.push({ top, t });
+    if (this.scrollSamples.length > SCROLL_SAMPLE_MAX) this.scrollSamples.shift();
+    const s = this.scrollSamples;
+    const span = s.length >= 2 ? t - s[0].t : 0;
+    return {
+      top, left: scroll.scrollLeft, clientHeight: scroll.clientHeight,
+      vel: span > 0 ? (top - s[0].top) / span : 0, jump,
+    };
+  }
 
   private armPendingPaintFlush() {
     if (this.pendingPaintArmed || this.pendingCellPaints.size === 0) return;

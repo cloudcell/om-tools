@@ -52,6 +52,10 @@ export interface CellDTO {
    *  replaces the six per-cell string fields when the fmtrec pipeline merges
    *  the cell's channels. 0 = default record. */
   xfId?: number;
+  /** plan-34 D: the cell came from `view_pane_snapshot` (persisted last-known
+   *  values), not a live eval — paints the subtle "refreshing" tint until the
+   *  real pane/band overwrites the slot in place. */
+  provisional?: boolean;
 }
 export interface CellRangeDTO {
   view_id: string; cube_id: string;
@@ -294,6 +298,17 @@ export class OmApi {
   cellRange(viewId: string, rowKeys: string[][], colKeys: string[][],
     opts?: { channels?: string[] | null; channels_rle?: boolean; quiet?: boolean; view_detail?: ViewDetail; page_selections?: Record<string, string> }): Promise<CellRangeDTO> {
     return this.t.request("query", { query_id: "cell_range", params: { view_id: viewId, row_keys: rowKeys, col_keys: colKeys, ...(opts ?? {}) } });
+  }
+  /** plan-34 D warm-pane front: the view's PERSISTED last-known cells over a
+   *  key-space rect ([row_lo,row_hi) × [col_lo,col_hi)) — a stored read, never
+   *  an eval, so it answers well ahead of the pane's first evaluate_cells.
+   *  Reply is cell_range-shaped ({rk, ck, cells}, row-major) covering the
+   *  clamped range. null on engines without the query (they throw — the
+   *  front is a pure no-op) or an empty/unrecognized payload. */
+  viewPaneSnapshot(viewId: string, rowLo: number, rowHi: number, colLo: number, colHi: number): Promise<{ rk: string[][]; ck: string[][]; cells: CellDTO[] } | null> {
+    return this.t.request("query", { query_id: "view_pane_snapshot", params: { view_id: viewId, row_lo: rowLo, row_hi: rowHi, col_lo: colLo, col_hi: colHi } })
+      .then((r: any) => (r && Array.isArray(r.rk) && Array.isArray(r.ck) && Array.isArray(r.cells) && r.cells.length ? r : null))
+      .catch(() => null);
   }
   cellDetail(viewId: string, rowKey: string[], colKey: string[]): Promise<CellDTO> {
     return this.t.request("query", { query_id: "cell_detail", params: { view_id: viewId, row_key: rowKey, col_key: colKey } });
