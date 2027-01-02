@@ -79,6 +79,9 @@
   --ml-current: rgb(80, 80, 80);
   --ml-error: #cc0000;
   --ml-shade: rgba(0, 0, 0, 0.10);
+  /* Unfetched-cell wash (plan-34 B1) — dimmer than cellBg, warmer than the
+     blue-tinted headerBg so pending rows never read as header stripes. */
+  --ml-pending-bg: #ececf0;
   --ml-rule-live-wash: rgba(42, 118, 210, 0.10);
   --ml-rule-dormant-hatch: rgba(0, 0, 0, 0.14);
   /* Level-indent step — TS mirrors this as INDENT_STEP (multilevelGrid.ts). */
@@ -214,6 +217,7 @@
   --ml-current: #e6e9f0;
   --ml-error: #ff6b6b;
   --ml-shade: rgba(255, 255, 255, 0.08);
+  --ml-pending-bg: #15171d;
   --ml-rule-live-wash: rgba(96, 150, 230, 0.16);
   --ml-rule-dormant-hatch: rgba(255, 255, 255, 0.14);
   --ml-indent-step: 14px;

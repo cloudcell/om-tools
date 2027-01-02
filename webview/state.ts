@@ -24,7 +24,132 @@ const VIEWPORT_LIMITS = {
   resumeQuietCapMs: 2500, // resumeWhenQuiet: hard cap on the hold
   rowHeightPx: 22,        // mirrors multilevelGrid METRICS.rowH (scroll px → row estimate)
   colWidthPx: 90,         // mirrors multilevelGrid METRICS.colW (scroll px → col estimate; per-view colWidths make it approximate — tail bands cover)
+  horizonScreens: 8,      // plan-34 B1: fill horizon in SCREENFULS each side of the pane (sized off visibleRows like the pane — never band count: bandRows is a cell budget, 8 bands < 1 screen at 365 cols)
 };
+
+/** plan-34 B1: a sorted, disjoint, non-empty [lo,hi) interval set — the
+ *  shape coverage bookkeeping, in-flight row ranges and header coverage
+ *  all share. Sets stay tiny (tens of intervals), so linear scans and an
+ *  insert-merge normalize are the right cost. */
+function normRanges(list: [number, number][]): [number, number][] {
+  const out = list.filter(([lo, hi]) => hi > lo).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let w = 0;
+  for (const cur of out) {
+    const last = w ? out[w - 1] : null;
+    if (last && cur[0] <= last[1]) last[1] = Math.max(last[1], cur[1]);
+    else out[w++] = cur;
+  }
+  out.length = w;
+  return out;
+}
+/** Insert-merge [lo,hi) into a normalized set, in place (live references
+ *  like ViewState.cellsCoverage keep pointing at the same set). */
+function covInsert(cov: [number, number][], lo: number, hi: number): void {
+  if (hi <= lo) return;
+  const merged = normRanges([...cov, [lo, hi]]);
+  cov.length = 0;
+  cov.push(...merged);
+}
+/** True when [lo,hi) is fully inside the set's union (normalized sets have
+ *  no adjacent intervals, so a single interval must contain it). */
+function covCovers(cov: [number, number][], lo: number, hi: number): boolean {
+  return cov.some(([a, b]) => a <= lo && b >= hi);
+}
+/** Remove [lo,hi) from the set, in place. */
+function rangeRemove(set: [number, number][], lo: number, hi: number): void {
+  const keep: [number, number][] = [];
+  for (const [a, b] of set) {
+    if (b <= lo || a >= hi) { keep.push([a, b]); continue; }
+    if (a < lo) keep.push([a, lo]);
+    if (b > hi) keep.push([hi, b]);
+  }
+  set.length = 0;
+  set.push(...keep);
+}
+/** [lo,hi) minus the union of a normalized set — the sub-ranges still needing work. */
+function rangesSubtract(set: [number, number][], lo: number, hi: number): [number, number][] {
+  const out: [number, number][] = [];
+  let cur = lo;
+  for (const [a, b] of set) {
+    if (b <= cur) continue;
+    if (a >= hi) break;
+    if (a > cur) out.push([cur, Math.min(a, hi)]);
+    cur = Math.max(cur, b);
+    if (cur >= hi) break;
+  }
+  if (cur < hi) out.push([cur, hi]);
+  return out;
+}
+/** Inclusive-exclusive index list [lo, hi) — for per-section header fallbacks. */
+function rangeIdx(lo: number, hi: number): number[] {
+  const out: number[] = [];
+  for (let i = lo; i < hi; i++) out.push(i);
+  return out;
+}
+/** plan-34 B1 (F10): install a headers reply into a full-length axis array
+ *  indexed by global position. A reply at least as long as the axis came
+ *  from an engine ignoring the range params — install it globally; anything
+ *  shorter is the requested slice, landed at `off`. Returns the installed
+ *  [lo,hi) coverage. */
+function installHeaders(dst: string[], headers: string[], off: number): [number, number] {
+  if (headers.length >= dst.length) {
+    for (let i = 0; i < dst.length; i++) dst[i] = headers[i] ?? "";
+    return [0, dst.length];
+  }
+  const hi = Math.min(dst.length, off + headers.length);
+  for (let i = off; i < hi; i++) dst[i] = headers[i - off] ?? "";
+  return [off, hi];
+}
+
+/** plan-34 B1 — one resumable fill run per view, keyed on the mounted cells
+ *  matrix (the runner is restartable: a same-shape reload refreshes the
+ *  record in place, a new matrix replaces it). Replaces the one-shot fill
+ *  IIFE: the eager chain streams the horizon window, then the ctx stays
+ *  registered so a viewport scroll into unfetched rows demand-fills through
+ *  the same band machinery (queue → in-flight → coverage → merge → notify). */
+interface FillCtx {
+  viewId: string;
+  /** The mounted matrix — `cells.cells` is the band write target and the
+   *  staleness key: the run dies when viewStates[viewId].cells moves on. */
+  cells: CellRangeDTO;
+  rk: string[][]; ck: string[][];
+  detail: ViewDetail;
+  pageSel: Record<string, string>;
+  pageSelKey: string;
+  pageSelComplete: boolean;
+  bandRows: number;
+  anchor: number; fillStart: number; vRows: number;
+  /** Horizon window in data rows — eager bands never issue outside it. */
+  winLo: number; winHi: number;
+  /** Fetched data-row intervals (normalized). UNFETCHED rows are exactly the
+   *  rows outside coverage AND outside inFlight — the demand path marks them
+   *  from coverage, never from the in-flight set. */
+  coverage: [number, number][];
+  /** Data rows with an outstanding band request — the dedupe set for
+   *  demand regions overlapping a still-running chain's horizon edge. */
+  inFlight: [number, number][];
+  /** Fetched row-header indexes — headers follow cell coverage (F10). */
+  hdrCoverage: [number, number][];
+  /** Eager bands remaining (two-stream horizon order), [r0, n] pairs. */
+  queue: [number, number][];
+  /** Scroll-demand bands — drained ahead of the eager queue. */
+  demand: [number, number][];
+  running: boolean;                       // a pumpFill is live
+  finishing: boolean; finishAgain: boolean; // fillTail reentrancy guard
+  winSnapDone: boolean;                   // the !packing windowed-snapshot pass ran this load
+  /** Waiters released at pump quiescence — the initial chain's ctl ownership joins here. */
+  waiters: (() => void)[];
+  /** Bands that exhausted the retry — drives fillError + the cache-put gates. */
+  failed: [number, number][];
+  fmtRec: { xf: Uint32Array; stride: number } | null;
+  fmtRev: number;
+  fmtHit: boolean;
+  fmtEntry: ResolutionEntry | null;
+  fmtFlipped: boolean;
+  fillRev: number;
+  liveRev: number | null;
+  lastNotify: number;
+}
 
 /** Default panel sizes, px (T-045); same as the CSS variables in styles.css. */
 export const DEFAULT_LAYOUT: Required<UiLayout> = {
@@ -80,6 +205,12 @@ export interface ViewState {
    *  scopes its sig scan to it instead of walking every mounted cell; the
    *  reader clears it — absent/null means rescan everything. */
   cellsDirtyRows?: { lo: number; hi: number } | null;
+  /** plan-34 B1: the fill runner's coverage set (sorted disjoint [lo,hi)
+   *  data-row intervals with fetched cells) — live reference, mutated in
+   *  place as bands land. Rows outside it are unfetched (they render the
+   *  same sparse-hole hint as in-flight rows) until a scroll demand-fills
+   *  them. Diagnostic/verification surface; the grid paints holes either way. */
+  cellsCoverage?: [number, number][];
   loading: boolean;
 }
 
@@ -372,6 +503,11 @@ export class Store {
   private notifyDepth = 0;
   /** Per-view load coalescing — see loadView's head comment. */
   private loadCtl = new Map<string, { inFlight: boolean; pending: boolean }>();
+  /** plan-34 B1: the resumable fill runner per view — lives past loadView's
+   *  return so demand fetch (viewport scroll into unfetched rows) re-enters
+   *  the same band machinery. Replaced on every fill start; stale runs kill
+   *  themselves via the cells-identity check. */
+  private fillCtx = new Map<string, FillCtx>();
   private pendingHeavy: { reason?: string } | null = null;
   private quietTimer: ReturnType<typeof setTimeout> | null = null;
   private quietCapTimer: ReturnType<typeof setTimeout> | null = null;
@@ -762,7 +898,7 @@ export class Store {
       }
     }
     for (const id of Object.keys(this.state.viewStates)) {
-      if (!this.groupForView(id)) { delete this.state.viewStates[id]; this.bandCache.evictView(id); this.loadCtl.delete(id); changed = true; }
+      if (!this.groupForView(id)) { delete this.state.viewStates[id]; this.bandCache.evictView(id); this.loadCtl.delete(id); this.fillCtx.delete(id); changed = true; }
     }
     if (!changed) return;
     this.syncViewMirror();
@@ -877,12 +1013,6 @@ export class Store {
       const revP = fmtCand || bandCand
         ? this.api.workspaceSummary().then((s) => s).catch(() => null)
         : null;
-      // Batched whole-axis header queries — one RPC per axis. Old engines
-      // lack them → fall back to the per-section queries.
-      const rowHeaders = await this.api.viewRowHeaders(viewId).then((r) => r.headers).catch(() =>
-        Promise.all(rk.map((_, i) => this.api.viewRowHeader(viewId, i).then((r) => r.header).catch(() => ""))));
-      const colHeaders = await this.api.viewColHeaders(viewId).then((r) => r.headers).catch(() =>
-        Promise.all(ck.map((_, i) => this.api.viewColHeader(viewId, i).then((r) => r.header).catch(() => ""))));
       // The first fetch is the visible PANE rectangle — the engine is
       // single-threaded FIFO, so it returns first and paints the viewport
       // in one pass; the banded tail streams the rest in when it lands
@@ -917,6 +1047,25 @@ export class Store {
       // floor(bandCells/paneCols) so vCols = paneCols always holds.
       const vRows = Math.min(Math.max(visibleRows, Math.floor(VIEWPORT_LIMITS.bandCells / paneCols)), rk.length - anchor);
       const vCols = Math.max(1, Math.min(paneCols, Math.floor(VIEWPORT_LIMITS.bandCells / vRows)));
+      // plan-34 B1: the fill horizon — a row window sized in SCREENFULS off
+      // visibleRows (never band count: bandRows is a cell budget). Bands
+      // step both ways from the pane inside it; rows outside stay unfetched
+      // until a scroll demand-fills them. fillStart keeps the partial-width
+      // pane rule: a pane narrower than the col axis leaves its rows in the
+      // band order so full-width bands cover the missed cols.
+      const fillStart = vCols === ck.length ? anchor + vRows : anchor;
+      const horRows = VIEWPORT_LIMITS.horizonScreens * visibleRows;
+      const horLo = Math.max(0, anchor - horRows);
+      const horHi = Math.min(rk.length, fillStart + horRows);
+      // plan-34 B1 (F10): headers bound to the coverage window — ranged
+      // row_header/col_header params (old engines ignore them and answer
+      // full-length; the install below indexes globally either way). Col
+      // headers cover the always-full col axis. Both kicked off now so they
+      // overlap the revision probe + pane fetch; awaited at publish.
+      const rowHeadersP = this.api.viewRowHeaders(viewId, horLo, horHi).then((r) => r.headers).catch(() =>
+        Promise.all(rangeIdx(horLo, horHi).map((i) => this.api.viewRowHeader(viewId, i).then((r) => r.header).catch(() => ""))));
+      const colHeadersP = this.api.viewColHeaders(viewId).then((r) => r.headers).catch(() =>
+        Promise.all(ck.map((_, i) => this.api.viewColHeader(viewId, i).then((r) => r.header).catch(() => ""))));
       // Resolve the piece-3 cache hit before the fill starts — a hit means
       // every fetch below goes values-only and formats replay from the
       // cached xfId map. The entry's xf length double-guards the key-space
@@ -936,7 +1085,12 @@ export class Store {
           && bandEntry.cells.length === rk.length * ck.length)) bandEntry = null;
       }
       let fmtHit = fmtEntry != null;
-      const bandHit = bandEntry != null;
+      // plan-34 B1 (r5-F6): the coverage stamp decides hit completeness —
+      // the request region is the horizon window. A partial entry still
+      // installs its covered rows (the matrix seeds below) and the fill
+      // demand-covers the rest; a horizon-truncated chain must NOT be
+      // mistaken for a complete fill on reload.
+      const entryCov = bandEntry ? normRanges((bandEntry.coverage ?? [[0, rk.length]]) as [number, number][]) : ([] as [number, number][]);
       // The pane request packs GRID_PAINT_CHANNELS too (the plan-22 preserved
       // option — ~+100ms first-touch for a formatted first paint). Without
       // it the pane painted raw, then a band's channels reformatted it —
@@ -947,7 +1101,10 @@ export class Store {
       const wantChannels = this.packing && !fmtHit ? GRID_PAINT_CHANNELS : null;
       // plan-27 S1: on a bandCache hit paneP itself is a ~200ms
       // evaluate_cells — the hit decision lands BEFORE it issues.
-      const paneP = !bandHit && rk.length && ck.length
+      // plan-34 B1: the pane only fetches rows seeded coverage doesn't
+      // already serve — a partial hit covering the pane pays zero
+      // evaluate_cells for first paint, same as a complete hit.
+      const paneP = rk.length && ck.length && !covCovers(entryCov, anchor, anchor + vRows)
         ? this.api.cellRange(viewId, rk.slice(anchor, anchor + vRows), ck.slice(colAnchor, colAnchor + vCols), {
             channels: wantChannels,
             channels_rle: wantChannels != null && FMT_PIPELINE.enabled,
@@ -995,12 +1152,7 @@ export class Store {
         : null;
       // updateDataCells scopes its sig scan to the cells-rows mutated
       // since the last repaint — merged across suppressed notifies.
-      const markCellsDirty = (lo: number, hi: number) => {
-        const vs = this.state.viewStates[viewId];
-        if (!vs) return;
-        const d = vs.cellsDirtyRows;
-        vs.cellsDirtyRows = d ? { lo: Math.min(d.lo, lo), hi: Math.max(d.hi, hi) } : { lo, hi };
-      };
+      const markCellsDirty = (lo: number, hi: number) => this.markCellsDirtyRows(viewId, lo, hi);
       // plan-27 S1 hit: install the cached matrix as the viewState's cells.
       // The .slice() detaches the cache from live edits — post-install
       // writes into viewStates[].cells must never reach the entry (r1-M1).
@@ -1025,9 +1177,18 @@ export class Store {
         // bandCache hit on a live-array reload: splice the cached matrix into
         // the mounted array instead of installing it — the identity-guarded
         // preserve survives, diffs repaint via the "cells" notify.
+        // plan-34 B1: splice only the entry's COVERED rows — a partial
+        // entry's uncovered slots are undefined and must not erase live
+        // values the previous fill already landed.
         if (bandEntry) {
           const arr = cells!.cells as any[], src = bandEntry.cells as any[];
-          for (let i = 0; i < src.length; i++) arr[i] = src[i];
+          for (const [lo, hi] of entryCov) {
+            const to = Math.min(hi, rk.length);
+            for (let r = Math.max(0, lo); r < to; r++) {
+              const base = r * ck.length;
+              for (let c = 0; c < ck.length; c++) arr[base + c] = src[base + c];
+            }
+          }
         }
       }
       // Visual->data maps survive a reload only while the key space is identical;
@@ -1035,6 +1196,17 @@ export class Store {
       const keepMaps = !!(prev && prev.viewId === viewId && sameKeys(rk, prev.rowKeys) && sameKeys(ck, prev.colKeys));
       const visRows = keepMaps ? (prev!.cellRowMap?.length ?? rk.length) : rk.length;
       const visCols = keepMaps ? (prev!.cellColMap?.length ?? ck.length) : ck.length;
+      // plan-34 B1 (F10): headers install by global position — a ranged
+      // reply lands at its offset; a full-length reply (old engine ignoring
+      // the range params) installs over the whole axis. On a same-keys
+      // reload the previous labels survive outside the horizon window
+      // (demand fills refresh them on scroll); "" = the dimCache/iid label
+      // fallback until then.
+      const rowHeaders = keepMaps && prev!.rowHeaders?.length === rk.length
+        ? prev!.rowHeaders.slice() : new Array<string>(rk.length).fill("");
+      const hdrCov = installHeaders(rowHeaders, await rowHeadersP, horLo);
+      const colHeaders = new Array<string>(ck.length).fill("");
+      installHeaders(colHeaders, await colHeadersP, 0);
       this.state.viewStates[viewId] = {
         viewId, viewName: detail.name, cubeId: detail.cube_id,
         rowDimIds: detail.row_dim_ids, colDimIds: detail.col_dim_ids, pageDimIds: detail.page_dim_ids,
@@ -1096,194 +1268,42 @@ export class Store {
       // cell_range, full snapshot) is quiet — NOT the pane's `quiet` flag —
       // so the loading overlay detaches at pane paint; band work is tracked
       // by the inline pending-band hint, not the modal.
-      if (cells && !bandEntry) (async () => {
-        const w = window as any;
-        w.__omBandedFill = (w.__omBandedFill ?? 0) + 1;
-        fillOwnsCtl = true;
-        try {
-          const arr = cells.cells as any[];
-          const bandRows = Math.max(1, Math.floor(VIEWPORT_LIMITS.bandCells / ck.length));
-          // Viewport anchor in DATA rows: live scroll on a mounted grid,
-          // else the session scroll pending restore — translated through
-          // the maps the grid publishes (identity on flat grids). Re-read
-          // live per band (vs the request-time `anchor`/`colAnchor` above):
-          // a mid-fill scroll re-anchors the repaint proximity gate.
-          const anchorRow = () => {
-            const st = this.scrollProbe?.(viewId) ?? this.pendingScrollByView.get(viewId) ?? null;
-            const vis = Math.max(0, Math.floor((st?.top ?? 0) / rowH));
+      // plan-34 B1: the tail is a RESUMABLE runner (FillCtx) keyed on the
+      // mounted matrix instead of a one-shot IIFE — the eager chain streams
+      // the horizon window [horLo, horHi) in two interleaved streams, the
+      // coverage set records fetched rows, and the ctx stays registered so
+      // a scroll into unfetched rows demand-fills through the same band
+      // machinery. A partial bandCache entry seeds the matrix; the runner
+      // covers the window's remainder.
+      if (cells) {
+        const ctx = this.beginFillRun(viewId, cells, rk, ck, detail, pageSel, pageSelKey, pageSelComplete,
+          { anchor, fillStart, vRows, winLo: horLo, winHi: horHi },
+          { entryCov, paneCov: paneCells && vCols === ck.length ? [anchor, anchor + vRows] : null, hdrCov },
+          { fmtRec, fmtRev, fillRev, fmtHit, fmtEntry, liveRev });
+        if (ctx.queue.length || ctx.demand.length) {
+          fillOwnsCtl = true;
+          this.drainFill(ctx).catch((e) => {
+            // Band fill failed after the windowed render succeeded — the
+            // view keeps its sparse cells and offers a retry affordance.
             const vs = this.state.viewStates[viewId];
-            const d = vs ? this.dataRowIndex(vs, vis) : vis;
-            return Math.max(0, Math.min(rk.length - 1, d >= 0 ? d : vis));
-          };
-
-          // Windowed channel snapshot — the packing=false fallback's early
-          // formats pass over the visible window. Relative to the pane
-          // request's extent now (it replaced the absolute band grid's
-          // anchor band): one band of slack above the pane, windowBandSpan
-          // bands of span, always covering [anchor, anchor + vRows). Under
-          // packing the pane's own channels cover the window, so it
-          // doesn't run.
-          const winLo = Math.max(0, anchor - bandRows);
-          const winHi = Math.min(rk.length, Math.max(winLo + VIEWPORT_LIMITS.windowBandSpan * bandRows, anchor + vRows));
-          const windowedSnapshot = async (): Promise<boolean> => {
-            const snapWin = await this.api
-              .gridViewportSnapshot(viewId, rk.slice(winLo, winHi), ck, pageSel, GRID_PAINT_CHANNELS, true)
-              .catch(() => null);
-            if (this.state.viewStates[viewId]?.cells !== cells) return false;
-            this.mergeChannelPaints(cells, rk.slice(winLo, winHi), ck, snapWin,
-              { dstRowOff: winLo, recRowOff: winLo, rec: fmtRec ?? undefined });
-            markCellsDirty(winLo, winHi);
-            this.notify("cells");
-            return true;
-          };
-          if (!this.packing && !(await windowedSnapshot())) return;
-
-          // Band order: the pane already covered [anchor, anchor + vRows) —
-          // bands step bandRows downward from its end, then wrap over
-          // [0, anchor); wrap bands clamp their end at `anchor` so pane
-          // rows are never refetched. A partial-width pane (vCols <
-          // ck.length) keeps its rows in the order instead — the
-          // full-width bands cover the cols the pane request missed.
-          const bandOrder: number[] = [];
-          const fillStart = vCols === ck.length ? anchor + vRows : anchor;
-          for (let r0 = fillStart; r0 < rk.length; r0 += bandRows) bandOrder.push(r0);
-          for (let r0 = 0; r0 < anchor; r0 += bandRows) bandOrder.push(r0);
-
-          let lastNotify = 0;
-          const failed: [number, number][] = [];
-          // piece 3: set when a mid-fill revision flip dropped a stale cache
-          // entry — the fill tail repaints formats via the snapshot pair.
-          let fmtFlipped = false;
-          for (let bi = 0; bi < bandOrder.length; bi++) {
-            const r0 = bandOrder[bi];
-            // Wrap bands (r0 < anchor) clamp their end at the pane's first
-            // row — its cells are already painted, never refetched.
-            const n = Math.min(bandRows, (r0 < anchor ? anchor : rk.length) - r0);
-            const bandRk = rk.slice(r0, r0 + n);
-            const bandChannels = this.packing && !fmtHit ? GRID_PAINT_CHANNELS : null;
-            const req = () => this.api.cellRange(viewId, bandRk, ck, {
-              channels: bandChannels,
-              channels_rle: bandChannels != null && FMT_PIPELINE.enabled,
-              quiet: true, view_detail: detail, page_selections: pageSel,
-            }).catch(() => null);
-            const band = (await req()) ?? (await req()); // one retry before surrender
-            if (band == null) { failed.push([r0, n]); continue; }
-            if (this.state.viewStates[viewId]?.cells !== cells) return;
-            // plan-27: minimum-contributor tag for the matrix cache.
-            if (typeof band.eval_workspace_revision === "number"
-              && (fillRev < 0 || band.eval_workspace_revision < fillRev))
-              fillRev = band.eval_workspace_revision;
-            // piece 3 flip-check: the workspace revision moved mid-fill —
-            // the cached map replayed so far is stale. Drop the entry,
-            // re-request this band with channels, and let the tail's
-            // snapshot repaint formats over the earlier values-only bands.
-            if (fmtHit && typeof band.eval_workspace_revision === "number"
-              && band.eval_workspace_revision !== liveRev) {
-              fmtHit = false;
-              fmtFlipped = true;
-              this.fmtResCache.delete(viewId, pageSelKey);
-              bi--;
-              continue;
-            }
-            // F1-fallback: a successful packed reply lacking both channel
-            // keys means the backend ignored the params — pin packing=false
-            // for the session; bands go back to values-only and the
-            // windowed+full snapshot pair restores formats. A failed
-            // cell_range never reaches here, so it can't flip the flag.
-            // Values-only cache-hit bands (bandChannels == null) never
-            // reach this check either.
-            const lostPacking = bandChannels != null && this.packing
-              && band.channels == null && band.channels_rle == null;
-            if (lostPacking) this.packing = false;
-            // Merge the band's own channel paints before the grid copy —
-            // the band paints formatted exactly once.
-            if (band.channels || band.channels_rle)
-              this.mergeChannelPaints(band, bandRk, ck, band,
-                { recRowOff: r0, rec: fmtRec ?? undefined });
-            else if (fmtHit)
-              this.replayCachedFormats(band.cells, ck.length, fmtEntry!, r0, ck.length);
-            for (let i = 0; i < n; i++)
-              for (let j = 0; j < ck.length; j++)
-                arr[(r0 + i) * ck.length + j] = band.cells[i * ck.length + j];
-            markCellsDirty(r0, r0 + n);
-            // On the flip, paint the anchor window now that its band cells
-            // are in the grid (the snapshot only merges non-empty slots).
-            if (lostPacking && !(await windowedSnapshot())) return;
-            // Repaint discipline: a landed band repaints only when it
-            // covers the live viewport or ~bandNotifyMs elapsed — per-band
-            // full notifies restart the rAF backfill and thrash under scroll.
-            const liveAnchor = anchorRow();
-            const now = performance.now();
-            if ((r0 < liveAnchor + VIEWPORT_LIMITS.anchorNearBelow && r0 + n > liveAnchor - VIEWPORT_LIMITS.anchorNearAbove) || now - lastNotify >= VIEWPORT_LIMITS.bandNotifyMs) {
-              this.notify("cells");
-              lastNotify = now;
-            }
-          }
-
-          // packing=false only: the full-snapshot half of the fallback pair
-          // formats everything the windowed snapshot didn't reach. It also
-          // repaints formats after a mid-fill revision flip (fmtFlipped) —
-          // bands that landed values-only before the flip keep stale
-          // replayed xfIds until this pass (the mutation's own refresh
-          // reloads the view anyway; this makes the flip self-healing even
-          // when that refresh is suppressed).
-          let fmtSnapOk = false;
-          if (!this.packing || fmtFlipped) {
-            const snap = await this.api.gridViewportSnapshot(viewId, rk, ck, pageSel, GRID_PAINT_CHANNELS, true).catch(() => null);
-            if (this.state.viewStates[viewId]?.cells !== cells) return;
-            fmtSnapOk = snap != null;
-            this.mergeChannelPaints(cells, rk, ck, snap, { rec: fmtRec ?? undefined });
-            markCellsDirty(0, rk.length);
-          }
-          // piece 3: store the recorded resolution map keyed on the fill's
-          // (minimum) revision tag — only when coverage is complete (under
-          // packing every band merged its own channels; under the snapshot
-          // pair the full snapshot painted). Flip-path fills stay uncached —
-          // the mutation's own refresh repaints and re-records cleanly.
-          if (fmtRec && !fmtFlipped && !this.formatTable.saturated) {
-            const complete = this.packing ? failed.length === 0 : fmtSnapOk;
-            if (complete)
-              this.fmtResCache.put(viewId, pageSelKey, { revision: fmtRev, xf: fmtRec.xf });
-          }
-          // plan-27 S1 store: the completed matrix — values + merged
-          // paints — under the fill's minimum contributor tag. Gate (r2-V5,
-          // deliberately NOT fmtRec's): every band wrote in BOTH modes AND
-          // channels landed (packing bands merge their own; the fallback's
-          // full snapshot must have succeeded) AND no mid-fill flip AND a
-          // fully-specified selection key. The .slice() snapshot detaches
-          // the entry from the live array (r1-M1 — edit echoes, session
-          // applies and optimistic writes must never corrupt it).
-          if (pageSelComplete && !fmtFlipped && fillRev >= 0
-            && failed.length === 0 && (this.packing || fmtSnapOk))
-            this.bandCache.put(viewId, pageSelKey, { revision: fillRev, cells: arr.slice(), rk, ck });
-          const vs = this.state.viewStates[viewId];
-          if (vs) vs.fillError = failed.length > 0;
-          if (this.state.viewStates[viewId]?.cells !== cells) return;
-          // Diagnostic: a full grid of empty display_values fires no
-          // renderDataCells warn — catch it once per blank episode (post-fmt).
-          if (arr.length) {
-            if (arr.every((c) => !c || !c.display_value)) {
-              if (!this.blankWarned.has(viewId)) {
-                this.blankWarned.add(viewId);
-                console.warn("[loadView] all-blank cell_range", { viewId, rk: rk.length, ck: ck.length, pageSel });
-              }
-            } else this.blankWarned.delete(viewId);
-          }
-          this.notify();
-        } finally {
-          w.__omBandedFill = Math.max(0, (w.__omBandedFill ?? 1) - 1);
-          // The fill owns the load's in-flight slot until now — release it
-          // and run the one deferred reload if anything asked mid-flight.
-          ctl.inFlight = false;
-          if (ctl.pending) { ctl.pending = false; void this.loadView(viewId); }
+            if (vs?.cells === cells) { vs.fillError = true; this.notify(); }
+            console.error("[state] loadView banded cell_range failed", e);
+          }).finally(() => {
+            // The fill owns the load's in-flight slot until now — release
+            // it and run the one deferred reload if anything asked mid-flight.
+            ctl.inFlight = false;
+            if (ctl.pending) { ctl.pending = false; void this.loadView(viewId); }
+          });
+        } else if (!(bandEntry && covCovers(entryCov, 0, rk.length))) {
+          // No bands to pump — the pane (or seeded coverage) already filled
+          // the window — but the tail still owes its formats snapshot and
+          // the coverage-stamped cache put: small views must cache too.
+          // A complete-coverage cache hit skips it, matching the old
+          // "a hit installs outright — no fill runs" rule (no re-put, no
+          // extra snapshot RPC on every warm open).
+          void this.finishFill(ctx);
         }
-      })().catch((e) => {
-        // Band fill failed after the windowed render succeeded — the view
-        // keeps its sparse cells and offers a retry affordance.
-        const vs = this.state.viewStates[viewId];
-        if (vs?.cells === cells) { vs.fillError = true; this.notify(); }
-        console.error("[state] loadView banded cell_range failed", e);
-      });
+      } else this.fillCtx.delete(viewId);
       await this.refreshRules();
       this.updateSelectionStats();
       await this.refreshUndoState();
@@ -1301,6 +1321,431 @@ export class Store {
         if (ctl.pending) { ctl.pending = false; void this.loadView(viewId); }
       }
     }
+  }
+
+  // ── plan-34 B1: resumable fill runner + demand fetch ─────────────────
+  // The fill tail is a runner (FillCtx), not a one-shot chain: the eager
+  // pass streams the horizon window in two interleaved streams (down from
+  // fillStart, up from anchor−1), then the ctx stays keyed on the mounted
+  // matrix so a viewport scroll into unfetched rows demand-fills through
+  // the same band path — same merge, same notify discipline, same
+  // fillSeq-style staleness (cells identity). Coverage — not the in-flight
+  // set — is the source of truth for "does this row need a request".
+
+  /** The mounted matrix moved on (or another run took over) — the run dies. */
+  private fillStale(ctx: FillCtx): boolean {
+    return this.fillCtx.get(ctx.viewId) !== ctx
+      || this.state.viewStates[ctx.viewId]?.cells !== ctx.cells;
+  }
+
+  /** updateDataCells' scoped-repaint hint — merged across suppressed notifies. */
+  private markCellsDirtyRows(viewId: string, lo: number, hi: number) {
+    const vs = this.state.viewStates[viewId];
+    if (!vs) return;
+    const d = vs.cellsDirtyRows;
+    vs.cellsDirtyRows = d ? { lo: Math.min(d.lo, lo), hi: Math.max(d.hi, hi) } : { lo, hi };
+  }
+
+  /** Create-or-refresh the run for this load. A same-shape reload keeps the
+   *  mounted matrix, so the run RESUMES on the same record — its in-flight
+   *  demand pump keeps draining and coverage carries over; a new matrix
+   *  orphans the old record (its pump dies on the stale check). */
+  private beginFillRun(viewId: string, cells: CellRangeDTO, rk: string[][], ck: string[][],
+    detail: ViewDetail, pageSel: Record<string, string>, pageSelKey: string, pageSelComplete: boolean,
+    geom: { anchor: number; fillStart: number; vRows: number; winLo: number; winHi: number },
+    seed: { entryCov: [number, number][]; paneCov: [number, number] | null; hdrCov: [number, number] },
+    fmt: { fmtRec: FillCtx["fmtRec"]; fmtRev: number; fillRev: number; fmtHit: boolean; fmtEntry: ResolutionEntry | null; liveRev: number | null }): FillCtx {
+    const prev = this.fillCtx.get(viewId);
+    const ctx: FillCtx = prev && prev.cells === cells ? prev : {
+      viewId, cells, rk, ck, detail, pageSel, pageSelKey, pageSelComplete,
+      bandRows: 1, anchor: 0, fillStart: 0, vRows: 0, winLo: 0, winHi: 0,
+      coverage: [], inFlight: [], hdrCoverage: [], queue: [], demand: [],
+      running: false, finishing: false, finishAgain: false, winSnapDone: false,
+      waiters: [], failed: [], fmtRec: null, fmtRev: -1, fmtHit: false,
+      fmtEntry: null, fmtFlipped: false, fillRev: -1, liveRev: null, lastNotify: 0,
+    };
+    if (ctx !== prev) this.fillCtx.set(viewId, ctx);
+    ctx.rk = rk; ctx.ck = ck; ctx.detail = detail;
+    ctx.pageSel = pageSel; ctx.pageSelKey = pageSelKey; ctx.pageSelComplete = pageSelComplete;
+    ctx.bandRows = Math.max(1, Math.floor(VIEWPORT_LIMITS.bandCells / ck.length));
+    ctx.anchor = geom.anchor; ctx.fillStart = geom.fillStart; ctx.vRows = geom.vRows;
+    ctx.winLo = geom.winLo; ctx.winHi = geom.winHi;
+    ctx.fmtRec = fmt.fmtRec; ctx.fmtRev = fmt.fmtRev;
+    ctx.fmtHit = fmt.fmtHit; ctx.fmtEntry = fmt.fmtEntry; ctx.fmtFlipped = false;
+    ctx.fillRev = fmt.fillRev; ctx.liveRev = fmt.liveRev;
+    ctx.lastNotify = 0; ctx.failed = []; ctx.winSnapDone = false;
+    for (const [lo, hi] of seed.entryCov) covInsert(ctx.coverage, lo, hi);
+    if (seed.paneCov) covInsert(ctx.coverage, seed.paneCov[0], seed.paneCov[1]);
+    // Row headers: only this load's install is marked covered — on a reused
+    // ctx the surviving outside-window labels re-probe on scroll (they may
+    // have renamed under it).
+    ctx.hdrCoverage = normRanges([seed.hdrCov]);
+    ctx.queue = this.horizonQueue(ctx);
+    const vs = this.state.viewStates[viewId];
+    if (vs && vs.cells === ctx.cells) vs.cellsCoverage = ctx.coverage;
+    return ctx;
+  }
+
+  /** Two-stream eager order inside the horizon window (r7-F7): bands step
+   *  DOWN from fillStart and UP from anchor−1, interleaved, each bounded by
+   *  the window — the wrap-clamp rule (up bands end at the pane's first
+   *  row, pane rows are never refetched) is preserved, and a partial-width
+   *  pane (fillStart = anchor) keeps its rows in the down stream so
+   *  full-width bands cover the cols the pane missed. Bands outside the
+   *  window are never queued eagerly; fully-covered bands drop out. */
+  private horizonQueue(ctx: FillCtx): [number, number][] {
+    const { bandRows, anchor, fillStart, winLo, winHi } = ctx;
+    const down: [number, number][] = [];
+    for (let r0 = fillStart; r0 < winHi; r0 += bandRows) down.push([r0, Math.min(bandRows, winHi - r0)]);
+    const up: [number, number][] = [];
+    for (let e = anchor; e > winLo;) {
+      const r0 = Math.max(winLo, e - bandRows);
+      up.push([r0, e - r0]);
+      e = r0;
+    }
+    const q: [number, number][] = [];
+    for (let i = 0; i < Math.max(down.length, up.length); i++) {
+      if (i < down.length) q.push(down[i]);
+      if (i < up.length) q.push(up[i]);
+    }
+    return q.filter(([r0, n]) => !covCovers(ctx.coverage, r0, r0 + n));
+  }
+
+  /** The initial chain's ctl ownership: wait until the queues and every
+   *  in-flight range drain — joining a foreign pump instead of racing it
+   *  (a demand fill can already be running when a reload launches). */
+  private async drainFill(ctx: FillCtx): Promise<void> {
+    while (!this.fillStale(ctx)
+           && (ctx.running || ctx.queue.length || ctx.demand.length || ctx.inFlight.length)) {
+      if (ctx.running) await new Promise<void>((r) => ctx.waiters.push(r));
+      else await this.pumpFill(ctx);
+    }
+  }
+
+  /** The issue loop — demand bands ahead of the eager queue, each clipped
+   *  to rows neither covered nor in-flight (a demand region can overlap
+   *  the horizon edge of a still-running chain). Re-entrant-safe: a second
+   *  invocation while one is live just leaves the shared queues to it. */
+  private async pumpFill(ctx: FillCtx): Promise<void> {
+    if (ctx.running) return;
+    ctx.running = true;
+    const w = window as any;
+    w.__omBandedFill = (w.__omBandedFill ?? 0) + 1;
+    try {
+      // Windowed channel snapshot — the packing=false fallback's early
+      // formats pass over the pane-relative window (see fillWindowedSnapshot).
+      if (!ctx.winSnapDone && !this.packing) {
+        ctx.winSnapDone = true;
+        if (!(await this.fillWindowedSnapshot(ctx))) return;
+      }
+      while (!this.fillStale(ctx)) {
+        const band = ctx.demand.shift() ?? ctx.queue.shift();
+        if (!band) break;
+        const covered = normRanges([...ctx.coverage, ...ctx.inFlight]);
+        const pieces = rangesSubtract(covered, band[0], band[0] + band[1]);
+        for (const [p0, p1] of pieces) {
+          if (this.fillStale(ctx)) return;
+          ctx.inFlight.push([p0, p1]);
+          try {
+            if (!(await this.fillBand(ctx, p0, p1 - p0))) return;
+          } finally {
+            rangeRemove(ctx.inFlight, p0, p1);
+          }
+        }
+      }
+    } finally {
+      w.__omBandedFill = Math.max(0, (w.__omBandedFill ?? 1) - 1);
+      ctx.running = false;
+    }
+    if (!this.fillStale(ctx)) await this.finishFill(ctx);
+    const waiters = ctx.waiters;
+    ctx.waiters = [];
+    for (const f of waiters) f();
+  }
+
+  /** One band request + merge — the shared body of eager and demand fills:
+   *  one retry, fillSeq staleness, min-revision tag, fmt flip re-issue,
+   *  packing-loss detection, channel merge / cached-format replay, cells
+   *  write + coverage stamp + scoped repaint. Returns false on abort. */
+  private async fillBand(ctx: FillCtx, r0: number, n: number): Promise<boolean> {
+    const { viewId, rk, ck } = ctx;
+    const arr = ctx.cells.cells as any[];
+    const bandRk = rk.slice(r0, r0 + n);
+    // fmtHit bands go values-only + replay — UNLESS the cached xf map has
+    // unrecorded slots in this range (NO_XF = never fetched, e.g. a
+    // horizon-truncated region), which takes real channels instead.
+    const xfMissing = !!(ctx.fmtHit && ctx.fmtEntry && this.fmtEntryHasHole(ctx.fmtEntry, r0, n, ck.length));
+    const bandChannels = this.packing && (!ctx.fmtHit || xfMissing) ? GRID_PAINT_CHANNELS : null;
+    const req = () => this.api.cellRange(viewId, bandRk, ck, {
+      channels: bandChannels,
+      channels_rle: bandChannels != null && FMT_PIPELINE.enabled,
+      quiet: true, view_detail: ctx.detail, page_selections: ctx.pageSel,
+    }).catch(() => null);
+    const band = (await req()) ?? (await req()); // one retry before surrender
+    if (band == null) { ctx.failed.push([r0, n]); return true; }
+    if (this.fillStale(ctx)) return false;
+    // plan-27: minimum-contributor tag for the matrix cache.
+    if (typeof band.eval_workspace_revision === "number"
+      && (ctx.fillRev < 0 || band.eval_workspace_revision < ctx.fillRev))
+      ctx.fillRev = band.eval_workspace_revision;
+    // piece 3 flip-check: the workspace revision moved mid-fill — the
+    // cached map replayed so far is stale. Drop the entry, re-issue this
+    // band at demand front with channels, and let the tail's snapshot
+    // repaint formats over the earlier values-only bands.
+    if (ctx.fmtHit && typeof band.eval_workspace_revision === "number"
+      && band.eval_workspace_revision !== ctx.liveRev) {
+      ctx.fmtHit = false;
+      ctx.fmtFlipped = true;
+      this.fmtResCache.delete(viewId, ctx.pageSelKey);
+      ctx.demand.unshift([r0, n]);
+      return true;
+    }
+    // F1-fallback: a successful packed reply lacking both channel keys means
+    // the backend ignored the params — pin packing=false for the session;
+    // bands go back to values-only and the windowed+coverage snapshot pair
+    // restores formats. A failed cell_range never reaches here, so it can't
+    // flip the flag. Values-only cache-hit bands (bandChannels == null)
+    // never reach this check either.
+    const lostPacking = bandChannels != null && this.packing
+      && band.channels == null && band.channels_rle == null;
+    if (lostPacking) this.packing = false;
+    // fmtRec lazy init — a pane-skipping load (covered partial hit) or a
+    // demand fill starts the recording buffer at its first contributing band.
+    if (!ctx.fmtHit && FMT_PIPELINE.enabled && !this.formatTable.saturated && !ctx.fmtRec
+      && typeof band.eval_workspace_revision === "number") {
+      ctx.fmtRev = band.eval_workspace_revision;
+      ctx.fmtRec = { xf: new Uint32Array(rk.length * ck.length).fill(FMT_NO_XF), stride: ck.length };
+    }
+    // Merge the band's own channel paints before the grid copy — the band
+    // paints formatted exactly once.
+    if (band.channels || band.channels_rle)
+      this.mergeChannelPaints(band, bandRk, ck, band,
+        { recRowOff: r0, rec: ctx.fmtRec ?? undefined });
+    else if (ctx.fmtHit && ctx.fmtEntry)
+      this.replayCachedFormats(band.cells, ck.length, ctx.fmtEntry, r0, ck.length);
+    for (let i = 0; i < n; i++)
+      for (let j = 0; j < ck.length; j++)
+        arr[(r0 + i) * ck.length + j] = band.cells[i * ck.length + j];
+    covInsert(ctx.coverage, r0, r0 + n);
+    this.markCellsDirtyRows(viewId, r0, r0 + n);
+    // On the flip, paint the anchor window now that its band cells are in
+    // the grid (the snapshot only merges non-empty slots).
+    if (lostPacking && !(await this.fillWindowedSnapshot(ctx))) return false;
+    // Repaint discipline: a landed band repaints only when it covers the
+    // live viewport or ~bandNotifyMs elapsed — per-band full notifies
+    // restart the rAF backfill and thrash under scroll.
+    const liveAnchor = this.fillAnchorRow(ctx);
+    const now = performance.now();
+    if ((r0 < liveAnchor + VIEWPORT_LIMITS.anchorNearBelow && r0 + n > liveAnchor - VIEWPORT_LIMITS.anchorNearAbove) || now - ctx.lastNotify >= VIEWPORT_LIMITS.bandNotifyMs) {
+      this.notify("cells");
+      ctx.lastNotify = now;
+    }
+    return true;
+  }
+
+  /** fmtEntry slots the band would replay — FMT_NO_XF anywhere means the
+   *  range was never format-resolved (unfetched under the horizon), so the
+   *  band must carry real channels. */
+  private fmtEntryHasHole(entry: ResolutionEntry, r0: number, n: number, stride: number): boolean {
+    const xf = entry.xf;
+    for (let r = 0; r < n; r++) {
+      const base = (r0 + r) * stride;
+      for (let c = 0; c < stride; c++) if (xf[base + c] === FMT_NO_XF) return true;
+    }
+    return false;
+  }
+
+  /** Windowed channel snapshot — the packing=false fallback's early formats
+   *  pass over the pane-relative window: one band of slack above the pane,
+   *  windowBandSpan bands of span, always covering [anchor, anchor+vRows).
+   *  Under packing the pane's own channels cover the window, so it doesn't
+   *  run. False only on staleness (a failed RPC merges nothing). */
+  private async fillWindowedSnapshot(ctx: FillCtx): Promise<boolean> {
+    const { viewId, rk, ck } = ctx;
+    const winLo = Math.max(0, ctx.anchor - ctx.bandRows);
+    const winHi = Math.min(rk.length, Math.max(winLo + VIEWPORT_LIMITS.windowBandSpan * ctx.bandRows, ctx.anchor + ctx.vRows));
+    const snapWin = await this.api
+      .gridViewportSnapshot(viewId, rk.slice(winLo, winHi), ck, ctx.pageSel, GRID_PAINT_CHANNELS, true)
+      .catch(() => null);
+    if (this.fillStale(ctx)) return false;
+    this.mergeChannelPaints(ctx.cells, rk.slice(winLo, winHi), ck, snapWin,
+      { dstRowOff: winLo, recRowOff: winLo, rec: ctx.fmtRec ?? undefined });
+    this.markCellsDirtyRows(viewId, winLo, winHi);
+    this.notify("cells");
+    return true;
+  }
+
+  /** Fill quiescence → the tail pass (formats snapshot, cache puts,
+   *  fillError, blank diagnostic). Reentrancy-guarded: demand fills can
+   *  reach it while an earlier tail is still awaiting — one runs at a time
+   *  and re-runs when work landed mid-pass. */
+  private async finishFill(ctx: FillCtx): Promise<void> {
+    if (ctx.finishing) { ctx.finishAgain = true; return; }
+    ctx.finishing = true;
+    try {
+      do {
+        ctx.finishAgain = false;
+        if (this.fillStale(ctx)) return;
+        // Not quiescent — the live pump's own finish covers the tail.
+        if (ctx.demand.length || ctx.queue.length || ctx.inFlight.length) return;
+        await this.fillTail(ctx);
+      } while (ctx.finishAgain);
+    } finally {
+      ctx.finishing = false;
+    }
+  }
+
+  /** The post-fill pass: packing=false / fmtFlipped gets a snapshot per
+   *  coverage interval (bounded — never a whole-axis fetch); the caches
+   *  put under the fill's minimum-contributor tag with the coverage stamp;
+   *  fillError and the all-blank diagnostic update as before. */
+  private async fillTail(ctx: FillCtx): Promise<void> {
+    const { viewId, rk, ck } = ctx;
+    let fmtSnapOk = false;
+    if (!this.packing || ctx.fmtFlipped) {
+      let ok = true;
+      for (const [lo, hi] of ctx.coverage) {
+        const snap = await this.api.gridViewportSnapshot(viewId, rk.slice(lo, hi), ck, ctx.pageSel, GRID_PAINT_CHANNELS, true).catch(() => null);
+        if (this.fillStale(ctx)) return;
+        ok = ok && snap != null;
+        this.mergeChannelPaints(ctx.cells, rk.slice(lo, hi), ck, snap,
+          { dstRowOff: lo, recRowOff: lo, rec: ctx.fmtRec ?? undefined });
+        this.markCellsDirtyRows(viewId, lo, hi);
+      }
+      fmtSnapOk = ok;
+    }
+    // Demand re-coverage clears a band's failure — fillError reflects what
+    // is still unfetched, not what once failed.
+    ctx.failed = ctx.failed.filter(([lo, hi]) => !covCovers(ctx.coverage, lo, lo + hi));
+    // piece 3: store the recorded resolution map keyed on the fill's
+    // (minimum) revision tag — only when the fetched coverage's bands all
+    // landed (packing: every band merged its own channels; fallback: the
+    // interval snapshots painted). NO_XF holes in the recorded map mark
+    // unfetched rows — a later fmtHit load replays them as unformatted and
+    // the demand path re-requests their channels (fmtEntryHasHole).
+    if (ctx.fmtRec && !ctx.fmtFlipped && !this.formatTable.saturated) {
+      const complete = this.packing ? ctx.failed.length === 0 : fmtSnapOk;
+      if (complete)
+        this.fmtResCache.put(viewId, ctx.pageSelKey, { revision: ctx.fmtRev, xf: ctx.fmtRec.xf });
+    }
+    // plan-27 S1 store: the fetched matrix — values + merged paints — under
+    // the fill's minimum contributor tag, with the plan-34 coverage stamp a
+    // later load needs to tell complete from partial. Gate (r2-V5,
+    // deliberately NOT fmtRec's): every band wrote in BOTH modes AND
+    // channels landed AND no mid-fill flip AND a fully-specified selection
+    // key. The .slice() snapshot detaches the entry from the live array.
+    if (ctx.pageSelComplete && !ctx.fmtFlipped && ctx.fillRev >= 0
+      && ctx.failed.length === 0 && (this.packing || fmtSnapOk))
+      this.bandCache.put(viewId, ctx.pageSelKey, {
+        revision: ctx.fillRev, cells: (ctx.cells.cells as any[]).slice(), rk, ck,
+        coverage: ctx.coverage.map((r) => [r[0], r[1]] as [number, number]),
+      });
+    if (this.fillStale(ctx)) return;
+    const vs = this.state.viewStates[viewId];
+    if (vs) vs.fillError = ctx.failed.length > 0;
+    // Diagnostic: a full grid of empty display_values fires no
+    // renderDataCells warn — catch it once per blank episode (post-fmt).
+    const arr = ctx.cells.cells as any[];
+    if (arr.length) {
+      if (arr.every((c) => !c || !c.display_value)) {
+        if (!this.blankWarned.has(viewId)) {
+          this.blankWarned.add(viewId);
+          console.warn("[loadView] all-blank cell_range", { viewId, rk: rk.length, ck: ck.length, pageSel: ctx.pageSel });
+        }
+      } else this.blankWarned.delete(viewId);
+    }
+    this.notify();
+  }
+
+  /** Viewport anchor in DATA rows: live scroll on a mounted grid, else the
+   *  session scroll pending restore — translated through the maps the grid
+   *  publishes (identity on flat grids). Re-read live per band: a mid-fill
+   *  scroll re-anchors the repaint proximity gate. */
+  private fillAnchorRow(ctx: FillCtx): number {
+    const st = this.scrollProbe?.(ctx.viewId) ?? this.pendingScrollByView.get(ctx.viewId) ?? null;
+    const vis = Math.max(0, Math.floor((st?.top ?? 0) / VIEWPORT_LIMITS.rowHeightPx));
+    const vs = this.state.viewStates[ctx.viewId];
+    const d = vs ? this.dataRowIndex(vs, vis) : vis;
+    return Math.max(0, Math.min(ctx.rk.length - 1, d >= 0 ? d : vis));
+  }
+
+  /** plan-34 B1 demand fetch: the grid's scroll listener reports the
+   *  viewport (rAF-throttled); rows inside it that are neither covered nor
+   *  in-flight get quiet band fetches — same evalFill path, same merge +
+   *  markCellsDirty + notify("cells") as the eager tail, never touching the
+   *  activity feed or the loading gate (plan-33 quiet rules). */
+  onViewportScroll(viewId: string, st: { top: number; left: number; clientHeight: number }): void {
+    const ctx = this.fillCtx.get(viewId);
+    const vs = this.state.viewStates[viewId];
+    if (!ctx || !vs || vs.cells !== ctx.cells || !st.clientHeight) return;
+    const rowH = VIEWPORT_LIMITS.rowHeightPx;
+    const vis0 = Math.max(0, Math.floor(st.top / rowH));
+    const visEnd = Math.min(vs.cellRowMap?.length ?? ctx.rk.length,
+      vis0 + Math.ceil(st.clientHeight / rowH) + 1);
+    // Visual → data rows via the grid's published map (placeholders skip).
+    let lo = -1, hi = -1;
+    for (let i = vis0; i < visEnd; i++) {
+      const d = this.dataRowIndex(vs, i);
+      if (d >= 0 && d < ctx.rk.length) { if (lo < 0 || d < lo) lo = d; if (d + 1 > hi) hi = d + 1; }
+    }
+    if (lo < 0) return;
+    this.scheduleDemand(ctx, lo, hi);
+  }
+
+  /** Queue the demand bands for [lo,hi): rows already covered or in-flight
+   *  dedupe out; eager-queue bands overlapping the need promote to the
+   *  demand lane (serving in-window work now beats re-chunking it); the
+   *  remaining hole chunks at bandRows. Headers for the region fetch
+   *  alongside the cells (F10). */
+  private scheduleDemand(ctx: FillCtx, lo: number, hi: number) {
+    for (let i = 0; i < ctx.queue.length; i++) {
+      const [r0, n] = ctx.queue[i];
+      if (r0 < hi && r0 + n > lo) { ctx.queue.splice(i--, 1); ctx.demand.push([r0, n]); }
+    }
+    const taken = normRanges([...ctx.coverage, ...ctx.inFlight, ...ctx.demand]);
+    for (const [hlo, hhi] of rangesSubtract(taken, lo, hi)) {
+      for (let r = hlo; r < hhi; r += ctx.bandRows)
+        ctx.demand.push([r, Math.min(ctx.bandRows, hhi - r)]);
+    }
+    if (!ctx.demand.length) return;
+    ctx.demand.sort((a, b) => a[0] - b[0]);
+    this.ensureHeaderRange(ctx, lo, hi);
+    void this.pumpFill(ctx).catch((e) => console.error("[state] demand fill failed", e));
+  }
+
+  /** Ranged row-header fetch for a demand region (F10) — cells and labels
+   *  travel the same coverage. Installs by global position like the load
+   *  path; a failure drops coverage so a later scroll can retry (labels
+   *  degrade to the dimCache/iid fallback meanwhile, never fatal). */
+  private ensureHeaderRange(ctx: FillCtx, lo: number, hi: number) {
+    const vs = this.state.viewStates[ctx.viewId];
+    if (!vs || vs.cells !== ctx.cells) return;
+    const missing = rangesSubtract(ctx.hdrCoverage, lo, hi);
+    if (!missing.length) return;
+    for (const [mlo, mhi] of missing) covInsert(ctx.hdrCoverage, mlo, mhi);
+    const fetchOne = async (mlo: number, mhi: number) => {
+      try {
+        const r = await this.api.viewRowHeaders(ctx.viewId, mlo, mhi);
+        return { mlo, mhi, headers: r.headers ?? [] };
+      } catch {
+        // Engines without the batch query: per-section fallback over the range.
+        try {
+          const headers = await Promise.all(rangeIdx(mlo, mhi).map((i) =>
+            this.api.viewRowHeader(ctx.viewId, i).then((r) => r.header).catch(() => "")));
+          return { mlo, mhi, headers };
+        } catch { return { mlo, mhi, headers: null as string[] | null }; }
+      }
+    };
+    void Promise.all(missing.map(([mlo, mhi]) => fetchOne(mlo, mhi))).then((parts) => {
+      const v = this.state.viewStates[ctx.viewId];
+      if (!v || v.cells !== ctx.cells) return;
+      for (const p of parts) {
+        if (!p) continue;
+        if (p.headers) installHeaders(v.rowHeaders, p.headers, p.mlo);
+        else rangeRemove(ctx.hdrCoverage, p.mlo, p.mhi);
+      }
+      this.notify();
+    });
   }
 
   // ---- Aggregate panes (Quantrix editor groups) ----
@@ -1387,7 +1832,7 @@ export class Store {
     if (idx < 0) return;
     g.tabs.splice(idx, 1);
     if (g.activeTab === viewId) { g.activeTab = g.tabs[Math.max(0, idx - 1)]?.viewId ?? null; this.clearRuleSelection(g); }
-    if (!this.groupForView(viewId)) { delete this.state.viewStates[viewId]; this.bandCache.evictView(viewId); this.loadCtl.delete(viewId); }
+    if (!this.groupForView(viewId)) { delete this.state.viewStates[viewId]; this.bandCache.evictView(viewId); this.loadCtl.delete(viewId); this.fillCtx.delete(viewId); }
     const emptied = g.tabs.length === 0 && this.state.viewGroups.length > 1;
     if (emptied) this.removeGroup(gid);
     this.syncViewMirror();
@@ -1764,6 +2209,14 @@ export class Store {
   }
   dataColIndex(v: ViewState, visCol: number): number {
     return v.cellColMap ? v.cellColMap[visCol] ?? -1 : (visCol < v.colKeys.length ? visCol : -1);
+  }
+  /** plan-34 B1 (r5-F6): the renderer's unfetched mark — true while a fill
+   *  run is mounted and the data row sits OUTSIDE its coverage set: pending,
+   *  NOT in-flight (no request has gone out — the demand path is the only
+   *  way in). No run mounted / no coverage published → nothing pending. */
+  isDataRowUnfetched(viewId: string, dataRow: number): boolean {
+    const cov = this.state.viewStates[viewId]?.cellsCoverage;
+    return !!cov && !covCovers(cov, dataRow, dataRow + 1);
   }
   /** Cell-data index -> visual grid index (selection coordinates). -1 when the
    *  data row/col has no visible entry (shouldn't happen for leaf keys). */
@@ -2598,6 +3051,7 @@ export class Store {
     // table. Drop both unconditionally (also covers the !stale path).
     this.fmtResCache.clear();
     this.bandCache.clear(); // plan-27: same reason — the new runtime's counter restarts
+    this.fillCtx.clear();   // plan-34 B1: runners bind to dead viewStates — drop them
     this.formatTable = new FormatTable();
     const stale = this.state.openTabs.length > 0 || this.state.activeView !== null || this.state.filePath !== null || this.state.dirty;
     if (!stale) { await this.refreshModel(); return; }
@@ -2615,6 +3069,7 @@ export class Store {
     this.formatTable = new FormatTable(); // workspace-scoped — xfIds must not cross a load
     this.fmtResCache.clear(); // piece 3 — the revision counter resets to 0 on load; cached maps die with their table
     this.bandCache.clear(); // plan-27 — same edge: keys and revisions die with the workspace
+    this.fillCtx.clear();   // plan-34 B1 — runners bind to dead viewStates
     this.viewPrefsByView = {};
     this.pendingSessionViews = null;
     this.problemCubes.clear();

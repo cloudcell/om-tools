@@ -1065,8 +1065,20 @@ export class MultilevelGrid {
 
     // Scroll container
     const scroll = el("div", { class: "ml-grid-scroll", style: { position: "relative", width: "100%", height: "100%", overflow: "auto" } }) as HTMLElement;
-    // Newly-visible pending repaints land within a frame of the scroll.
-    scroll.addEventListener("scroll", () => this.armPendingPaintFlush(), { passive: true });
+    // Newly-visible pending repaints land within a frame of the scroll, and
+    // the fill runner hears about viewport moves (plan-34 B1 demand fetch) —
+    // scroll events fire at display rate, so the store call is rAF-throttled;
+    // the store dedupes covered/in-flight rows itself.
+    scroll.addEventListener("scroll", () => {
+      this.armPendingPaintFlush();
+      if (this.demandScrollArmed) return;
+      this.demandScrollArmed = true;
+      requestAnimationFrame(() => {
+        this.demandScrollArmed = false;
+        const v = this.store.viewOf(this.gid);
+        if (v) this.store.onViewportScroll(v.viewId, { top: scroll.scrollTop, left: scroll.scrollLeft, clientHeight: scroll.clientHeight });
+      });
+    }, { passive: true });
 
     // Inner canvas (full content size — establishes scrollable area).
     // Elements draw only right+bottom borders; canvas supplies top+left so
@@ -2019,13 +2031,19 @@ export class MultilevelGrid {
     if (!cell) {
       // Sparse-fill hole — selectable like a real cell, so a selected hole
       // paints the same selected class + selBg/selFg a rebuild would show.
+      // plan-34 B1 (r5-F6): a hole whose data row is outside the fill run's
+      // coverage set is UNFETCHED — pending, not in-flight (no request has
+      // gone out for it). The pending tint is the coverage-derived dimmed
+      // hint; a demand fill lands the cells and clears it in place on the
+      // band's notify("cells") dirty-row repaint.
+      const pending = this.store.isDataRowUnfetched(this.store.viewOf(this.gid)?.viewId ?? "", cellR);
       return {
-        cls: isSel ? "ml-cell empty selected" : "ml-cell empty",
+        cls: isSel ? "ml-cell empty selected" : pending ? "ml-cell empty pending" : "ml-cell empty",
         styles: {
           position: "absolute", left: x + "px", top: y + "px",
           width: this.colW(c) + "px", height: METRICS.rowH + "px",
           borderRight: `1px solid ${COLORS.gridline}`, borderBottom: `1px solid ${COLORS.gridline}`,
-          background: isSel ? COLORS.selBg : COLORS.cellBg,
+          background: isSel ? COLORS.selBg : pending ? "var(--ml-pending-bg)" : COLORS.cellBg,
           color: isSel ? COLORS.selFg : COLORS.cellFg,
         },
         text: "", title: "", markHard: false, isReal: false,
@@ -2184,6 +2202,9 @@ export class MultilevelGrid {
    *  node's paint lags it. */
   private pendingCellPaints = new Set<{ r: number; c: number; node: HTMLElement; sig: unknown[]; tri: HTMLElement | null }>();
   private pendingPaintArmed = false;
+  /** plan-34 B1: rAF gate on the scroll→demand-fill store callback — scroll
+   *  events fire at display rate, one viewport report per frame is enough. */
+  private demandScrollArmed = false;
 
   private armPendingPaintFlush() {
     if (this.pendingPaintArmed || this.pendingCellPaints.size === 0) return;

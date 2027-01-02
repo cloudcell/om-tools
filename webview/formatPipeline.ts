@@ -651,6 +651,12 @@ export interface BandEntry {
     cells: (CellDTO | undefined)[];
     rk: string[][];
     ck: string[][];
+    /** plan-34 B1 (r5-F6): sorted disjoint [lo,hi) data-row intervals the
+     *  fill actually fetched — horizon-bounded fills cache PARTIAL matrices.
+     *  A hit is complete only when coverage ⊇ the request region; a partial
+     *  hit seeds the matrix and demand-fills the remainder. Absent = a
+     *  legacy/hand-built entry assumed complete. */
+    coverage?: [number, number][];
 }
 
 export class BandCache {

@@ -272,8 +272,16 @@ export class OmApi {
   // Batched whole-axis variants — session layer resolves names client-side,
   // one keys RPC instead of one per section. Old engines throw → callers
   // fall back to the per-section queries.
-  viewRowHeaders(viewId: string): Promise<{ headers: string[] }> { return this.t.request("query", { query_id: "view_row_headers", params: { view_id: viewId } }); }
-  viewColHeaders(viewId: string): Promise<{ headers: string[] }> { return this.t.request("query", { query_id: "view_col_headers", params: { view_id: viewId } }); }
+  // plan-34 B1 (F10): optional row_lo/row_hi / col_lo/col_hi bound the reply
+  // to a key-space range (default full axis — backward compatible); engines
+  // that predate the params ignore them and answer full-length, which
+  // callers detect by reply length and index by global position.
+  viewRowHeaders(viewId: string, rowLo?: number, rowHi?: number): Promise<{ headers: string[] }> {
+    return this.t.request("query", { query_id: "view_row_headers", params: { view_id: viewId, ...(rowLo != null ? { row_lo: rowLo } : {}), ...(rowHi != null ? { row_hi: rowHi } : {}) } });
+  }
+  viewColHeaders(viewId: string, colLo?: number, colHi?: number): Promise<{ headers: string[] }> {
+    return this.t.request("query", { query_id: "view_col_headers", params: { view_id: viewId, ...(colLo != null ? { col_lo: colLo } : {}), ...(colHi != null ? { col_hi: colHi } : {}) } });
+  }
   /** plan-22 F1/F2 options: `channels` asks the session backend to pack each
    *  @-channel probe into the same evaluate_cells (reply gains `channels`);
    *  `quiet` keeps the call off the loading bus; `view_detail`/
