@@ -25,4 +25,13 @@ if (existsSync('dist/om_engine.wasm')) {
         if (!existsSync(join('dist', p))) die('missing dist legal/provenance file: ' + p);
     }
 }
+// plan-34 Phase E shared-memory variant: opt-in artifact — when vendored, the
+// packaged copy must be byte-identical to the pinned one.
+if (existsSync('engine/om_engine.shared.wasm')) {
+    const sw = readFileSync('engine/om_engine.shared.wasm');
+    if (sw.subarray(0, 4).toString('hex') !== '0061736d') die('invalid shared WASM magic');
+    if (existsSync('dist/om_engine.shared.wasm') &&
+        digest(readFileSync('dist/om_engine.shared.wasm'), 'sha256') !== digest(sw, 'sha256'))
+        die('packaged shared engine differs from pinned engine');
+}
 console.log('[engine-verify] OK', { blob, sha256, sourceVerified: m.engine_commit_verified });

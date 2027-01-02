@@ -155,6 +155,9 @@ if (existsSync(`${tsRuntimeDir}/src/engineWorker.ts`)) {
 }
 if (wasmSrc) copyFileSync(wasmSrc, "dist/om_engine.wasm");
 else if (tsBundled) console.warn("om_engine.wasm not found — embedded engine unavailable in this build");
+// plan-34 Phase E shared-memory variant — opt-in artifact, silent when absent.
+const sharedWasmSrc = [`${tsRuntimeDir}/assets/om_engine.shared.wasm`, `${tsRuntimeDir}/dist/om_engine.shared.wasm`, "engine/om_engine.shared.wasm"].find(existsSync);
+if (sharedWasmSrc) copyFileSync(sharedWasmSrc, "dist/om_engine.shared.wasm");
 // Ship binary terms and CORE-MATH attribution inside every VSIX. Do not
 // assume the repository-wide AGPL licence applies to the separately licensed WASM.
 copyFileSync("legal/ENGINE-BINARY-LICENSE.md", "dist/ENGINE-BINARY-LICENSE.md");

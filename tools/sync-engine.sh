@@ -34,6 +34,11 @@ for f in engineWorker.cjs tsEngineServer.cjs; do
   sed -i "s|// \.\./[^ ]*/ts_runtime/|// ts_runtime/|g" "$OUT/$f"
 done
 cp "$TSR/dist/om_engine.wasm" "$OUT/om_engine.wasm"
+# plan-34 Phase E shared-memory variant — absent in ts_runtime checkouts
+# predating the shared build; carry it when present.
+if [ -f "$TSR/dist/om_engine.shared.wasm" ]; then
+  cp "$TSR/dist/om_engine.shared.wasm" "$OUT/om_engine.shared.wasm"
+fi
 chmod 755 "$OUT/tsEngineServer.cjs"
 
 # Record provenance: the checkout's package version + HEAD.
